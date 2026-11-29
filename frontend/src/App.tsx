@@ -7,6 +7,7 @@ import { bookSchema, type Book } from "./lib/schema";
 import { EventsProvider, useEvents } from "./lib/events";
 import { Workspace, type AppRoute } from "./features/Workspace";
 import { Settings } from "./features/Settings";
+import { loadWorkspaceSession, readWorkspaceLocation } from "./lib/workspaceSession";
 
 const LAST_BOOK_KEY = "inkwell:last-book-id";
 const ALLOWED_COVER_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -24,9 +25,10 @@ type BookFormState = {
 };
 
 function InkwellApp() {
+  const [initialLocation] = useState(readWorkspaceLocation);
   const [books, setBooks] = useState<Book[]>([]);
-  const [route, setRoute] = useState<AppRoute>("shelf");
-  const [activeBookId, setActiveBookId] = useState<string | null>(null);
+  const [route, setRoute] = useState<AppRoute>(initialLocation.route);
+  const [activeBookId, setActiveBookId] = useState<string | null>(initialLocation.bookId);
   const [lastBookId, setLastBookId] = useState<string | null>(() => {
     try {
       return localStorage.getItem(LAST_BOOK_KEY);
@@ -46,15 +48,19 @@ function InkwellApp() {
   const [loaded, setLoaded] = useState(false);
 
   const openBook = useCallback(
-    (book: Book, nextRoute: Exclude<AppRoute, "shelf"> = "chapters", openSearch = false) => {
+    (book: Book, nextRoute?: Exclude<AppRoute, "shelf">, openSearch = false) => {
       try {
         localStorage.setItem(LAST_BOOK_KEY, book.id);
       } catch {
         /* Optional preference. */
       }
+      setBooks((current) =>
+        current.some((item) => item.id === book.id) ? current : [...current, book],
+      );
       setLastBookId(book.id);
       setActiveBookId(book.id);
-      setRoute(nextRoute);
+      const savedRoute = loadWorkspaceSession(book.id)?.route;
+      setRoute(nextRoute ?? (savedRoute && savedRoute !== "shelf" ? savedRoute : "chapters"));
       setSearchOpen(openSearch);
     },
     [],
@@ -88,6 +94,13 @@ function InkwellApp() {
       clearTimeout(timer);
     };
   }, [revision]);
+
+  useEffect(() => {
+    if (loaded && activeBookId && !books.some((book) => book.id === activeBookId)) {
+      setActiveBookId(null);
+      setRoute("shelf");
+    }
+  }, [loaded, activeBookId, books]);
 
   const closeForm = useCallback(() => {
     setForm((current) => {
@@ -155,7 +168,7 @@ function InkwellApp() {
 
   const activeBook = books.find((item) => item.id === activeBookId) ?? null;
   const fallbackBook = books.find((item) => item.id === lastBookId) ?? books[0] ?? null;
-  const targetBook = activeBook ?? fallbackBook;
+  const targetBook = activeBook ?? (route !== "shelf" && activeBookId ? null : fallbackBook);
 
   return (
     <>

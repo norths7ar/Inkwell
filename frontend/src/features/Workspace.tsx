@@ -51,6 +51,20 @@ import {
 import { ApiError, errorText, remove, request, upload } from "../lib/api";
 import { useEvents } from "../lib/events";
 import {
+  DEFAULT_EDITOR_VIEW_STATE,
+  documentKey,
+  loadWorkspaceSession,
+  readWorkspaceLocation,
+  reconcileWorkspaceSession,
+  sameDocument,
+  saveWorkspaceSession,
+  workspaceHistoryIndex,
+  workspaceUrl,
+  type AppRoute,
+  type DocumentSelection,
+  type EditorViewState,
+} from "../lib/workspaceSession";
+import {
   bookSchema,
   chapterSchema,
   entryFolderSchema,
@@ -70,23 +84,15 @@ import { Editor, type DocumentValue, type EditorHandle } from "./Editor";
 import { PendingPanel } from "./PendingPanel";
 import { ChatPanel, type ExcerptReferenceInput, type FocusTarget } from "./ChatPanel";
 import { RevisionDialog } from "./RevisionDialog";
+import { DocumentTabMenu, type TabCloseAction } from "./DocumentTabMenu";
 import "./workspace.css";
 
-export type AppRoute =
-  | "shelf"
-  | "chapters"
-  | "characters"
-  | "world"
-  | "outline"
-  | "notes"
-  | "discussion"
-  | "pending"
-  | "trash";
+export type { AppRoute } from "../lib/workspaceSession";
 type BookRoute = Exclude<AppRoute, "shelf">;
 type EntryRoute = "characters" | "world" | "outline" | "notes";
 type EntrySortMode = "order" | "updated" | "title";
 type PendingSortMode = "newest" | "oldest";
-type Selection = { kind: "chapter" | "entry"; id: string };
+type Selection = DocumentSelection;
 type TrashTarget = { kind: "chapter" | "entry"; id: string; title: string };
 type GroupForm = {
   target: "volume" | "folder";
@@ -293,6 +299,13 @@ export function Workspace({
   const [selected, setSelected] = useState<Selection | null>(null);
   const [autoFocusTarget, setAutoFocusTarget] = useState<Selection | null>(null);
   const [openTabs, setOpenTabs] = useState<Selection[]>([]);
+  const editorViews = useRef<Record<string, EditorViewState>>({});
+  const editorViewsBookId = useRef<string | null>(null);
+  const openTabKeys = useRef(new Set<string>());
+  const lastWorkspaceUrl = useRef<string | null>(null);
+  const historyIndex = useRef(workspaceHistoryIndex(window.history.state) ?? 0);
+  const revertingHistory = useRef(false);
+  const approvedHistory = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const [chapterFilter, setChapterFilter] = useState("");
@@ -379,6 +392,11 @@ export function Workspace({
     setSelected(null);
     setAutoFocusTarget(null);
     setOpenTabs([]);
+    setLoadedBookId(null);
+    const savedSession = bookId ? loadWorkspaceSession(bookId) : null;
+    editorViewsBookId.current = bookId;
+    openTabKeys.current = new Set(savedSession?.tabs.map(documentKey));
+    editorViews.current = savedSession?.views ?? {};
     setHistoryOpen(false);
     setChapterFilter("");
     setEntryFilter("");
@@ -428,15 +446,27 @@ export function Workspace({
           trashEntries: trash.entries,
         });
         setLoadedBookId(currentBookId);
-        setOpenTabs((current) =>
-          current.filter((tab) =>
-            tab.kind === "chapter"
-              ? chapters.some((c) => c.id === tab.id)
-              : entries.some((e) => e.id === tab.id),
-          ),
-        );
+        const exists = (tab: Selection) =>
+          tab.kind === "chapter"
+            ? chapters.some((c) => c.id === tab.id)
+            : entries.some((e) => e.id === tab.id);
         if (!initialized) {
           initialized = true;
+          const restored = savedSession ? reconcileWorkspaceSession(savedSession, exists) : null;
+          const requested = readWorkspaceLocation();
+          const requestedDocument =
+            requested.bookId === currentBookId && requested.document && exists(requested.document)
+              ? requested.document
+              : null;
+          if (restored || requestedDocument) {
+            const tabs = restored?.tabs ?? [];
+            const selected = requestedDocument ?? restored?.selected ?? null;
+            if (selected && !tabs.some((tab) => sameDocument(tab, selected))) tabs.push(selected);
+            editorViews.current = restored?.views ?? {};
+            setSelected(selected);
+            setOpenTabs(tabs);
+            return;
+          }
           const activeRoute = routeRef.current;
           if (isEntryRoute(activeRoute)) {
             const targetKind = entryRouteConfig[activeRoute].kind;
@@ -466,6 +496,9 @@ export function Workspace({
               setOpenTabs((cur) => (cur.length > 0 ? cur : [initial]));
             }
           }
+        } else {
+          setOpenTabs((current) => current.filter(exists));
+          setSelected((current) => (current && exists(current) ? current : null));
         }
       } catch (failure) {
         if (!disposed) setError(errorText(failure));
@@ -490,6 +523,93 @@ export function Workspace({
       refreshRequest.current = () => undefined;
     };
   }, [bookId]);
+
+  useEffect(() => {
+    if (bookId && loadedBookId === bookId) {
+      const keys = new Set(openTabs.map(documentKey));
+      openTabKeys.current = keys;
+      editorViews.current = Object.fromEntries(
+        Object.entries(editorViews.current).filter(([key]) => keys.has(key)),
+      );
+      saveWorkspaceSession(bookId, {
+        route: route === "shelf" ? (loadWorkspaceSession(bookId)?.route ?? "chapters") : route,
+        tabs: openTabs,
+        selected,
+        views: editorViews.current,
+      });
+    }
+  }, [bookId, loadedBookId, openTabs, selected, route]);
+
+  useEffect(() => {
+    if (route !== "shelf" && (!bookId || loadedBookId !== bookId)) return;
+    const next = workspaceUrl({ bookId, route, document: route === "shelf" ? null : selected });
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) {
+      if (lastWorkspaceUrl.current === null) {
+        window.history.replaceState({ inkwellWorkspaceIndex: historyIndex.current }, "", next);
+      } else {
+        historyIndex.current += 1;
+        window.history.pushState({ inkwellWorkspaceIndex: historyIndex.current }, "", next);
+      }
+    } else if (workspaceHistoryIndex(window.history.state) === null) {
+      window.history.replaceState({ inkwellWorkspaceIndex: historyIndex.current }, "", next);
+    }
+    lastWorkspaceUrl.current = next;
+  }, [bookId, loadedBookId, route, selected]);
+
+  useEffect(() => {
+    function restoreHistoryLocation(event: PopStateEvent) {
+      if (revertingHistory.current) {
+        revertingHistory.current = false;
+        return;
+      }
+      const location = readWorkspaceLocation();
+      const target = books.find((item) => item.id === location.bookId);
+      const targetIndex = workspaceHistoryIndex(event.state);
+      const delta = targetIndex === null ? 0 : targetIndex - historyIndex.current;
+      if (editor.current?.dirty && !approvedHistory.current && delta !== 0) {
+        revertingHistory.current = true;
+        window.history.go(-delta);
+        setPendingNavigation(() => () => {
+          approvedHistory.current = true;
+          window.history.go(delta);
+        });
+        return;
+      }
+      // Entries not created by this workspace have no replay index. Keep the draft
+      // before following them instead of replacing an existing history entry.
+      if (editor.current?.dirty && !approvedHistory.current && !editor.current.stash()) return;
+      approvedHistory.current = false;
+      historyIndex.current = targetIndex ?? historyIndex.current;
+      const apply = () => {
+        setAutoFocusTarget(null);
+        onSearchOpenChange(false);
+        if (location.route === "shelf" || !target) {
+          onRouteChange("shelf");
+        } else {
+          if (target.id === bookId) {
+            const document = location.document;
+            const exists =
+              document &&
+              (document.kind === "chapter"
+                ? data.chapters.some((item) => item.id === document.id)
+                : data.entries.some((item) => item.id === document.id));
+            setSelected(exists ? document : null);
+            if (exists)
+              setOpenTabs((tabs) =>
+                tabs.some((tab) => sameDocument(tab, document)) ? tabs : [...tabs, document],
+              );
+          }
+          onOpenBook(target, location.route);
+        }
+        // A history traversal must not create another entry.
+        lastWorkspaceUrl.current = null;
+      };
+      apply();
+    }
+    window.addEventListener("popstate", restoreHistoryLocation);
+    return () => window.removeEventListener("popstate", restoreHistoryLocation);
+  }, [bookId, books, data.chapters, data.entries, onOpenBook, onRouteChange, onSearchOpenChange]);
 
   useEffect(() => {
     if (bookId && selected?.kind === "chapter") {
@@ -554,16 +674,14 @@ export function Workspace({
 
   function choose(selection: Selection, explicitRoute?: BookRoute) {
     const targetRoute = explicitRoute ?? targetRouteFor(selection);
-    setOpenTabs((prev) =>
-      prev.some((tab) => tab.kind === selection.kind && tab.id === selection.id)
-        ? prev
-        : [...prev, selection],
-    );
     if (selected?.id === selection.id && selected.kind === selection.kind) {
       onRouteChange(targetRoute);
       return;
     }
     navigate(() => {
+      setOpenTabs((prev) =>
+        prev.some((tab) => sameDocument(tab, selection)) ? prev : [...prev, selection],
+      );
       setAutoFocusTarget(null);
       setSelected(selection);
       onRouteChange(targetRoute);
@@ -571,22 +689,36 @@ export function Workspace({
   }
 
   function closeTab(tab: Selection) {
-    const isCurrent = selected?.kind === tab.kind && selected.id === tab.id;
-    if (!isCurrent) {
-      setOpenTabs((prev) => prev.filter((item) => !(item.kind === tab.kind && item.id === tab.id)));
-      return;
-    }
-    navigate(() => {
-      const idx = openTabs.findIndex((item) => item.kind === tab.kind && item.id === tab.id);
-      const remaining = openTabs.filter((item) => !(item.kind === tab.kind && item.id === tab.id));
-      setOpenTabs(remaining);
-      const next = remaining[idx] ?? remaining[idx - 1] ?? null;
-      setAutoFocusTarget(null);
-      setSelected(next);
-      if (next) {
-        onRouteChange(targetRouteFor(next));
-      }
+    closeTabs(tab, "current");
+  }
+
+  function closeTabs(tab: Selection, action: TabCloseAction) {
+    const targetIndex = openTabs.findIndex((item) => sameDocument(item, tab));
+    const remaining = openTabs.filter((item, index) => {
+      if (action === "all") return false;
+      if (action === "others") return sameDocument(item, tab);
+      if (action === "right") return index <= targetIndex;
+      return !sameDocument(item, tab);
     });
+    const closesSelected =
+      selected !== null && !remaining.some((item) => sameDocument(item, selected));
+    const apply = () => {
+      setOpenTabs(remaining);
+      const remainingKeys = new Set(remaining.map(documentKey));
+      openTabKeys.current = remainingKeys;
+      editorViews.current = Object.fromEntries(
+        Object.entries(editorViews.current).filter(([key]) => remainingKeys.has(key)),
+      );
+      if (closesSelected) {
+        const selectedIndex = openTabs.findIndex((item) => sameDocument(item, selected));
+        const next = remaining[Math.min(selectedIndex, remaining.length - 1)] ?? null;
+        setAutoFocusTarget(null);
+        setSelected(next);
+        if (next) onRouteChange(targetRouteFor(next));
+      }
+    };
+    if (closesSelected) navigate(apply);
+    else apply();
   }
 
   function downloadBook(id: string, format: "zip" | "md" | "txt") {
@@ -2433,7 +2565,7 @@ export function Workspace({
             <div className="document-content">
               {openTabs.length > 0 && (
                 <div className="doc-tabs-bar" role="tablist" aria-label="已打开文档">
-                  {openTabs.map((tab) => {
+                  {openTabs.map((tab, index) => {
                     const tabChapter =
                       tab.kind === "chapter"
                         ? data.chapters.find((c) => c.id === tab.id)
@@ -2444,9 +2576,12 @@ export function Workspace({
                     if (!tabDoc) return null;
                     const isActiveTab = selected?.kind === tab.kind && selected.id === tab.id;
                     return (
-                      <div
+                      <DocumentTabMenu
                         key={`${tab.kind}:${tab.id}`}
                         className={`doc-tab ${isActiveTab ? "is-active" : ""}`}
+                        hasOthers={openTabs.length > 1}
+                        hasRight={index < openTabs.length - 1}
+                        onClose={(action) => closeTabs(tab, action)}
                       >
                         <button
                           type="button"
@@ -2467,16 +2602,33 @@ export function Workspace({
                         >
                           <X size={12} />
                         </button>
-                      </div>
+                      </DocumentTabMenu>
                     );
                   })}
                 </div>
               )}
-              {documentValue && selected && bookId ? (
+              {loaded && documentValue && selected && bookId ? (
                 <>
                   <Editor
                     key={`${selected.kind}:${selected.id}`}
                     documentKey={`${bookId}:${selected.kind}:${selected.id}`}
+                    viewState={
+                      editorViews.current[documentKey(selected)] ?? DEFAULT_EDITOR_VIEW_STATE
+                    }
+                    onViewStateChange={(view) => {
+                      if (
+                        editorViewsBookId.current !== bookId ||
+                        !openTabKeys.current.has(documentKey(selected))
+                      )
+                        return;
+                      editorViews.current[documentKey(selected)] = view;
+                      saveWorkspaceSession(bookId, {
+                        route,
+                        tabs: openTabs,
+                        selected,
+                        views: editorViews.current,
+                      });
+                    }}
                     value={documentValue}
                     kind={
                       selected.kind === "chapter" ? "章节" : entryKindLabel(entry?.kind ?? "note")

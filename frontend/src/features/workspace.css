@@ -879,6 +879,16 @@
   flex-shrink: 0;
 }
 
+.doc-tab-menu-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .doc-tabs-bar::-webkit-scrollbar {
   display: none;
 }
