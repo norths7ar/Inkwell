@@ -1,8 +1,10 @@
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 const EDITOR_PREFS_KEY = "inkwell:editor-prefs";
 
 const editorPrefsSchema = z.object({
+  mode: z.enum(["live", "source"]).default("live"),
   fontFamily: z.enum(["serif", "sans"]).default("serif"),
   fontSize: z.number().min(13).max(24).default(16),
   lineHeight: z.number().min(1.5).max(2.6).default(2.1),
@@ -10,13 +12,57 @@ const editorPrefsSchema = z.object({
 });
 
 export type EditorPrefs = z.infer<typeof editorPrefsSchema>;
+export type EditorMode = EditorPrefs["mode"];
 
 export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
+  mode: "live",
   fontFamily: "serif",
   fontSize: 16,
   lineHeight: 2.1,
   maxWidth: "medium",
 };
+
+const listeners = new Set<(prefs: EditorPrefs) => void>();
+
+function publishEditorPrefs(prefs: EditorPrefs) {
+  applyEditorPrefs(prefs);
+  for (const listener of listeners) listener(prefs);
+}
+
+function syncStoredPrefs(event: StorageEvent) {
+  if (event.storageArea !== localStorage || (event.key !== EDITOR_PREFS_KEY && event.key !== null))
+    return;
+  publishEditorPrefs(loadEditorPrefs());
+}
+
+export function useEditorPrefs(): EditorPrefs {
+  const [prefs, setPrefs] = useState(loadEditorPrefs);
+  useEffect(() => {
+    if (listeners.size === 0) window.addEventListener("storage", syncStoredPrefs);
+    listeners.add(setPrefs);
+    setPrefs(loadEditorPrefs());
+    return () => {
+      listeners.delete(setPrefs);
+      if (listeners.size === 0) window.removeEventListener("storage", syncStoredPrefs);
+    };
+  }, []);
+  return prefs;
+}
+
+export function useEditorModeShortcut(enabled: boolean): void {
+  useEffect(() => {
+    if (!enabled) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "e") return;
+      event.preventDefault();
+      const prefs = loadEditorPrefs();
+      saveEditorPrefs({ ...prefs, mode: prefs.mode === "live" ? "source" : "live" });
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [enabled]);
+}
 
 const WIDTH_MAP: Record<EditorPrefs["maxWidth"], string> = {
   narrow: "640px",
@@ -41,7 +87,7 @@ export function saveEditorPrefs(prefs: EditorPrefs): void {
   } catch {
     /* Optional preference. */
   }
-  applyEditorPrefs(prefs);
+  publishEditorPrefs(prefs);
 }
 
 export function applyEditorPrefs(prefs: EditorPrefs): void {

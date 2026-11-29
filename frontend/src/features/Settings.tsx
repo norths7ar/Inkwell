@@ -38,6 +38,8 @@ import {
   DEFAULT_EDITOR_PREFS,
   loadEditorPrefs,
   saveEditorPrefs,
+  useEditorModeShortcut,
+  useEditorPrefs,
   type EditorPrefs,
 } from "../lib/editorPrefs";
 import {
@@ -115,6 +117,7 @@ export function Settings({
   activeBook?: Book | null;
   books?: Book[];
 }) {
+  useEditorModeShortcut(open);
   return (
     <Dialog
       open={open}
@@ -1961,11 +1964,10 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
 }
 
 function EditorPrefsSection() {
-  const [prefs, setPrefs] = useState<EditorPrefs>(() => loadEditorPrefs());
+  const prefs = useEditorPrefs();
 
   function update(patch: Partial<EditorPrefs>) {
-    const next = { ...prefs, ...patch };
-    setPrefs(next);
+    const next = { ...loadEditorPrefs(), ...patch };
     saveEditorPrefs(next);
   }
 
@@ -1979,13 +1981,37 @@ function EditorPrefsSection() {
         <Button
           variant="ghost"
           onClick={() => {
-            setPrefs(DEFAULT_EDITOR_PREFS);
             saveEditorPrefs(DEFAULT_EDITOR_PREFS);
           }}
         >
           <RotateCcw size={14} />
           恢复默认
         </Button>
+      </div>
+
+      <div className="pref-row">
+        <div className="row">
+          <strong>编辑模式</strong>
+          <span className="muted">Ctrl+E</span>
+        </div>
+        <div className="segmented-tabs" role="group" aria-label="编辑模式">
+          <button
+            type="button"
+            className={`segmented-tab ${prefs.mode === "live" ? "is-active" : ""}`}
+            aria-pressed={prefs.mode === "live"}
+            onClick={() => update({ mode: "live" })}
+          >
+            实时预览
+          </button>
+          <button
+            type="button"
+            className={`segmented-tab ${prefs.mode === "source" ? "is-active" : ""}`}
+            aria-pressed={prefs.mode === "source"}
+            onClick={() => update({ mode: "source" })}
+          >
+            源码
+          </button>
+        </div>
       </div>
 
       <div className="pref-row">

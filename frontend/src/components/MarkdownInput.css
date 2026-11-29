@@ -1,0 +1,33 @@
+.markdown-input {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.markdown-input .cm-editor {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  background: transparent;
+  color: #27272a;
+  font-size: var(--editor-font-size, 16px);
+}
+
+.markdown-input .cm-editor.cm-focused {
+  outline: none;
+}
+
+.markdown-input .cm-scroller {
+  overflow: auto;
+  font-family: var(--editor-font-family, Georgia, "Noto Serif SC", "Microsoft YaHei", serif);
+  line-height: var(--editor-line-height, 2.1);
+}
+
+.markdown-input .cm-content {
+  padding: 8px 0 24px;
+  caret-color: #27272a;
+}
+
+.markdown-input .cm-line {
+  padding: 0;
+}

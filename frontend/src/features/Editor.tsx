@@ -9,8 +9,6 @@ import {
 } from "react";
 import { z } from "zod";
 import {
-  Eye,
-  FileCode2,
   FileText,
   GitCompareArrows,
   History,
@@ -18,9 +16,12 @@ import {
   RotateCcw,
   Save,
 } from "lucide-react";
-import { Alert, Button, Dialog, Input, Textarea } from "../components/ui";
-import { Markdown } from "../components/Markdown";
+import { Alert, Button, Dialog, Input } from "../components/ui";
+import { EditorView } from "@codemirror/view";
+import { MarkdownInput, quoteSelection } from "../components/MarkdownInput";
+import { DEFAULT_EDITOR_VIEW_STATE, type EditorViewState } from "../lib/workspaceSession";
 import { errorText } from "../lib/api";
+import { useEditorModeShortcut, useEditorPrefs } from "../lib/editorPrefs";
 
 export interface DocumentValue {
   title: string;
@@ -53,6 +54,8 @@ export function Editor({
   toolbarEnd,
   active = true,
   autoFocusTitle = false,
+  viewState = DEFAULT_EDITOR_VIEW_STATE,
+  onViewStateChange,
 }: {
   documentKey: string;
   value: DocumentValue;
@@ -71,6 +74,8 @@ export function Editor({
   toolbarEnd?: ReactNode;
   active?: boolean;
   autoFocusTitle?: boolean;
+  viewState?: EditorViewState;
+  onViewStateChange?: (state: EditorViewState) => void;
 }) {
   const key = `inkwell:draft:${documentKey}`;
   const [initial] = useState(() => {
@@ -91,12 +96,21 @@ export function Editor({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
-  const [preview, setPreview] = useState(false);
+  const [editorViewState, setEditorViewState] = useState(viewState);
+  const prefs = useEditorPrefs();
+  useEditorModeShortcut(active);
+  const updateViewState = useCallback(
+    (next: EditorViewState) => {
+      setEditorViewState(next);
+      onViewStateChange?.(next);
+    },
+    [onViewStateChange],
+  );
   const [hasSelection, setHasSelection] = useState(false);
   const dirty = !equal(form, baseline);
   const current = useRef({ form, baseline, dirty });
   const titleInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const bodyEditor = useRef<EditorView | null>(null);
   useEffect(() => {
     if (!autoFocusTitle) return;
     const id = window.setTimeout(() => {
@@ -192,116 +206,17 @@ export function Editor({
       if (keyName === "s") {
         event.preventDefault();
         void save();
-      } else if (keyName === "e") {
-        event.preventDefault();
-        setPreview((value) => !value);
       }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [save, active]);
 
-  function wrapSelection(prefix: string, suffix: string) {
-    const el = textareaRef.current;
-    if (!el || busy) return;
-    const start = el.selectionStart ?? 0;
-    const end = el.selectionEnd ?? 0;
-    const text = form.content;
-    const selected = text.slice(start, end);
-    let nextContent: string;
-    let nextStart: number;
-    let nextEnd: number;
-
-    if (
-      start >= prefix.length &&
-      text.slice(start - prefix.length, start) === prefix &&
-      text.slice(end, end + suffix.length) === suffix
-    ) {
-      nextContent =
-        text.slice(0, start - prefix.length) + selected + text.slice(end + suffix.length);
-      nextStart = start - prefix.length;
-      nextEnd = end - prefix.length;
-    } else if (
-      selected.length >= prefix.length + suffix.length &&
-      selected.startsWith(prefix) &&
-      selected.endsWith(suffix)
-    ) {
-      const inner = selected.slice(prefix.length, selected.length - suffix.length);
-      nextContent = text.slice(0, start) + inner + text.slice(end);
-      nextStart = start;
-      nextEnd = start + inner.length;
-    } else {
-      nextContent = text.slice(0, start) + prefix + selected + suffix + text.slice(end);
-      nextStart = start + prefix.length;
-      nextEnd = nextStart + selected.length;
-    }
-
-    setForm({ ...form, content: nextContent });
-    setSavedLocal(false);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextStart, nextEnd);
-    });
-  }
-
-  const syncSelectionState = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el || preview) {
-      setHasSelection(false);
-      return;
-    }
-    const start = el.selectionStart ?? 0;
-    const end = el.selectionEnd ?? 0;
-    setHasSelection(form.content.slice(start, end).trim().length > 0);
-  }, [form.content, preview]);
-
-  useEffect(() => {
-    if (preview) setHasSelection(false);
-  }, [preview]);
-
   const quoteCurrentSelection = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el || preview || !onQuoteSelection) return;
-    const rawStart = el.selectionStart ?? 0;
-    const rawEnd = el.selectionEnd ?? 0;
-    if (rawEnd <= rawStart) return;
-    const rawSlice = form.content.slice(rawStart, rawEnd);
-    const leadingTrim = rawSlice.length - rawSlice.trimStart().length;
-    const trailingTrim = rawSlice.length - rawSlice.trimEnd().length;
-    const start = rawStart + leadingTrim;
-    const end = rawEnd - trailingTrim;
-    if (end <= start) return;
-    const selectedText = form.content.slice(start, end).slice(0, 12000);
-    const startLine = form.content.slice(0, start).split("\n").length;
-    const endLine = form.content.slice(0, end).split("\n").length;
-    onQuoteSelection({ selectedText, startLine, endLine });
-  }, [form.content, onQuoteSelection, preview]);
-
-  function handleBodyKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (
-      (event.ctrlKey || event.metaKey) &&
-      event.shiftKey &&
-      !event.altKey &&
-      event.key.toLowerCase() === "l" &&
-      onQuoteSelection
-    ) {
-      event.preventDefault();
-      quoteCurrentSelection();
-      return;
-    }
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
-    const keyName = event.key.toLowerCase();
-    if (keyName === "b") {
-      event.preventDefault();
-      wrapSelection("**", "**");
-    } else if (keyName === "i") {
-      event.preventDefault();
-      wrapSelection("*", "*");
-    } else if (keyName === "u") {
-      event.preventDefault();
-      wrapSelection("<u>", "</u>");
-    }
-  }
+    if (!bodyEditor.current || !onQuoteSelection) return;
+    const quote = quoteSelection(bodyEditor.current.state);
+    if (quote) onQuoteSelection(quote);
+  }, [onQuoteSelection]);
   const changedElsewhere = dirty && !equal(value, baseline);
   return (
     <section className="editor-panel">
@@ -343,7 +258,7 @@ export function Editor({
               <span>待审 {pendingCount}</span>
             </button>
           )}
-          {!preview && onQuoteSelection && hasSelection && (
+          {onQuoteSelection && hasSelection && (
             <Button
               variant="ghost"
               className="icon-control"
@@ -354,15 +269,6 @@ export function Editor({
               <MessageSquareQuote size={16} />
             </Button>
           )}
-          <Button
-            variant="ghost"
-            className={`icon-control ${preview ? "is-active" : ""}`}
-            aria-label={preview ? "切换到源码编辑" : "切换到渲染预览"}
-            title={preview ? "切换到源码编辑 · Ctrl+E" : "切换到渲染预览 · Ctrl+E"}
-            onClick={() => setPreview((v) => !v)}
-          >
-            {preview ? <FileCode2 size={16} /> : <Eye size={16} />}
-          </Button>
           {onHistory && (
             <Button
               variant="ghost"
@@ -410,53 +316,33 @@ export function Editor({
           内容已在别处更新，当前未保存的修改已暂存。如需覆盖，请先复制保留后再重新载入。
         </div>
       )}
-      {preview ? (
-        <div
-          className="editor-page"
-          onDoubleClick={() => {
-            setPreview(false);
-            window.requestAnimationFrame(() => textareaRef.current?.focus());
+      <div className="editor-page">
+        <Input
+          ref={titleInputRef}
+          label="标题"
+          value={form.title}
+          disabled={busy || kind === "单书规则"}
+          onChange={(event) => {
+            setForm({ ...form, title: event.target.value });
+            setSavedLocal(false);
           }}
-        >
-          <h1 className="editor-preview-title">{form.title || "无标题"}</h1>
-          <div className="editor-preview-scroll">
-            {form.content.trim() ? (
-              <Markdown content={form.content} className="editor-markdown" />
-            ) : (
-              <p className="muted">（空白，双击切换回源码编辑）</p>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="editor-page">
-          <Input
-            ref={titleInputRef}
-            label="标题"
-            value={form.title}
-            disabled={busy || kind === "单书规则"}
-            onChange={(event) => {
-              setForm({ ...form, title: event.target.value });
-              setSavedLocal(false);
-            }}
-          />
-          <Textarea
-            ref={textareaRef}
-            label={kind === "单书规则" ? "写作规则 · Markdown" : "正文 · Markdown"}
-            className="manuscript"
-            value={form.content}
-            disabled={busy}
-            placeholder="正文"
-            onKeyDown={handleBodyKeyDown}
-            onSelect={syncSelectionState}
-            onKeyUp={syncSelectionState}
-            onMouseUp={syncSelectionState}
-            onChange={(event) => {
-              setForm({ ...form, content: event.target.value });
-              setSavedLocal(false);
-            }}
-          />
-        </div>
-      )}
+        />
+        <MarkdownInput
+          value={form.content}
+          label={kind === "单书规则" ? "写作规则 · Markdown" : "正文 · Markdown"}
+          disabled={busy}
+          mode={prefs.mode}
+          editorRef={bodyEditor}
+          viewState={editorViewState}
+          onViewStateChange={updateViewState}
+          onSelectionChange={setHasSelection}
+          onQuoteSelection={onQuoteSelection}
+          onChange={(content) => {
+            setForm((previous) => ({ ...previous, content }));
+            setSavedLocal(false);
+          }}
+        />
+      </div>
       <div className="editor-footer">
         <span>Markdown · Ctrl+S 保存 · Ctrl+B/I/U 格式 · Ctrl+E 预览</span>
       </div>

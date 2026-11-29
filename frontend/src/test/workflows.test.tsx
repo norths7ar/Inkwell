@@ -1,17 +1,35 @@
 import { useState } from "react";
+import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { Editor, type DocumentValue } from "../features/Editor";
+import { toggleMarkdownFormat } from "../lib/markdownPreview";
 import { PendingPanel } from "../features/PendingPanel";
 import { ChatPanel } from "../features/ChatPanel";
+import { Settings } from "../features/Settings";
+import { DEFAULT_EDITOR_PREFS, loadEditorPrefs } from "../lib/editorPrefs";
 import { request } from "../lib/api";
 import { EventsProvider, useEvents } from "../lib/events";
 import type { PendingChange } from "../lib/schema";
 
 const documentSchema = z.object({ title: z.string(), content: z.string() });
 const original = { title: "第一章", content: "旧正文" };
+
+function bodyEditor() {
+  const editor = EditorView.findFromDOM(screen.getByRole("textbox", { name: "正文 · Markdown" }));
+  if (!editor) throw new Error("Missing manuscript editor");
+  return editor;
+}
+
+function replaceBody(content: string) {
+  const editor = bodyEditor();
+  act(() =>
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: content } }),
+  );
+}
 
 function EditingWorkflow() {
   const [value, setValue] = useState<DocumentValue>(original);
@@ -96,27 +114,67 @@ describe("日常写作核心闭环", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const first = render(<EditingWorkflow />);
-    await user.clear(screen.getByLabelText("正文 · Markdown"));
-    await user.type(screen.getByLabelText("正文 · Markdown"), "未保存草稿");
+    replaceBody("未保存草稿");
     await screen.findByText("未保存（已暂存本地）");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(localStorage.getItem("inkwell:draft:chapter-1")).toContain("未保存草稿");
     first.unmount();
 
     render(<EditingWorkflow />);
-    expect(screen.getByLabelText("正文 · Markdown")).toHaveValue("未保存草稿");
+    expect(bodyEditor().state.sliceDoc()).toBe("未保存草稿");
     expect(screen.getByText(/已恢复本地草稿/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(localStorage.getItem("inkwell:draft:chapter-1")).toBeNull());
-    expect(screen.getByLabelText("正文 · Markdown")).toHaveValue("未保存草稿");
+    expect(bodyEditor().state.sliceDoc()).toBe("未保存草稿");
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/chapters/chapter-1");
 
-    await user.type(screen.getByLabelText("正文 · Markdown"), "，继续写作");
+    replaceBody("未保存草稿，继续写作");
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     await screen.findByText("已保存", { exact: true });
-    expect(screen.getByLabelText("正文 · Markdown")).toHaveValue("未保存草稿，继续写作");
+    expect(bodyEditor().state.sliceDoc()).toBe("未保存草稿，继续写作");
+  });
+
+  it("显示模式切换保留原文、选区与撤销历史，引用按原文行号定位", async () => {
+    const user = userEvent.setup();
+    const content = "　第一行\r\n\r\n**加粗** 与 <u>下划线</u>\r\n尾行  ";
+    const onQuote = vi.fn();
+    const onSave = vi.fn();
+    render(
+      <Editor
+        documentKey="formatting"
+        value={{ title: "章节", content }}
+        kind="章节"
+        onSave={onSave}
+        onQuoteSelection={onQuote}
+      />,
+    );
+    const editor = bodyEditor();
+    expect(editor.state.sliceDoc()).toBe(content);
+    const start = editor.state.doc.line(3).from;
+    const end = editor.state.doc.line(3).to;
+    act(() => editor.dispatch({ selection: { anchor: start, head: end } }));
+    await user.keyboard("{Control>}e{/Control}");
+    expect(loadEditorPrefs().mode).toBe("source");
+    await user.click(screen.getByRole("button", { name: "引用选中内容到对话" }));
+    expect(onQuote).toHaveBeenCalledWith({
+      selectedText: "**加粗** 与 <u>下划线</u>",
+      startLine: 3,
+      endLine: 3,
+    });
+    expect(editor.state.selection.main.from).toBe(start);
+    expect(editor.state.sliceDoc()).toBe(content);
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    act(() => toggleMarkdownFormat(editor, "~~"));
+    await user.keyboard("{Control>}e{/Control}");
+    expect(loadEditorPrefs().mode).toBe("live");
+    act(() => {
+      undo(editor);
+    });
+    expect(bodyEditor()).toBe(editor);
+    expect(editor.state.sliceDoc()).toBe(content);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("待审应用冲突时保留待审项，成功应用后刷新列表", async () => {
@@ -159,6 +217,83 @@ describe("日常写作核心闭环", () => {
     expect(fetchMock).toHaveBeenCalledWith(
       "/api/pending-changes/change-1/apply",
       expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("设备级编辑模式由设置与快捷键共同控制，跨文档和存储通知保持一致", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) =>
+        Response.json(
+          String(input) === "/api/settings"
+            ? { default_model_id: null, background_model_id: null, global_rules_markdown: "" }
+            : [],
+        ),
+      ),
+    );
+    function PreferenceWorkflow({ documentKey }: { documentKey: string }) {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Editor
+            key={documentKey}
+            documentKey={documentKey}
+            value={{ title: "章节", content: "**加粗**\n尾行" }}
+            kind="章节"
+            onSave={async () => {}}
+          />
+          <button onClick={() => setOpen(true)}>打开设置</button>
+          <Settings open={open} onOpenChange={setOpen} onSaved={() => {}} />
+        </>
+      );
+    }
+    const mounted = render(<PreferenceWorkflow documentKey="first" />);
+    await user.click(await screen.findByRole("button", { name: "编辑与阅读" }));
+    const editorElement = mounted.container.querySelector<HTMLElement>(".cm-editor");
+    if (!editorElement) throw new Error("Missing manuscript editor");
+    const editor = EditorView.findFromDOM(editorElement);
+    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "源码" }));
+    expect(loadEditorPrefs().mode).toBe("source");
+    expect(editorElement.querySelector(".cm-md-strong")).toBeNull();
+    await user.keyboard("{Control>}e{/Control}");
+    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(editorElement.querySelector(".cm-md-strong")).not.toBeNull();
+    expect(EditorView.findFromDOM(editorElement)).toBe(editor);
+
+    act(() => {
+      const stored = JSON.stringify({ ...loadEditorPrefs(), mode: "source", fontSize: 18 });
+      localStorage.setItem("inkwell:editor-prefs", stored);
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "inkwell:editor-prefs",
+          newValue: stored,
+          storageArea: localStorage,
+        }),
+      );
+    });
+    expect(screen.getByRole("button", { name: "源码" })).toHaveAttribute("aria-pressed", "true");
+    expect(editorElement.querySelector(".cm-md-strong")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--editor-font-size")).toBe("18px");
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    mounted.rerender(<PreferenceWorkflow documentKey="second" />);
+    expect(bodyEditor()).not.toBe(editor);
+    expect(bodyEditor().dom.querySelector(".cm-md-strong")).toBeNull();
+    expect(loadEditorPrefs().mode).toBe("source");
+    await user.click(screen.getByRole("button", { name: "打开设置" }));
+    await user.click(await screen.findByRole("button", { name: "编辑与阅读" }));
+    await user.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(loadEditorPrefs()).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
   });
 
