@@ -19,7 +19,7 @@ function RevisionPreview({
   revision: Revision;
   currentContent: string;
 }) {
-  const parts = diffLines(currentContent, revision.content, { timeout: 50 }) ?? [];
+  const parts = diffLines(revision.content, currentContent, { timeout: 50 }) ?? [];
   return (
     <div className="revision-diff-box">
       <div className="revision-diff-meta">
@@ -29,6 +29,7 @@ function RevisionPreview({
           {[...revision.content].filter((c) => !/\s/.test(c)).length} 字
         </span>
       </div>
+      <p className="muted">相对此历史版本，当前正文的新增以绿色标出，删除以红色标出。</p>
       <pre className="revision-diff-pre">
         {parts.length === 0
           ? revision.content || "（空白）"
@@ -74,6 +75,8 @@ export function RevisionDialog({
     if (!open) return;
     let active = true;
     setLoading(true);
+    setItems([]);
+    setSelectedId("");
     setError("");
     void request(
       `/books/${bookId}/revisions?target_type=${targetType}&target_id=${targetId}`,
@@ -138,6 +141,8 @@ export function RevisionDialog({
               <button
                 key={item.id}
                 type="button"
+                role="option"
+                aria-selected={selected?.id === item.id}
                 className={`revision-item ${selected?.id === item.id ? "is-selected" : ""}`}
                 onClick={() => setSelectedId(item.id)}
               >

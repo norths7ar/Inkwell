@@ -16,7 +16,10 @@ function renderInlineChars(
   side: "before" | "after",
   key: string,
 ) {
-  const charParts = diffChars(oldLine, newLine, { timeout: 50 }) ?? [];
+  const charParts = diffChars(oldLine, newLine, { timeout: 50 }) ?? [
+    { value: oldLine, removed: true, added: false },
+    { value: newLine, removed: false, added: true },
+  ];
   return (
     <span
       key={key}
@@ -124,7 +127,7 @@ function TextDiff({ before, after }: { before: string; after: string }) {
   return (
     <div className="diff-grid">
       <div className="diff-before">
-        <h4>当前正式内容</h4>
+        <h4>提出建议时的内容</h4>
         <pre>{before ? beforeNodes : "（空）"}</pre>
       </div>
       <div className="diff-after">
