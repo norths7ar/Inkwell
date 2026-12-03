@@ -14,3 +14,4 @@ data/
 *.sqlite3-shm
 frontend/node_modules/
 frontend/dist/
+/AGENTS.md
