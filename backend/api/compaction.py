@@ -37,13 +37,15 @@ async def compact(runtime: ApiRuntime, session: Session, keep_recent_turns: int)
     history = sessions.list_messages(runtime.conn, session.id)
     starts = [item.seq for item in history if item.role == MessageRole.USER]
     if len(starts) <= keep_recent_turns:
-        raise HTTPException(409, "Not enough turns to compact while retaining recent history")
+        raise HTTPException(
+            409, f"当前对话轮次不足（需超过 {keep_recent_turns} 轮才可压缩早期历史）"
+        )
     through_seq = starts[-keep_recent_turns] - 1
     prefix = [item for item in history if item.seq <= through_seq]
     validate_boundary(prefix)
     previous = latest_compaction(runtime.conn, session.id)
     if previous is not None and through_seq <= previous.through_seq:
-        raise HTTPException(409, "No additional history is eligible for compaction")
+        raise HTTPException(409, "暂无可继续压缩的新增历史记录")
     resolved = runtime._resolve_background_model()
     if resolved is None:
         raise HTTPException(422, "Select an enabled background or default model")
@@ -70,7 +72,7 @@ async def compact(runtime: ApiRuntime, session: Session, keep_recent_turns: int)
     output_budget = min(model.max_output_tokens or 8192, 8192, context_budget // 3)
     chunk_size = context_budget - output_budget - 8192
     if chunk_size < 1024 or output_budget < 512:
-        raise HTTPException(422, "Compaction model needs a larger context/output budget")
+        raise HTTPException(422, "用于压缩的后台模型上下文或输出上限过小，请在设置中调整")
     runtime.maintenance_sessions.add(session.id)
     result: Compaction | None = None
 
@@ -109,20 +111,18 @@ async def compact(runtime: ApiRuntime, session: Session, keep_recent_turns: int)
             if not text or response.finish_reason in ("length", "max_tokens"):
                 raise HTTPException(
                     502,
-                    "Compaction returned empty or truncated text; increase the model output budget",
+                    "压缩模型返回为空或被截断，请适当调大后台模型的最大输出长度",
                 )
             if text.startswith("```json") and text.endswith("```"):
                 text = text[7:-3].strip()
             try:
                 summary = CompactionSummary.model_validate_json(text)
             except ValidationError as exc:
-                raise HTTPException(
-                    502, "Compaction did not return a valid structured summary"
-                ) from exc
+                raise HTTPException(502, "压缩模型未能返回有效的结构化摘要") from exc
             input_tokens += response.usage.input_tokens
             output_tokens += response.usage.output_tokens
         if summary is None:
-            raise HTTPException(409, "No history to compact")
+            raise HTTPException(409, "当前没有可压缩的历史消息")
         result = create_compaction(
             runtime.conn,
             session_id=session.id,
