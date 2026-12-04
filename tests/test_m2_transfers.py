@@ -13,7 +13,7 @@ from pydantic import TypeAdapter
 
 from backend import archive
 from backend.api.transfers import BackupRecord, SystemStatus
-from backend.storage.models import Book, Chapter, Entry, Volume
+from backend.storage.models import Book, Chapter, Entry, SearchPage, Volume
 from tests.test_api import identifier, obj, workspace
 
 
@@ -137,7 +137,7 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
             )
             assert all(item.sort_order == 7 for item in entries)
             search = await client.get(f"/api/books/{copied.id}/search", params={"q": "卷内正文"})
-            assert len(TypeAdapter(list[dict[str, str]]).validate_json(search.content)) == 1
+            assert len(TypeAdapter(SearchPage).validate_json(search.content).items) == 1
             for format in ("txt", "md"):
                 response = await client.get(
                     f"/api/books/{book_id}/export", params={"format": format}

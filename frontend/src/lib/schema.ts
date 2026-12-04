@@ -260,13 +260,32 @@ export const catalogLookupSchema = z.object({
   source_provider: z.string().nullable().default(null),
   stale: z.boolean().default(false),
 });
+const searchRangeSchema = z.object({ from: z.number(), to: z.number() });
+export const searchOccurrenceSchema = searchRangeSchema.extend({
+  context_unique: z.boolean(),
+  text: z.string(),
+  before: z.string(),
+  after: z.string(),
+  excerpt: z.string(),
+  excerpt_from: z.number(),
+  excerpt_to: z.number(),
+});
 export const searchSchema = z.object({
   target_type: z.enum(["chapter", "entry"]),
   target_id: z.string(),
   book_id: z.string(),
   title: z.string(),
+  updated_at: z.string(),
   snippet: z.string(),
+  title_matches: z.array(searchRangeSchema),
+  matches: z.array(searchOccurrenceSchema),
 });
+export const searchPageSchema = z.object({
+  items: z.array(searchSchema),
+  has_more: z.boolean(),
+  next_offset: z.number().nullable(),
+});
+export type SearchHit = z.infer<typeof searchSchema>;
 export const rollbackSchema = z.object({
   session_id: z.string(),
   message_id: z.string(),

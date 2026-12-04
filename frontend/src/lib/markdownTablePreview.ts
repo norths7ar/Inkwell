@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { StateEffect, StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "@codemirror/view";
+import { getSearchMatch } from "./searchNavigation";
 
 type SyntaxNode = ReturnType<typeof syntaxTree>["topNode"];
 type InlinePart = string | { tag: "strong" | "em" | "s" | "code" | "u"; parts: InlinePart[] };
@@ -166,15 +167,13 @@ function buildTableDecorations(
   const ranges: Range<Decoration>[] = [];
   const tables: { from: number; to: number }[] = [];
   const activeIndices: number[] = [];
+  const searchMatch = getSearchMatch(state);
   syntaxTree(state).iterate({
     enter(node) {
       if (node.name !== "Table") return;
       const tableIndex = tables.length;
       tables.push({ from: node.from, to: node.to });
-      if (
-        focused &&
-        state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from)
-      ) {
+      if (shouldShowTableSource(state, node, focused, searchMatch)) {
         activeIndices.push(tableIndex);
         return false;
       }
@@ -221,15 +220,29 @@ function activeTablesKey(
   tables: readonly { from: number; to: number }[],
   focused: boolean,
 ): string {
-  if (!focused || tables.length === 0) return "";
+  const searchMatch = getSearchMatch(state);
+  if ((!focused && !searchMatch) || tables.length === 0) return "";
   const active: number[] = [];
   for (let index = 0; index < tables.length; index++) {
     const table = tables[index]!;
-    if (state.selection.ranges.some((range) => range.from <= table.to && range.to >= table.from)) {
+    if (shouldShowTableSource(state, table, focused, searchMatch)) {
       active.push(index);
     }
   }
   return active.join(",");
+}
+
+function shouldShowTableSource(
+  state: EditorState,
+  table: { from: number; to: number },
+  focused: boolean,
+  searchMatch: ReturnType<typeof getSearchMatch>,
+) {
+  return (
+    (searchMatch !== null && searchMatch.from < table.to && searchMatch.to > table.from) ||
+    (focused &&
+      state.selection.ranges.some((range) => range.from <= table.to && range.to >= table.from))
+  );
 }
 
 interface TablePreviewState {
@@ -270,7 +283,12 @@ export const tablePreviewState = StateField.define<TablePreviewState>({
       composing !== previous.composing ||
       syntaxTree(transaction.startState) !== syntaxTree(transaction.state);
     if (!treeChanged) {
-      if (!transaction.selection && focused === previous.focused) return previous;
+      if (
+        !transaction.selection &&
+        focused === previous.focused &&
+        getSearchMatch(transaction.startState) === getSearchMatch(transaction.state)
+      )
+        return previous;
       const nextActiveKey = activeTablesKey(transaction.state, previous.tables, focused);
       if (nextActiveKey === previous.activeKey) {
         return focused === previous.focused ? previous : { ...previous, focused };

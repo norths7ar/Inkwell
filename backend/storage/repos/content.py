@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from bisect import bisect_left
+from contextlib import closing
 from enum import Enum
 
 from backend.storage.ids import new_id, utc_now
@@ -14,6 +17,10 @@ from backend.storage.models import (
     EntryFolder,
     EntryKind,
     SearchHit,
+    SearchOccurrence,
+    SearchPage,
+    SearchRange,
+    SearchResult,
     TargetType,
     Visibility,
     Volume,
@@ -870,6 +877,69 @@ def _make_snippet(title: str, body: str, term: str, radius: int = 24) -> str:
     return f"{prefix}{body[start:end]}{suffix}"
 
 
+def _search_rows(
+    conn: sqlite3.Connection,
+    book_id: str,
+    term: str,
+    *,
+    limit: int = -1,
+    structured: bool = False,
+) -> sqlite3.Cursor:
+    if len(term) >= 3:
+        fts_query = '"' + term.replace('"', '""') + '"'
+        if structured:
+            # Read the ranges' source text and its version from the same live document.
+            projection = """
+                COALESCE(chapters.title, entries.title) AS title,
+                COALESCE(chapters.content, entries.content) AS body,
+                COALESCE(chapters.updated_at, entries.updated_at) AS updated_at
+            """
+            source = """
+                LEFT JOIN chapters ON content_fts.target_type = 'chapter'
+                    AND chapters.id = content_fts.target_id
+                    AND chapters.book_id = content_fts.book_id
+                    AND chapters.deleted_at IS NULL
+                LEFT JOIN entries ON content_fts.target_type = 'entry'
+                    AND entries.id = content_fts.target_id
+                    AND entries.book_id = content_fts.book_id
+                    AND entries.deleted_at IS NULL
+            """
+            live_only = "AND (chapters.id IS NOT NULL OR entries.id IS NOT NULL)"
+        else:
+            projection = "title, snippet(content_fts, 4, '[', ']', '...', 12) AS snippet"
+            source = live_only = ""
+        tie_breaker = ", target_type, target_id" if structured else ""
+        return conn.execute(
+            f"""
+            SELECT target_type, target_id, content_fts.book_id, {projection}
+            FROM content_fts {source}
+            WHERE content_fts MATCH ? AND content_fts.book_id = ? {live_only}
+            ORDER BY rank{tie_breaker}
+            LIMIT ?
+            """,
+            (fts_query, book_id, limit),
+        )
+
+    like_pattern = f"%{_escape_like(term)}%"
+    order = "ORDER BY target_type, target_id" if structured else ""
+    return conn.execute(
+        f"""
+        SELECT 'chapter' AS target_type, id AS target_id, book_id, title, content AS body, updated_at
+        FROM chapters
+        WHERE book_id = ? AND deleted_at IS NULL
+          AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+        UNION ALL
+        SELECT 'entry' AS target_type, id AS target_id, book_id, title, content AS body, updated_at
+        FROM entries
+        WHERE book_id = ? AND deleted_at IS NULL
+          AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
+        {order}
+        LIMIT ?
+        """,
+        (book_id, like_pattern, like_pattern, book_id, like_pattern, like_pattern, limit),
+    )
+
+
 def search_book_content(
     conn: sqlite3.Connection,
     book_id: str,
@@ -877,62 +947,125 @@ def search_book_content(
     *,
     limit: int = 20,
 ) -> list[SearchHit]:
-    """Search chapters and entries within one book via FTS5 trigram or short LIKE fallback."""
+    """Search chapters and entries using the AI tool's existing snippet format."""
     term = query.strip()
     if not term or limit <= 0:
         return []
 
-    if len(term) >= 3:
-        fts_query = '"' + term.replace('"', '""') + '"'
-        rows = conn.execute(
-            """
-            SELECT
-                target_type,
-                target_id,
-                book_id,
-                title,
-                snippet(content_fts, 4, '[', ']', '...', 12) AS snippet
-            FROM content_fts
-            WHERE content_fts MATCH ? AND book_id = ?
-            ORDER BY rank
-            LIMIT ?
-            """,
-            (fts_query, book_id, limit),
-        ).fetchall()
+    with closing(_search_rows(conn, book_id, term, limit=limit)) as rows:
         return [
             SearchHit(
                 target_type=TargetType(str(row["target_type"])),
                 target_id=str(row["target_id"]),
                 book_id=str(row["book_id"]),
                 title=str(row["title"]),
-                snippet=str(row["snippet"] or row["title"]),
+                snippet=(
+                    str(row["snippet"] or row["title"])
+                    if len(term) >= 3
+                    else _make_snippet(str(row["title"]), str(row["body"]), term)
+                ),
             )
             for row in rows
         ]
 
-    like_pattern = f"%{_escape_like(term)}%"
-    rows = conn.execute(
-        """
-        SELECT 'chapter' AS target_type, id AS target_id, book_id, title, content AS body
-        FROM chapters
-        WHERE book_id = ? AND deleted_at IS NULL
-          AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
-        UNION ALL
-        SELECT 'entry' AS target_type, id AS target_id, book_id, title, content AS body
-        FROM entries
-        WHERE book_id = ? AND deleted_at IS NULL
-          AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
-        LIMIT ?
-        """,
-        (book_id, like_pattern, like_pattern, book_id, like_pattern, like_pattern, limit),
-    ).fetchall()
+
+_ASTRAL = re.compile(r"[\U00010000-\U0010ffff]")
+_SEARCH_CONTEXT = 24
+
+
+def _normalize_line_breaks(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _utf16_index(index: int, astral_indices: list[int]) -> int:
+    # Each preceding non-BMP character adds a second code unit.
+    return index + bisect_left(astral_indices, index)
+
+
+def _collect_title_matches(title: str, pattern: re.Pattern[str]) -> list[SearchRange]:
+    astral_indices = [match.start() for match in _ASTRAL.finditer(title)]
     return [
-        SearchHit(
-            target_type=TargetType(str(row["target_type"])),
-            target_id=str(row["target_id"]),
-            book_id=str(row["book_id"]),
-            title=str(row["title"]),
-            snippet=_make_snippet(str(row["title"]), str(row["body"]), term),
+        SearchRange(
+            from_=_utf16_index(match.start(), astral_indices),
+            to=_utf16_index(match.end(), astral_indices),
         )
-        for row in rows
+        for match in pattern.finditer(title)
     ]
+
+
+def _collect_occurrences(body: str, pattern: re.Pattern[str]) -> list[SearchOccurrence]:
+    astral_indices = [match.start() for match in _ASTRAL.finditer(body)]
+    occurrences: list[SearchOccurrence] = []
+    context_uniqueness: dict[str, bool] = {}
+    for match in pattern.finditer(body):
+        start, end = match.span()
+        excerpt_start = max(0, start - _SEARCH_CONTEXT)
+        excerpt_end = min(len(body), end + _SEARCH_CONTEXT)
+        from_ = _utf16_index(start, astral_indices)
+        to = _utf16_index(end, astral_indices)
+        excerpt_origin = _utf16_index(excerpt_start, astral_indices)
+        excerpt = body[excerpt_start:excerpt_end]
+        if excerpt not in context_uniqueness:
+            # Both searches include overlapping copies, unlike str.count().
+            context_uniqueness[excerpt] = body.find(excerpt) == body.rfind(excerpt)
+        occurrences.append(
+            SearchOccurrence(
+                from_=from_,
+                to=to,
+                text=match[0],
+                before=body[excerpt_start:start],
+                after=body[end:excerpt_end],
+                excerpt=excerpt,
+                excerpt_from=from_ - excerpt_origin,
+                excerpt_to=to - excerpt_origin,
+                context_unique=context_uniqueness[excerpt],
+            )
+        )
+    return occurrences
+
+
+def search_book_content_page(
+    conn: sqlite3.Connection,
+    book_id: str,
+    query: str,
+    *,
+    limit: int = 20,
+    offset: int = 0,
+) -> SearchPage:
+    """Find literal document matches with UTF-16 offsets for the editor."""
+    term = query.strip()
+    if not term or limit <= 0:
+        return SearchPage(items=[], has_more=False, next_offset=None)
+
+    # SQLite's short LIKE fallback only folds ASCII case.
+    flags = re.IGNORECASE | (re.ASCII if len(term) < 3 else re.NOFLAG)
+    pattern = re.compile(re.escape(_normalize_line_breaks(term)), flags)
+    items: list[SearchResult] = []
+    skipped = 0
+    with closing(_search_rows(conn, book_id, term, structured=True)) as rows:
+        for row in rows:
+            title = _normalize_line_breaks(str(row["title"]))
+            body = _normalize_line_breaks(str(row["body"]))
+            if not pattern.search(title) and not pattern.search(body):
+                continue
+            if skipped < offset:
+                skipped += 1
+                continue
+            if len(items) == limit:
+                return SearchPage(items=items, has_more=True, next_offset=offset + limit)
+
+            title_matches = _collect_title_matches(title, pattern)
+            matches = _collect_occurrences(body, pattern)
+            items.append(
+                SearchResult(
+                    target_type=TargetType(str(row["target_type"])),
+                    target_id=str(row["target_id"]),
+                    book_id=str(row["book_id"]),
+                    title=title,
+                    snippet=matches[0].excerpt if matches else body[: 2 * _SEARCH_CONTEXT] or title,
+                    updated_at=str(row["updated_at"]),
+                    title_matches=title_matches,
+                    matches=matches,
+                )
+            )
+    return SearchPage(items=items, has_more=False, next_offset=None)

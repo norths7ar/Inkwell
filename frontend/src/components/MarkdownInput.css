@@ -35,3 +35,8 @@
 .markdown-input .cm-line.cm-prose-paragraph-start {
   padding-top: var(--editor-paragraph-spacing, 0px);
 }
+
+.markdown-input .cm-search-hit {
+  background: color-mix(in srgb, var(--warning-line) 68%, transparent);
+  border-radius: 2px;
+}

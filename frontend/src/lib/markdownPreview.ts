@@ -9,6 +9,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { markdownTablePreview, tableComposition, tableFocus } from "./markdownTablePreview";
+import { getSearchMatch } from "./searchNavigation";
 
 const refreshPreview = StateEffect.define<null>();
 
@@ -45,13 +46,18 @@ export function markdownDecorations(
   const lineClasses = new Map<number, Set<string>>();
   const underlineStack: { from: number; to: number }[] = [];
   const tree = syntaxTree(state);
+  const searchMatch = getSearchMatch(state);
+  const searchReveals = (from: number, to: number) =>
+    searchMatch !== null && searchMatch.from < to && searchMatch.to > from;
   const visible = (from: number, to: number) =>
     visibleRanges.some((range) => range.from <= to && range.to >= from);
   const mark = (from: number, to: number, className: string) => {
     if (from < to) ranges.push(Decoration.mark({ class: className }).range(from, to));
   };
   const hide = (from: number, to: number) => {
-    if (from < to) ranges.push(Decoration.replace({}).range(from, to));
+    if (from >= to || searchReveals(from, to)) return false;
+    ranges.push(Decoration.replace({}).range(from, to));
+    return true;
   };
   const styleLines = (from: number, to: number, className: string) => {
     const first = state.doc.lineAt(from).number;
@@ -124,7 +130,10 @@ export function markdownDecorations(
         }
       } else if (name === "ListMark" && !/^\d/.test(state.sliceDoc(node.from, node.to))) {
         const line = state.doc.lineAt(node.from);
-        if (!touchesSelection(state, node.from, line.to, focused)) {
+        if (
+          !touchesSelection(state, node.from, line.to, focused) &&
+          !searchReveals(node.from, node.to)
+        ) {
           ranges.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
         }
       } else if (name === "FencedCode") {
@@ -132,8 +141,9 @@ export function markdownDecorations(
         if (!active) {
           for (let child = node.node.firstChild; child; child = child.nextSibling) {
             if (child.name === "CodeMark" || child.name === "CodeInfo") {
-              hide(child.from, child.to);
-              if (child.name === "CodeMark") styleLines(child.from, child.to, "cm-md-code-fence");
+              if (hide(child.from, child.to) && child.name === "CodeMark") {
+                styleLines(child.from, child.to, "cm-md-code-fence");
+              }
             }
           }
         }
@@ -145,7 +155,7 @@ export function markdownDecorations(
         styleLines(node.from, node.to, "cm-md-table-line");
         return false;
       } else if (name === "HorizontalRule") {
-        if (!active) {
+        if (!active && !searchReveals(node.from, node.to)) {
           ranges.push(Decoration.replace({ widget: new RuleWidget() }).range(node.from, node.to));
         }
       } else if (name === "Link") {
@@ -253,6 +263,7 @@ const previewPlugin = ViewPlugin.fromClass(
         update.selectionSet ||
         update.viewportChanged ||
         update.focusChanged ||
+        getSearchMatch(update.startState) !== getSearchMatch(update.state) ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
         update.transactions.some((transaction) =>
           transaction.effects.some((effect) => effect.is(refreshPreview)),

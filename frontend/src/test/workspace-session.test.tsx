@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { writeDocumentDraft } from "../lib/documentDrafts";
 import type { EditorHandle } from "../features/Editor";
+import type { SearchNavigation } from "../lib/searchNavigation";
 import {
   DEFAULT_EDITOR_VIEW_STATE,
   loadWorkspaceSession,
@@ -28,11 +29,13 @@ vi.mock("../features/Editor", () => ({
     viewState,
     ref,
     tabsBar,
+    searchNavigation,
   }: {
     value: { title: string };
     viewState: EditorViewState;
     ref: Ref<EditorHandle>;
     tabsBar?: ReactNode;
+    searchNavigation?: SearchNavigation;
   }) => {
     const [initialView] = useState(viewState);
     const [dirty, setDirty] = useState(false);
@@ -45,6 +48,7 @@ vi.mock("../features/Editor", () => ({
     return (
       <>
         {tabsBar}
+        <output aria-label="搜索定位">{JSON.stringify(searchNavigation ?? null)}</output>
         <output aria-label="编辑器状态">
           {JSON.stringify({ title: value.title, ...initialView })}
         </output>
@@ -58,6 +62,88 @@ const first = { kind: "chapter", id: "chapter-1" } satisfies { kind: "chapter"; 
 const second = { kind: "chapter", id: "chapter-2" } satisfies { kind: "chapter"; id: string };
 
 describe("工作区会话", () => {
+  it("搜索跨文档和同文档连续定位，离开后不会重放搜索请求", async () => {
+    const user = userEvent.setup();
+    const book = {
+      id: "book-1",
+      title: "作品",
+      description: "",
+      rules_markdown: "",
+      default_visibility: "local",
+      updated_at: "v1",
+    };
+    const chapters = [first, second].map((document, index) => ({
+      id: document.id,
+      book_id: book.id,
+      title: `第${index + 1}章`,
+      content: "窗前月光",
+      summary: "",
+      word_count: 4,
+      sort_order: index,
+      volume_id: null,
+      updated_at: "v1",
+    }));
+    const occurrence = {
+      from: 2,
+      to: 4,
+      text: "月光",
+      context_unique: true,
+      before: "窗前",
+      after: "",
+      excerpt: "窗前月光",
+      excerpt_from: 2,
+      excerpt_to: 4,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url === "/api/books") return Response.json([book]);
+        if (url.endsWith("/chapters")) return Response.json(chapters);
+        if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
+        if (url.includes("/search?"))
+          return Response.json({
+            items: [
+              {
+                target_type: "chapter",
+                target_id: second.id,
+                book_id: book.id,
+                title: "第2章",
+                updated_at: "v1",
+                snippet: "窗前月光",
+                title_matches: [],
+                matches: [occurrence],
+              },
+            ],
+            has_more: false,
+            next_offset: null,
+          });
+        return Response.json([]);
+      }),
+    );
+    window.history.replaceState(
+      null,
+      "",
+      workspaceUrl({ bookId: book.id, route: "chapters", document: first }),
+    );
+    render(<App />);
+    await screen.findByRole("button", { name: "修改正文" });
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.type(screen.getByRole("textbox", { name: "搜索全书" }), "月光");
+    await user.click(await screen.findByRole("button", { name: "第2章，正文命中：窗前月光" }));
+    await waitFor(() => expect(readWorkspaceLocation().document).toEqual(second));
+    expect(screen.getByLabelText("搜索定位")).toHaveTextContent('"requestId":1');
+    expect(screen.getByLabelText("搜索定位")).toHaveTextContent('"sourceContent":"窗前月光"');
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await user.click(await screen.findByRole("button", { name: "第2章，正文命中：窗前月光" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("搜索定位")).toHaveTextContent('"requestId":2'),
+    );
+    await user.click(screen.getByRole("tab", { name: "第1章" }));
+    await user.click(await screen.findByRole("tab", { name: "第2章" }));
+    await waitFor(() => expect(screen.getByLabelText("搜索定位")).toHaveTextContent("null"));
+  });
+
   it("书架导出前的正文保存失败会显示原因", async () => {
     const user = userEvent.setup();
     const book = {

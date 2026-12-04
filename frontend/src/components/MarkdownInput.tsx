@@ -13,6 +13,7 @@ import { GFM } from "@lezer/markdown";
 import { markdownPreview, paragraphSpacing, toggleMarkdownFormat } from "../lib/markdownPreview";
 import type { EditorViewState } from "../lib/workspaceSession";
 import { useEditorPrefs, type EditorMode } from "../lib/editorPrefs";
+import { searchMatchHighlight } from "../lib/searchNavigation";
 import "./MarkdownInput.css";
 
 export interface SelectionQuote {
@@ -86,6 +87,7 @@ export function MarkdownInput(props: MarkdownInputProps) {
           markdown({ extensions: GFM }),
           paragraphSpacing,
           history(),
+          searchMatchHighlight,
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
             "aria-label": initial.label,

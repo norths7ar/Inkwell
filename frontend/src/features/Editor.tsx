@@ -57,6 +57,12 @@ import { DEFAULT_EDITOR_VIEW_STATE, type EditorViewState } from "../lib/workspac
 import { errorText } from "../lib/api";
 import { saveEditorPrefs, useEditorModeShortcut, useEditorPrefs } from "../lib/editorPrefs";
 import { useEditorFontStatus } from "../lib/editorFonts";
+import {
+  clearSearchMatch,
+  locateSearchOccurrence,
+  setSearchMatch,
+  type SearchNavigation,
+} from "../lib/searchNavigation";
 
 export type { DocumentValue } from "../lib/documentDrafts";
 export interface EditorHandle {
@@ -117,6 +123,7 @@ export function Editor({
   autoFocusTitle = false,
   viewState = DEFAULT_EDITOR_VIEW_STATE,
   onViewStateChange,
+  searchNavigation,
 }: {
   documentKey: string;
   value: DocumentValue;
@@ -139,6 +146,7 @@ export function Editor({
   autoFocusTitle?: boolean;
   viewState?: EditorViewState;
   onViewStateChange?: (state: EditorViewState) => void;
+  searchNavigation?: SearchNavigation;
 }) {
   const [initial] = useState(() => restoredDocumentDraft(documentKey));
   const [editorDocument, setEditorDocument] = useState(() => initializeDocument(value, initial));
@@ -157,6 +165,7 @@ export function Editor({
   const [restoredDraft, setRestoredDraft] = useState(Boolean(initial));
   const [savedLocal, setSavedLocal] = useState(Boolean(initial));
   const [error, setError] = useState("");
+  const [searchError, setSearchError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const [editorViewState, setEditorViewState] = useState(viewState);
@@ -183,11 +192,13 @@ export function Editor({
       const snapshot = current.current;
       updateDocument({ ...snapshot, form: { ...snapshot.form, ...change } });
       setSavedLocal(false);
+      setSearchError(false);
     },
     [updateDocument],
   );
   const titleInputRef = useRef<HTMLInputElement>(null);
   const bodyEditor = useRef<EditorView | null>(null);
+  const appliedSearch = useRef<number | null>(null);
   useEffect(() => {
     if (!autoFocusTitle) return;
     const id = window.setTimeout(() => {
@@ -367,6 +378,49 @@ export function Editor({
       registration.release();
     };
   }, [documentKey, flush, loadAttempt, stash, updateDocument]);
+  useEffect(() => {
+    if (!active) {
+      if (bodyEditor.current) clearSearchMatch(bodyEditor.current);
+      return;
+    }
+    if (!available || !searchNavigation || appliedSearch.current === searchNavigation.requestId)
+      return;
+    // The editor restores the saved scroll on its first frame. Run after that
+    // restoration and after controlled document updates have reached CodeMirror.
+    const frame = requestAnimationFrame(() => {
+      const view = bodyEditor.current;
+      if (!view) return;
+      appliedSearch.current = searchNavigation.requestId;
+      if (searchNavigation.field === "title") {
+        clearSearchMatch(view);
+        setSearchError(false);
+        const title = titleInputRef.current;
+        if (!title) return;
+        title.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        title.focus({ preventScroll: true });
+        title.setSelectionRange(title.value.length, title.value.length);
+        return;
+      }
+      const { occurrence, sourceContent } = searchNavigation;
+      // CodeMirror positions count UTF-16 units with one unit per line break,
+      // even if sliceDoc() serializes the document using CRLF.
+      const source = view.state.doc.toString().replaceAll("\r", "\n");
+      const sourceVerified =
+        sourceContent !== undefined && source === sourceContent.replace(/\r\n?/g, "\n");
+      const range = occurrence ? locateSearchOccurrence(source, occurrence, sourceVerified) : null;
+      setSearchError(!range);
+      if (!range) {
+        clearSearchMatch(view);
+        return;
+      }
+      view.dispatch({
+        selection: { anchor: range.from },
+        effects: [setSearchMatch.of(range), EditorView.scrollIntoView(range.from, { y: "center" })],
+      });
+      view.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, available, searchNavigation]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (canEdit.current && !lastSave.current && dirtyDocument(current.current)) void save("auto");
@@ -578,6 +632,7 @@ export function Editor({
         </div>
       </div>
       <Alert>{error}</Alert>
+      <Alert>{active && searchError ? "无法定位这处正文匹配，请重新搜索。" : ""}</Alert>
       <Alert>
         {fontStatus === "failed" ? "所选字体加载失败，当前暂用替代字体。请刷新后重试。" : ""}
       </Alert>

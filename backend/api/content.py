@@ -27,7 +27,7 @@ from backend.storage.models import (
     PendingChange,
     PendingStatus,
     Revision,
-    SearchHit,
+    SearchPage,
     TargetType,
     Visibility,
     Volume,
@@ -606,10 +606,15 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/books/{book_id}/search")
     async def search(
-        book_id: str, q: str, limit: int = Query(default=20, ge=1, le=200)
-    ) -> list[SearchHit]:
+        book_id: str,
+        q: str,
+        limit: int = Query(default=20, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> SearchPage:
         required(content.get_book(runtime.conn, book_id))
-        return content.search_book_content(runtime.conn, book_id, q, limit=limit)
+        return content.search_book_content_page(
+            runtime.conn, book_id, q, limit=limit, offset=offset
+        )
 
     @router.get("/books/{book_id}/pending-changes")
     async def pending(book_id: str, status: PendingStatus | None = None) -> list[PendingChange]:

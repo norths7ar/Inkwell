@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -315,3 +316,38 @@ class SearchHit:
     book_id: str
     title: str
     snippet: str
+
+
+@dataclass(frozen=True, slots=True)
+class SearchRange:
+    """Half-open UTF-16 range in an LF-normalized title or body."""
+
+    from_: Annotated[int, Field(alias="from")]
+    to: int
+
+
+@dataclass(frozen=True, slots=True)
+class SearchOccurrence(SearchRange):
+    """A body match and its UTF-16 range within the displayed excerpt."""
+
+    text: str
+    before: str
+    after: str
+    excerpt: str
+    excerpt_from: int
+    excerpt_to: int
+    context_unique: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResult(SearchHit):
+    updated_at: str
+    title_matches: list[SearchRange]
+    matches: list[SearchOccurrence]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchPage:
+    items: list[SearchResult]
+    has_more: bool
+    next_offset: int | None

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
 import * as MenuPrimitive from "@radix-ui/react-dropdown-menu";
 import {
   ArrowDown,
@@ -76,7 +75,6 @@ import {
   entryFolderSchema,
   entrySchema,
   pendingSchema,
-  searchSchema,
   trashSchema,
   volumeSchema,
   type Book,
@@ -85,12 +83,15 @@ import {
   type EntryFolder,
   type EntryKind,
   type Volume,
+  type SearchHit,
 } from "../lib/schema";
 import { Editor, type DocumentValue, type EditorHandle } from "./Editor";
 import { PendingPanel } from "./PendingPanel";
 import { ChatPanel, type ExcerptReferenceInput, type ChatDocument } from "./ChatPanel";
 import { RevisionDialog } from "./RevisionDialog";
 import { DocumentTabMenu, type TabCloseAction } from "./DocumentTabMenu";
+import { BookSearch, type SearchDestination } from "./BookSearch";
+import type { SearchNavigation } from "../lib/searchNavigation";
 import "./workspace.css";
 
 export type { AppRoute } from "../lib/workspaceSession";
@@ -434,10 +435,11 @@ export function Workspace({
   );
   const navigationBusy = useRef(false);
 
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<z.infer<typeof searchSchema>[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [activeHit, setActiveHit] = useState(0);
+  const [searchTarget, setSearchTarget] = useState<{
+    document: Selection;
+    navigation: SearchNavigation;
+  } | null>(null);
+  const searchRequest = useRef(0);
   const routeRef = useRef(route);
   useEffect(() => {
     routeRef.current = route;
@@ -655,6 +657,7 @@ export function Workspace({
       approvedHistory.current = false;
       historyIndex.current = targetIndex ?? historyIndex.current;
       const apply = () => {
+        setSearchTarget(null);
         setAutoFocusTarget(null);
         onSearchOpenChange(false);
         if (location.route === "shelf" || !target) {
@@ -709,55 +712,21 @@ export function Workspace({
     function shortcut(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && bookId) {
         event.preventDefault();
-        onSearchOpenChange(!searchOpen);
+        if (!navigationBusy.current) onSearchOpenChange(!searchOpen);
       }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   }, [bookId, searchOpen, onSearchOpenChange]);
 
-  useEffect(() => {
-    let current = true;
-    if (!searchOpen || !query.trim() || !bookId) {
-      setHits([]);
-      setSearching(false);
-      return;
-    }
-    setSearching(true);
-    const timer = setTimeout(() => {
-      void flushCreativeDocuments(bookId)
-        .then(() =>
-          current
-            ? request(
-                `/books/${bookId}/search?q=${encodeURIComponent(query)}`,
-                z.array(searchSchema),
-              )
-            : [],
-        )
-        .then((results) => {
-          if (current) {
-            setHits(results);
-            setActiveHit(0);
-          }
-        })
-        .catch((failure: unknown) => {
-          if (current) setError(errorText(failure));
-        })
-        .finally(() => {
-          if (current) setSearching(false);
-        });
-    }, 240);
-    return () => {
-      clearTimeout(timer);
-      current = false;
-    };
-  }, [query, bookId, searchOpen]);
-
   function navigate(action: () => void) {
     if (navigationBusy.current) return;
     navigationBusy.current = true;
     void flushCurrentEditor()
-      .then(action)
+      .then(() => {
+        setSearchTarget(null);
+        action();
+      })
       .catch((failure: unknown) => setError(errorText(failure)))
       .finally(() => {
         navigationBusy.current = false;
@@ -770,20 +739,53 @@ export function Workspace({
     return found ? routeForEntryKind(found.kind) : "notes";
   }
 
+  function activateDocument(selection: Selection, targetRoute: BookRoute) {
+    setOpenTabs((prev) =>
+      prev.some((tab) => sameDocument(tab, selection)) ? prev : [...prev, selection],
+    );
+    setAutoFocusTarget(null);
+    setSelected(selection);
+    onRouteChange(targetRoute);
+  }
+
   function choose(selection: Selection, explicitRoute?: BookRoute) {
     const targetRoute = explicitRoute ?? targetRouteFor(selection);
     if (selected?.id === selection.id && selected.kind === selection.kind) {
+      setSearchTarget(null);
       onRouteChange(targetRoute);
       return;
     }
     navigate(() => {
-      setOpenTabs((prev) =>
-        prev.some((tab) => sameDocument(tab, selection)) ? prev : [...prev, selection],
-      );
-      setAutoFocusTarget(null);
-      setSelected(selection);
-      onRouteChange(targetRoute);
+      setSearchTarget(null);
+      activateDocument(selection, targetRoute);
     });
+  }
+
+  async function openSearchResult(hit: SearchHit, destination: SearchDestination) {
+    if (navigationBusy.current) throw new Error("正在切换文档，请稍后再试。");
+    navigationBusy.current = true;
+    try {
+      await flushCurrentEditor();
+      const selection: Selection = { kind: hit.target_type, id: hit.target_id };
+      const document =
+        selection.kind === "chapter"
+          ? data.chapters.find((item) => item.id === selection.id)
+          : data.entries.find((item) => item.id === selection.id);
+      if (!document) throw new Error("该文档已不存在，请重新搜索。");
+      const sourceContent =
+        document.updated_at === hit.updated_at
+          ? destination.field === "body"
+            ? document.content
+            : document.title
+          : undefined;
+      setSearchTarget({
+        document: selection,
+        navigation: { ...destination, sourceContent, requestId: ++searchRequest.current },
+      });
+      activateDocument(selection, targetRouteFor(selection));
+    } finally {
+      navigationBusy.current = false;
+    }
   }
 
   function closeTab(tab: Selection) {
@@ -2718,6 +2720,11 @@ export function Workspace({
                     key={`${selected.kind}:${selected.id}`}
                     documentKey={`${bookId}:${selected.kind}:${selected.id}`}
                     onDirtyChange={setEditorDirty}
+                    searchNavigation={
+                      searchTarget && sameDocument(searchTarget.document, selected)
+                        ? searchTarget.navigation
+                        : undefined
+                    }
                     tabsBar={
                       openTabs.length > 0 ? (
                         <div className="doc-tabs-bar" role="tablist" aria-label="已打开文档">
@@ -3056,89 +3063,33 @@ export function Workspace({
         </div>
       </div>
 
-      <DialogPrimitive.Root open={searchOpen} onOpenChange={onSearchOpenChange}>
-        <DialogPrimitive.Portal>
-          <DialogPrimitive.Overlay className="dialog-overlay" />
-          <DialogPrimitive.Content className="spotlight-dialog" aria-describedby={undefined}>
-            <DialogPrimitive.Title className="sr-only">搜索全书</DialogPrimitive.Title>
-            <div className="spotlight-bar">
-              <Search size={18} />
-              <input
-                className="spotlight-input"
-                autoFocus
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (hits.length === 0) return;
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    setActiveHit((current) => (current + 1) % hits.length);
-                  } else if (event.key === "ArrowUp") {
-                    event.preventDefault();
-                    setActiveHit((current) => (current - 1 + hits.length) % hits.length);
-                  } else if (event.key === "Enter") {
-                    const hit = hits[activeHit] ?? hits[0];
-                    if (hit) {
-                      event.preventDefault();
-                      onSearchOpenChange(false);
-                      choose({ kind: hit.target_type, id: hit.target_id });
-                    }
-                  }
-                }}
-                placeholder="搜索章节、角色、背景设定、提纲与笔记…"
-                aria-label="搜索全书"
-              />
-              <kbd className="spotlight-kbd">Esc</kbd>
-            </div>
-            <div className="spotlight-results">
-              {!query.trim() ? (
-                <p className="spotlight-hint">输入关键词检索全书 · ↑↓ 切换 · Enter 打开</p>
-              ) : searching ? (
-                <p className="spotlight-hint">正在搜索…</p>
-              ) : hits.length === 0 ? (
-                <p className="spotlight-hint">没有找到相关内容</p>
-              ) : (
-                hits.map((hit, index) => {
-                  const matchedEntry =
-                    hit.target_type === "entry"
-                      ? data.entries.find((e) => e.id === hit.target_id)
-                      : undefined;
-                  return (
-                    <button
-                      type="button"
-                      key={`${hit.target_type}:${hit.target_id}`}
-                      className={`spotlight-hit ${index === activeHit ? "is-active" : ""}`}
-                      onMouseEnter={() => setActiveHit(index)}
-                      onClick={() => {
-                        onSearchOpenChange(false);
-                        choose({ kind: hit.target_type, id: hit.target_id });
-                      }}
-                    >
-                      {docIcon(
-                        hit.target_type === "chapter" ? "chapter" : (matchedEntry?.kind ?? "note"),
-                        16,
-                      )}
-                      <div className="spotlight-hit-body">
-                        <div className="spotlight-hit-top">
-                          <strong>{hit.title}</strong>
-                          <span className="spotlight-hit-kind">
-                            {hit.target_type === "chapter"
-                              ? "章节"
-                              : matchedEntry
-                                ? entryKindLabel(matchedEntry.kind)
-                                : "设定"}
-                          </span>
-                        </div>
-                        <small>{hit.snippet.replace(/<[^>]*>/g, "")}</small>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </DialogPrimitive.Content>
-        </DialogPrimitive.Portal>
-      </DialogPrimitive.Root>
+      {bookId && (
+        <BookSearch
+          key={bookId}
+          bookId={bookId}
+          open={searchOpen}
+          onOpenChange={onSearchOpenChange}
+          onNavigate={openSearchResult}
+          describe={(hit) => {
+            const entry =
+              hit.target_type === "entry"
+                ? data.entries.find((item) => item.id === hit.target_id)
+                : undefined;
+            return {
+              label:
+                hit.target_type === "chapter"
+                  ? "章节"
+                  : entry
+                    ? entryKindLabel(entry.kind)
+                    : "设定",
+              icon: docIcon(
+                hit.target_type === "chapter" ? "chapter" : (entry?.kind ?? "note"),
+                16,
+              ),
+            };
+          }}
+        />
+      )}
 
       <Dialog
         open={groupForm !== null}
