@@ -5,9 +5,6 @@ type SearchRange = { from: number; to: number };
 
 export type SearchOccurrence = SearchRange & {
   text: string;
-  before: string;
-  after: string;
-  context_unique: boolean;
   excerpt: string;
   excerpt_from: number;
   excerpt_to: number;
@@ -21,30 +18,14 @@ export type SearchNavigation = {
   sourceContent?: string;
 };
 
-/** Locate a saved hit in the current LF-normalized document, including a local draft. */
+/** Validate the saved range against the same LF-normalized document. */
 export function locateSearchOccurrence(
   source: string,
-  { text, before, after, context_unique, from: originalFrom, to: originalTo }: SearchOccurrence,
-  sourceVerified = false,
+  { text, from, to }: SearchOccurrence,
+  sourceVerified: boolean,
 ): SearchRange | null {
-  if (!text || originalTo !== originalFrom + text.length) return null;
-  if (sourceVerified && source.slice(originalFrom, originalTo) === text) {
-    return { from: originalFrom, to: originalTo };
-  }
-  // If the original anchor was repeated, the only surviving copy might not be
-  // the one the author chose. A partial context is similarly not enough.
-  if (!context_unique) return null;
-  const context = before + text + after;
-  const start = source.indexOf(context);
-  if (
-    start < 0 ||
-    (!before && start !== 0) ||
-    (!after && start + context.length !== source.length) ||
-    source.indexOf(context, start + 1) !== -1
-  )
-    return null;
-  const from = start + before.length;
-  return { from, to: from + text.length };
+  if (!sourceVerified || !text || from < 0 || to !== from + text.length) return null;
+  return source.slice(from, to) === text ? { from, to } : null;
 }
 
 export const setSearchMatch = StateEffect.define<SearchRange | null>();

@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { BookSearch } from "../features/BookSearch";
-import { writeDocumentDraft } from "../lib/documentDrafts";
+import { registerCreativeEditor } from "../lib/documentSaving";
 import type { SearchHit } from "../lib/schema";
 
 const hit: SearchHit = {
@@ -18,9 +18,6 @@ const hit: SearchHit = {
       from: 2,
       to: 4,
       text: "月光",
-      context_unique: true,
-      before: "窗前",
-      after: "<旧信>",
       excerpt: "窗前月光<旧信>",
       excerpt_from: 2,
       excerpt_to: 4,
@@ -29,9 +26,6 @@ const hit: SearchHit = {
       from: 15,
       to: 17,
       text: "月光",
-      context_unique: true,
-      before: "后来",
-      after: "又亮了",
       excerpt: "后来月光又亮了",
       excerpt_from: 2,
       excerpt_to: 4,
@@ -102,17 +96,17 @@ describe("全书搜索", () => {
   it("搜索前保存草稿，失败留在搜索窗口并显示原因", async () => {
     const user = userEvent.setup();
     const callbacks = props();
-    writeDocumentDraft("b1:chapter:c1", {
-      title: "归来",
-      content: "新稿",
-      base: { title: "归来", content: "旧稿" },
-    });
+    onTestFinished(
+      registerCreativeEditor("b1:chapter:c1", async () => {
+        throw new Error("正文保存冲突");
+      }),
+    );
     const fetchMock = vi.fn(async () => Response.json({ detail: "正文保存冲突" }, { status: 409 }));
     vi.stubGlobal("fetch", fetchMock);
     render(<BookSearch {...callbacks} />);
     await user.type(screen.getByRole("textbox", { name: "搜索全书" }), "月光");
     expect(await screen.findByRole("alert")).toHaveTextContent("正文保存冲突");
-    expect(fetchMock.mock.calls).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(callbacks.onOpenChange).not.toHaveBeenCalled();
     expect(screen.queryByText("没有找到相关内容")).not.toBeInTheDocument();
     await user.type(screen.getByRole("textbox", { name: "搜索全书" }), " ");

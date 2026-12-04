@@ -61,7 +61,7 @@ beforeEach(() => {
 });
 
 async function openModels(user: ReturnType<typeof userEvent.setup>) {
-  render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
+  render(<Settings open onOpenChange={() => {}} />);
   const navigation = screen.getByRole("button", { name: "模型配置" });
   await waitFor(() => expect(navigation).toBeEnabled());
   await user.click(navigation);

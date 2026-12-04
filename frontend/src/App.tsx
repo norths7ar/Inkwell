@@ -132,7 +132,7 @@ function InkwellApp() {
         onDeleteBook={setDeletion}
         onSettings={() => setSettingsOpen(true)}
       />
-      <Settings open={settingsOpen} onOpenChange={setSettingsOpen} onSaved={refreshBooks} />
+      <Settings open={settingsOpen} onOpenChange={setSettingsOpen} />
       {bookSettings && (
         <BookSettings
           key={bookSettings.book?.id ?? "new"}

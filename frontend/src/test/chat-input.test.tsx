@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPanel } from "../features/ChatPanel";
 import { chatDraftKey, getChatDraft, setChatDraft } from "../features/chatDrafts";
 import { registerCreativeEditor } from "../lib/documentSaving";
@@ -151,18 +151,17 @@ function mockEvents() {
 }
 
 describe("聊天输入保留", () => {
+  beforeEach(() => {
+    setChatDraft(chatDraftKey("b", session.book_id), { text: "", references: [] });
+    setChatDraft(chatDraftKey("s", session.id), { text: "", references: [] });
+  });
+
   it("正文保存完成后才发起 AI 请求，保存失败则保留输入", async () => {
     const { fetchMock } = mockChat(false);
     const flush = vi.fn(async () => {
       throw new Error("正文保存冲突");
     });
-    const registration = registerCreativeEditor(
-      "book-1:chapter:chapter-1",
-      flush,
-      () => false,
-      () => {},
-    );
-    await registration.ready;
+    const unregister = registerCreativeEditor("book-1:chapter:chapter-1", flush);
     try {
       render(<ChatPanel bookId="book-1" onPending={() => {}} />);
       const input = await screen.findByRole("textbox", { name: "输入消息" });
@@ -178,7 +177,7 @@ describe("聊天输入保留", () => {
       ).toBe(false);
       expect(input).toHaveValue("看看刚写的内容");
     } finally {
-      registration.release();
+      unregister();
     }
   });
 
@@ -189,13 +188,7 @@ describe("聊天输入保留", () => {
       finishSave = resolve;
     });
     const flush = vi.fn(() => saving);
-    const registration = registerCreativeEditor(
-      "book-1:chapter:chapter-1",
-      flush,
-      () => false,
-      () => {},
-    );
-    await registration.ready;
+    const unregister = registerCreativeEditor("book-1:chapter:chapter-1", flush);
     try {
       render(<ChatPanel bookId="book-1" onPending={() => {}} />);
       const input = await screen.findByRole("textbox", { name: "输入消息" });
@@ -215,7 +208,7 @@ describe("聊天输入保留", () => {
       );
       await act(async () => complete(Response.json(run)));
     } finally {
-      registration.release();
+      unregister();
     }
   });
 
@@ -268,6 +261,22 @@ describe("聊天输入保留", () => {
       expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("尚未发出的构思"),
     );
     expect(getChatDraft(chatDraftKey("s", session.id)).text).toBe("尚未发出的构思");
+    const send = screen.getByRole("button", { name: "发送" });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(
+          ([url, init]) => String(url).endsWith("/runs") && init?.method === "POST",
+        ),
+      ).toHaveLength(2),
+    );
+    const runPosts = fetchMock.mock.calls.filter(
+      ([url, init]) => String(url).endsWith("/runs") && init?.method === "POST",
+    );
+    expect(runPosts[0]?.[1]?.body).toBe(runPosts[1]?.[1]?.body);
+    await act(async () => complete(Response.json(run)));
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toHaveValue("");
   });
 
   it("中文输入法确认不会选中引用或发送消息", async () => {
@@ -362,7 +371,7 @@ describe("聊天输入保留", () => {
     expect(getChatDraft(chatDraftKey("s", session.id)).references).toHaveLength(1);
   });
 
-  it.each([false, true])("离开页面后只清除已提交快照（其他标签页修改：%s）", async (edited) => {
+  it("离开页面后确认成功的消息不再保留为草稿", async () => {
     const { fetchMock, complete } = mockChat(false);
     const { unmount } = render(<ChatPanel bookId={session.book_id} onPending={() => {}} />);
     const input = await screen.findByRole("textbox", { name: "输入消息" });
@@ -375,9 +384,8 @@ describe("聊天输入保留", () => {
     );
     unmount();
     const key = chatDraftKey("s", session.id);
-    if (edited) localStorage.setItem(key, "另一标签页写的新内容");
     await act(async () => complete(Response.json(run)));
-    expect(getChatDraft(key).text).toBe(edited ? "另一标签页写的新内容" : "");
+    expect(getChatDraft(key).text).toBe("");
   });
 
   it("等待回答时仍使用同一输入框发送选项及引用", async () => {
@@ -506,7 +514,6 @@ describe("聊天输入保留", () => {
     });
     render(<ChatPanel bookId={session.book_id} onPending={() => {}} />);
     const tag = await screen.findByText("章节 · 第一章 L4-5");
-    expect(tag.tagName).toBe("SUMMARY");
     expect(tag.parentElement).toHaveTextContent("旧段落 第二行");
     const input = screen.getByRole("textbox", { name: "输入消息" });
     fireEvent.change(input, { target: { value: "当前草稿" } });
@@ -520,68 +527,6 @@ describe("聊天输入保留", () => {
     expect(getChatDraft(chatDraftKey("s", session.id)).references[0]?.selectedText).toBe(
       excerpt.selectedText,
     );
-  });
-
-  it.each([false, true])("刷新后恢复未确认发送（服务端已提交：%s）", async (committed) => {
-    let history: Message[] = [];
-    const messageIds: string[] = [];
-    mockChat(false, (url, init) => {
-      if (url.endsWith("/messages")) return Response.json(history);
-      if (url.endsWith("/runs") && init?.method === "POST") {
-        const { message_id: id } = JSON.parse(String(init.body));
-        messageIds.push(id);
-        if (committed) history = [textMessage(id, "user", 1, "可能已收到")];
-        return messageIds.length === 1 ? Response.error() : Response.json(run);
-      }
-    });
-    const props = { bookId: session.book_id, onPending: () => {} };
-    const { unmount } = render(<ChatPanel {...props} />);
-    const input = await screen.findByRole("textbox", { name: "输入消息" });
-    fireEvent.change(input, { target: { value: "可能已收到" } });
-    const send = screen.getByRole("button", { name: "发送" });
-    await waitFor(() => expect(send).toBeEnabled());
-    fireEvent.click(send);
-    expect(await screen.findByRole("alert")).toHaveTextContent("发送失败");
-    unmount();
-    render(<ChatPanel {...props} />);
-    const afterReload = await screen.findByRole("textbox", { name: "输入消息" });
-    if (committed) {
-      expect(await screen.findByText("可能已收到")).toBeInTheDocument();
-      expect(afterReload).toHaveValue("");
-      expect(messageIds).toHaveLength(1);
-    } else {
-      expect(afterReload).toHaveValue("可能已收到");
-      const retry = screen.getByRole("button", { name: "重试发送" });
-      await waitFor(() => expect(retry).toBeEnabled());
-      fireEvent.click(retry);
-      await waitFor(() => expect(afterReload).toHaveValue(""));
-      expect(messageIds).toHaveLength(2);
-      expect(messageIds[1]).toBe(messageIds[0]);
-    }
-  });
-
-  it("较旧的发送失败后保留其恢复入口，不影响发送新草稿", async () => {
-    const { fetchMock, complete } = mockChat(false);
-    render(<ChatPanel bookId={session.book_id} onPending={() => {}} />);
-    const input = await screen.findByRole("textbox", { name: "输入消息" });
-    fireEvent.change(input, { target: { value: "旧请求" } });
-    const send = screen.getByRole("button", { name: "发送" });
-    await waitFor(() => expect(send).toBeEnabled());
-    fireEvent.click(send);
-    const started = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").length;
-    await waitFor(() => expect(started()).toBe(1));
-    fireEvent.change(input, { target: { value: "新草稿" } });
-    await act(async () => complete(Response.json({ detail: "网络波动" }, { status: 503 })));
-    expect(input).toHaveValue("新草稿");
-    expect(screen.getByText("旧请求")).toBeInTheDocument();
-    expect(screen.getByText("发送失败：网络波动")).toBeInTheDocument();
-    fireEvent.click(send);
-    await waitFor(() => expect(started()).toBe(2));
-    await act(async () => complete(Response.json(run)));
-    expect(screen.getByRole("button", { name: "放回草稿" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "放回草稿" }));
-    expect(input).toHaveValue("旧请求");
-    expect(screen.getByRole("button", { name: "重试发送" })).toBeInTheDocument();
   });
 
   it("正文同步失败未发出请求，之后按实际运行状态插话", async () => {
@@ -599,13 +544,7 @@ describe("聊天输入保留", () => {
     });
     const flush = vi.fn(async () => {});
     flush.mockRejectedValueOnce(new Error("同步中断"));
-    const registration = registerCreativeEditor(
-      "book-1:chapter:chapter-1",
-      flush,
-      () => false,
-      () => {},
-    );
-    await registration.ready;
+    const unregister = registerCreativeEditor("book-1:chapter:chapter-1", flush);
     try {
       render(
         <EventsProvider>
@@ -635,50 +574,8 @@ describe("聊天输入保留", () => {
         ),
       ).toHaveLength(0);
     } finally {
-      registration.release();
+      unregister();
     }
-  });
-
-  it("回滚途中离开时，保留较新的草稿和待恢复的原引用", async () => {
-    let history = [
-      textMessage("m1", "user", 1, "要恢复的提问", [{ type: "reference", ...reference }]),
-    ];
-    let finish!: (response: Response) => void;
-    mockChat(false, (url) => {
-      if (url.endsWith("/messages")) return Response.json(history);
-      if (url.endsWith("/rollback"))
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-    });
-    const props = { bookId: session.book_id, onPending: () => {} };
-    const { unmount } = render(<ChatPanel {...props} />);
-    fireEvent.click(await screen.findByRole("button", { name: "回滚" }));
-    fireEvent.click(screen.getByRole("button", { name: "确认回滚" }));
-    await waitFor(() => expect(finish).toBeTypeOf("function"));
-    unmount();
-    localStorage.setItem(chatDraftKey("s", session.id), "在另一个标签页修改的草稿");
-    history = [];
-    await act(async () =>
-      finish(
-        Response.json({
-          session_id: session.id,
-          message_id: "m1",
-          user_text: "要恢复的提问",
-          references: [reference],
-          deleted_messages: 1,
-          deleted_runs: 0,
-        }),
-      ),
-    );
-    render(<ChatPanel {...props} />);
-    const input = await screen.findByRole("textbox", { name: "输入消息" });
-    expect(input).toHaveValue("在另一个标签页修改的草稿");
-    fireEvent.click(screen.getByRole("button", { name: "用回滚内容替换当前草稿" }));
-    expect(input).toHaveValue("要恢复的提问");
-    expect(getChatDraft(chatDraftKey("s", session.id)).references[0]?.selectedText).toBe(
-      excerpt.selectedText,
-    );
   });
 
   it("重开对话也能按运行显示待审与已处理状态", async () => {

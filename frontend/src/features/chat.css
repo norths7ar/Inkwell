@@ -221,24 +221,6 @@
   font-size: 11.5px;
 }
 
-.chat-failed-submissions {
-  flex-shrink: 0;
-  max-height: 30%;
-  overflow: auto;
-  margin: 0 14px 6px;
-}
-
-.chat-failed-submission {
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--bg-surface);
-}
-
-.chat-failed-submission + .chat-failed-submission {
-  margin-top: 6px;
-}
-
 .chat-history > .empty-state {
   margin: auto;
   min-height: 180px;

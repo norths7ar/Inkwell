@@ -30,39 +30,30 @@ export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   maxWidth: 760,
 };
 
-const legacyWidths = { narrow: 640, medium: 760, wide: 920 };
-
-const editorPrefsSchema = z
-  .object({
-    mode: z.enum(["live", "source"]).catch(DEFAULT_EDITOR_PREFS.mode),
-    fontId: z.enum(EDITOR_FONT_IDS).optional().catch(undefined),
-    fontFamily: z.enum(["serif", "sans"]).optional().catch(undefined),
-    fontSize: z
-      .number()
-      .min(EDITOR_PREF_LIMITS.fontSize.min)
-      .max(EDITOR_PREF_LIMITS.fontSize.max)
-      .catch(DEFAULT_EDITOR_PREFS.fontSize),
-    lineHeight: z
-      .number()
-      .min(EDITOR_PREF_LIMITS.lineHeight.min)
-      .max(EDITOR_PREF_LIMITS.lineHeight.max)
-      .catch(DEFAULT_EDITOR_PREFS.lineHeight),
-    paragraphSpacing: z
-      .number()
-      .min(EDITOR_PREF_LIMITS.paragraphSpacing.min)
-      .max(EDITOR_PREF_LIMITS.paragraphSpacing.max)
-      .catch(DEFAULT_EDITOR_PREFS.paragraphSpacing),
-    maxWidth: z
-      .union([
-        z.number().min(EDITOR_PREF_LIMITS.maxWidth.min).max(EDITOR_PREF_LIMITS.maxWidth.max),
-        z.enum(["narrow", "medium", "wide"]).transform((width) => legacyWidths[width]),
-      ])
-      .catch(DEFAULT_EDITOR_PREFS.maxWidth),
-  })
-  .transform(({ fontId, fontFamily, ...prefs }): EditorPrefs => ({
-    ...prefs,
-    fontId: fontId ?? (fontFamily === "sans" ? "noto-sans-sc" : DEFAULT_EDITOR_PREFS.fontId),
-  }));
+const editorPrefsSchema = z.object({
+  mode: z.enum(["live", "source"]).catch(DEFAULT_EDITOR_PREFS.mode),
+  fontId: z.enum(EDITOR_FONT_IDS).catch(DEFAULT_EDITOR_PREFS.fontId),
+  fontSize: z
+    .number()
+    .min(EDITOR_PREF_LIMITS.fontSize.min)
+    .max(EDITOR_PREF_LIMITS.fontSize.max)
+    .catch(DEFAULT_EDITOR_PREFS.fontSize),
+  lineHeight: z
+    .number()
+    .min(EDITOR_PREF_LIMITS.lineHeight.min)
+    .max(EDITOR_PREF_LIMITS.lineHeight.max)
+    .catch(DEFAULT_EDITOR_PREFS.lineHeight),
+  paragraphSpacing: z
+    .number()
+    .min(EDITOR_PREF_LIMITS.paragraphSpacing.min)
+    .max(EDITOR_PREF_LIMITS.paragraphSpacing.max)
+    .catch(DEFAULT_EDITOR_PREFS.paragraphSpacing),
+  maxWidth: z
+    .number()
+    .min(EDITOR_PREF_LIMITS.maxWidth.min)
+    .max(EDITOR_PREF_LIMITS.maxWidth.max)
+    .catch(DEFAULT_EDITOR_PREFS.maxWidth),
+});
 
 export function isDefaultEditorPrefs(prefs: EditorPrefs): boolean {
   return (
@@ -82,21 +73,13 @@ function publishEditorPrefs(prefs: EditorPrefs) {
   for (const listener of listeners) listener(prefs);
 }
 
-function syncStoredPrefs(event: StorageEvent) {
-  if (event.storageArea !== localStorage || (event.key !== EDITOR_PREFS_KEY && event.key !== null))
-    return;
-  publishEditorPrefs(loadEditorPrefs());
-}
-
 export function useEditorPrefs(): EditorPrefs {
   const [prefs, setPrefs] = useState(loadEditorPrefs);
   useEffect(() => {
-    if (listeners.size === 0) window.addEventListener("storage", syncStoredPrefs);
     listeners.add(setPrefs);
     setPrefs(loadEditorPrefs());
     return () => {
       listeners.delete(setPrefs);
-      if (listeners.size === 0) window.removeEventListener("storage", syncStoredPrefs);
     };
   }, []);
   return prefs;
@@ -124,15 +107,6 @@ export function loadEditorPrefs(): EditorPrefs {
     const stored: unknown = JSON.parse(raw);
     const parsed = editorPrefsSchema.safeParse(stored);
     if (!parsed.success) return DEFAULT_EDITOR_PREFS;
-    if (
-      stored &&
-      typeof stored === "object" &&
-      ("fontFamily" in stored ||
-        "customFont" in stored ||
-        ("maxWidth" in stored && typeof stored.maxWidth === "string"))
-    ) {
-      persistEditorPrefs(parsed.data);
-    }
     return parsed.data;
   } catch {
     return DEFAULT_EDITOR_PREFS;

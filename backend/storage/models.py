@@ -341,12 +341,9 @@ class SearchOccurrence(SearchRange):
     """A body match and its UTF-16 range within the displayed excerpt."""
 
     text: str
-    before: str
-    after: str
     excerpt: str
     excerpt_from: int
     excerpt_to: int
-    context_unique: bool
 
 
 @dataclass(frozen=True, slots=True)

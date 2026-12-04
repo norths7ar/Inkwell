@@ -50,7 +50,7 @@ import {
   Textarea,
 } from "../components/ui";
 import { Markdown } from "../components/Markdown";
-import { ApiError, errorText, remove, request } from "../lib/api";
+import { errorText, remove, request } from "../lib/api";
 import { useConnection, useEvents } from "../lib/events";
 import {
   blockSchema,
@@ -77,25 +77,23 @@ import {
 } from "../lib/schema";
 import { modelLabel } from "../lib/modelLabels";
 import {
-  alterSubmissions,
   chatDraftKey,
   chatUuid,
   finishChatDraft,
   getChatDraft,
-  reserveSubmission,
-  restoreRollback,
-  restoreSubmissionDraft,
-  reconcileSubmissions,
   serializeReferences,
   setChatDraft,
-  transferChatDraft,
   useChatDraft,
   type Draft,
   type DraftReference as EntityReferenceItem,
-  type Submission,
 } from "./chatDrafts";
 import "./chat.css";
 type ChatModel = Model & { optionLabel: string };
+type Steer = Draft & {
+  id: string;
+  status: "sending" | "accepted" | "consumed" | "unprocessed";
+};
+const emptySteers: Steer[] = [];
 
 const REASONING_EFFORT_KEY = "inkwell:reasoning-effort";
 const modes = [
@@ -899,7 +897,6 @@ function ComposerArea({
   availableModel,
   inputRef,
   onSend,
-  retryLabel,
   onSettings,
   runStatusText,
   canCancel,
@@ -925,7 +922,6 @@ function ComposerArea({
   availableModel: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSend: () => void;
-  retryLabel?: string;
   onSettings?: () => void;
   runStatusText?: string;
   canCancel?: boolean;
@@ -1003,9 +999,8 @@ function ComposerArea({
     restoreCaret(start + 1);
   }
 
-  const actionLabel = retryLabel ?? (waiting ? "继续对话" : running ? "插话" : "发送");
-  const submitDisabled =
-    busy || !text.trim() || (!retryLabel && !running && !waiting && !availableModel);
+  const actionLabel = waiting ? "继续对话" : running ? "插话" : "发送";
+  const submitDisabled = busy || !text.trim() || (!running && !waiting && !availableModel);
   const showMention = Boolean(mention && filteredCandidates.length);
 
   return (
@@ -1318,14 +1313,7 @@ function PendingLinks({
   );
 }
 
-function SteeringBubble({
-  item,
-  onRestore,
-}: {
-  item: Submission;
-  onRestore: (item: Submission) => void;
-}) {
-  const failed = item.status === "failed" || item.status === "unprocessed";
+function SteeringBubble({ item, onRestore }: { item: Steer; onRestore: (item: Steer) => void }) {
   const status =
     item.status === "sending"
       ? "正在发送插话…"
@@ -1333,9 +1321,7 @@ function SteeringBubble({
         ? "等待接入对话"
         : item.status === "consumed"
           ? "已接入对话"
-          : item.status === "failed"
-            ? "插话未能确认：" + (item.error || "发送失败")
-            : "这条插话未被处理";
+          : "这条插话未被处理";
   return (
     <article className="message message-user-wrap">
       <div className="message-user">
@@ -1345,32 +1331,11 @@ function SteeringBubble({
           {status}
         </p>
       </div>
-      {failed && (
+      {item.status === "unprocessed" && (
         <Button variant="ghost" size="compact" onClick={() => onRestore(item)}>
           放回草稿
         </Button>
       )}
-    </article>
-  );
-}
-
-function FailedSubmission({
-  item,
-  onRestore,
-}: {
-  item: Submission;
-  onRestore: (item: Submission) => void;
-}) {
-  return (
-    <article className="chat-failed-submission">
-      <p className="message-user-text">{item.text}</p>
-      <HistoricalReferences references={item.references} />
-      <p className="chat-steer-status" role="status">
-        {item.error ?? "这条消息的发送结果尚未确认"}
-      </p>
-      <Button variant="ghost" size="compact" onClick={() => onRestore(item)}>
-        放回草稿
-      </Button>
     </article>
   );
 }
@@ -1385,6 +1350,8 @@ function SessionHistory({
   onForked,
   onPending,
   onAnswerOption,
+  steers,
+  onSteersChange,
   onRestoreSteering,
   submitting,
   inputRef,
@@ -1398,13 +1365,15 @@ function SessionHistory({
   onForked: (session: Session) => void;
   onPending: (id: string) => void;
   onAnswerOption: (option: string) => void;
-  onRestoreSteering: (item: Submission) => void;
+  steers: Steer[];
+  onSteersChange: (sessionId: string, change: (items: Steer[]) => Steer[]) => void;
+  onRestoreSteering: (item: Steer) => void;
   submitting: boolean;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
   const { id: sessionId } = session;
   const draftKey = chatDraftKey("s", sessionId);
-  const { draft, submissions, recovery } = useChatDraft(draftKey);
+  const { draft } = useChatDraft(draftKey);
   const [messages, setMessages] = useState<Message[]>([]);
   const [runs, setRuns] = useState<Run[]>(initialRuns ?? []);
   const [live, setLive] = useState<LiveTurn>(emptyTurn);
@@ -1416,7 +1385,7 @@ function SessionHistory({
   const [pending, setPending] = useState<PendingChange[]>([]);
   const [pendingError, setPendingError] = useState("");
   const pendingSequence = useRef(0);
-  const [rollback, setRollback] = useState<{ messageId: string; revision: string } | null>(null);
+  const [rollback, setRollback] = useState<string | null>(null);
   const [bridges, setBridges] = useState<{ messageId: string; turn: LiveTurn }[]>([]);
   const consumedSteers = useRef(new Set<string>());
   const liveRef = useRef(live);
@@ -1433,14 +1402,12 @@ function SessionHistory({
   const [finishedIds, setFinishedIds] = useState<string[]>([]);
   const historyElement = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
-  const submittingRef = useRef(submitting);
-  submittingRef.current = submitting;
   const [awayFromBottom, setAwayFromBottom] = useState(false);
 
   useEffect(() => {
     const element = historyElement.current;
     if (element && followOutput.current) element.scrollTop = element.scrollHeight;
-  }, [messages, live, pending, notice, submissions]);
+  }, [messages, live, pending, notice, steers, bridges]);
 
   useEffect(() => {
     if (!live.reasoningStartedAt || live.reasoningDurationMs > 0) {
@@ -1464,19 +1431,7 @@ function SessionHistory({
       onRunsChange(sessionId, records);
       const committed = new Set(history.map((message) => message.id));
       setBridges((old) => old.filter((bridge) => !committed.has(bridge.messageId)));
-      reconcileSubmissions(draftKey, committed, (item) => {
-        const run = records.find((record) => record.id === item.runId);
-        if (
-          item.kind === "steer" &&
-          version === eventVersion.current &&
-          run &&
-          run.status !== "running" &&
-          (item.status === "accepted" || (item.status === "sending" && !submittingRef.current))
-        ) {
-          return { ...item, status: "unprocessed" };
-        }
-        return item;
-      });
+      onSteersChange(sessionId, (items) => items.filter((item) => !committed.has(item.id)));
       if (records.some((run) => run.input_tokens > 0)) {
         void request(`/sessions/${sessionId}/compactions`, z.array(compactionSchema))
           .then((anchors) => {
@@ -1509,7 +1464,7 @@ function SessionHistory({
         setLoading(false);
       }
     }
-  }, [draftKey, onCompactionsChange, onRunsChange, sessionId]);
+  }, [onCompactionsChange, onRunsChange, onSteersChange, sessionId]);
 
   const refreshPending = useCallback(async () => {
     const current = ++pendingSequence.current;
@@ -1632,14 +1587,7 @@ function SessionHistory({
           },
         ]);
         updateLive(() => ({ ...emptyTurn(), runId: event.run_id }));
-        alterSubmissions(draftKey, (item) =>
-          item.id === event.message_id ? { ...item, status: "consumed" } : item,
-        );
         void refresh();
-      } else if (event.type === "steer_discarded") {
-        alterSubmissions(draftKey, (item) =>
-          item.id === event.message_id ? { ...item, status: "unprocessed" } : item,
-        );
       } else if (event.type === "waiting_user" || event.type === "run_done") {
         setEventRunning("");
         if (event.type === "waiting_user") {
@@ -1656,7 +1604,7 @@ function SessionHistory({
         void refresh();
       }
     },
-    [draftKey, refresh, refreshPending, sessionId],
+    [refresh, refreshPending, sessionId],
   );
   useEvents(receive);
 
@@ -1685,7 +1633,7 @@ function SessionHistory({
   }
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
   const recordedIds = new Set(messages.map((message) => message.id));
-  const outgoing = submissions.filter((item) => item.kind === "steer" && !recordedIds.has(item.id));
+  const outgoing = steers.filter((item) => !recordedIds.has(item.id));
   const hasLiveStream = Boolean(
     live.text || live.reasoning || live.tools.some((tool) => tool.status === "running"),
   );
@@ -1710,25 +1658,20 @@ function SessionHistory({
 
   function handleRollback() {
     if (!rollback || locked) return;
-    // A different tab might have edited the draft while confirmation was open.
-    if (getChatDraft(draftKey).revision !== rollback.revision) {
-      setRollback(null);
-      setError("草稿已修改。请检查当前草稿，再确认回滚。");
-      return;
-    }
+    const draft = getChatDraft(draftKey);
     setRollback(null);
     void perform(async () => {
       const result = await request("/sessions/" + sessionId + "/rollback", rollbackSchema, {
         method: "POST",
-        body: { message_id: rollback.messageId },
+        body: { message_id: rollback },
       });
       const restored = {
         text: result.user_text ?? "",
         references: result.references.map((ref, index) =>
-          fromHistoricalReference(ref, rollback.messageId + ":" + index),
+          fromHistoricalReference(ref, rollback + ":" + index),
         ),
       };
-      restoreRollback(draftKey, restored, rollback.revision);
+      if (getChatDraft(draftKey) === draft) setChatDraft(draftKey, restored);
       if (!mounted.current) return;
       await refresh();
       void refreshPending();
@@ -1782,14 +1725,7 @@ function SessionHistory({
           )}
           {turns.map((turn, index) => (
             <div key={turn.id} className="chat-history-item">
-              <TurnView
-                turn={turn}
-                locked={locked}
-                onRollback={(messageId) =>
-                  setRollback({ messageId, revision: getChatDraft(draftKey).revision })
-                }
-                onFork={handleFork}
-              />
+              <TurnView turn={turn} locked={locked} onRollback={setRollback} onFork={handleFork} />
               {turn.runId && turns[index + 1]?.runId !== turn.runId && (
                 <PendingLinks changes={changesByRun.get(turn.runId) ?? []} onPending={onPending} />
               )}
@@ -1831,24 +1767,6 @@ function SessionHistory({
             onPending={onPending}
           />
           {pendingError && <Alert>无法载入待审建议：{pendingError}</Alert>}
-          {recovery && (
-            <section className="question-card stack" aria-label="已回滚的提问">
-              <Alert>回滚已完成。草稿刚刚被修改，下方保留了回滚的内容。</Alert>
-              <p className="message-user-text">{recovery.text}</p>
-              <HistoricalReferences references={recovery.references} />
-              <CopyButton content={recovery.text} />
-              <Button
-                variant="secondary"
-                size="compact"
-                onClick={() => {
-                  restoreRollback(draftKey, recovery, draft.revision);
-                  window.setTimeout(() => inputRef.current?.focus(), 0);
-                }}
-              >
-                {draft.text || draft.references.length ? "用回滚内容替换当前草稿" : "恢复为草稿"}
-              </Button>
-            </section>
-          )}
           {notice && !(latest?.status === "failed" && latest.error) && (
             <p className="chat-notice" role="status">
               {notice}
@@ -1966,13 +1884,12 @@ function BookChat({
   const [activity, setActivity] = useState<Record<string, RunActivity>>({});
   const [postedRuns, setPostedRuns] = useState<Record<string, Run>>({});
   const [sendErrors, setSendErrors] = useState<Record<string, string>>({});
+  const [steersBySession, setSteersBySession] = useState<Record<string, Steer[]>>({});
   const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
   const inFlight = useRef(new Set<string>());
-  const ownedDrafts = useRef(new Map<string, string>());
+  const messageIds = useRef(new WeakMap<Draft, { path: string; id: string }>());
   const actionGeneration = useRef(0);
-  const [restoration, setRestoration] = useState<{ item: Submission; revision: string } | null>(
-    null,
-  );
+  const [restoration, setRestoration] = useState<Steer | null>(null);
   const [acting, setActing] = useState(false);
   const lastExcerptSeq = useRef(0);
   const [runsBySession, setRunsBySession] = useState<Record<string, Run[]>>({});
@@ -2054,6 +1971,20 @@ function BookChat({
   useEvents(
     useCallback(
       (event: ServerEvent) => {
+        if (event.type === "steer_consumed" || event.type === "steer_discarded") {
+          if (event.book_id !== bookId) return;
+          const { session_id: id, message_id: messageId } = event;
+          const status = event.type === "steer_consumed" ? "consumed" : "unprocessed";
+          setSteersBySession((old) => {
+            const items = old[id];
+            if (!items?.some((item) => item.id === messageId)) return old;
+            return {
+              ...old,
+              [id]: items.map((item) => (item.id === messageId ? { ...item, status } : item)),
+            };
+          });
+          return;
+        }
         if (
           event.type === "resync_required" ||
           (event.type === "content_changed" &&
@@ -2084,19 +2015,7 @@ function BookChat({
   const selected = sessions.find((session) => session.id === sessionId);
   const editingSession = sessions.find((session) => session.id === editingId);
   const draftKey = selected ? chatDraftKey("s", selected.id) : bookDraftKey;
-  const { draft, submissions, problem: draftProblem } = useChatDraft(draftKey);
-  const retry = submissions.find(
-    (item) => item.kind !== "steer" && item.dispatched && item.revision === draft.revision,
-  );
-  const superseded = submissions.filter(
-    (item) =>
-      item.kind !== "steer" &&
-      item.revision !== draft.revision &&
-      (item.status === "failed" || (item.status === "sending" && !sending.has(draftKey))),
-  );
-  const submissionError = submissions.find(
-    (item) => item.kind !== "steer" && item.status === "failed" && item.revision === draft.revision,
-  )?.error;
+  const { draft, problem: draftProblem } = useChatDraft(draftKey);
   const selectedActivity = selected ? activity[selected.id] : undefined;
   const selectedRuns = selected ? runsBySession[selected.id] : undefined;
   const selectedCompactions = selected ? compactionsBySession[selected.id] : undefined;
@@ -2125,10 +2044,12 @@ function BookChat({
     setCompactionsBySession((old) => ({ ...old, [id]: compactions }));
   }, []);
 
-  function updateDraft(next: Pick<Draft, "text" | "references">) {
-    if (setChatDraft(draftKey, next, draft.revision)) {
-      ownedDrafts.current.set(draftKey, getChatDraft(draftKey).revision);
-    }
+  const updateSteers = useCallback((id: string, change: (items: Steer[]) => Steer[]) => {
+    setSteersBySession((old) => ({ ...old, [id]: change(old[id] ?? []) }));
+  }, []);
+
+  function updateDraft(next: Draft) {
+    setChatDraft(draftKey, next);
   }
 
   function updateText(text: string) {
@@ -2145,21 +2066,13 @@ function BookChat({
       return;
     const item = pendingExcerpt.item;
     const current = getChatDraft(draftKey);
-    if (
-      setChatDraft(
-        draftKey,
-        {
-          ...current,
-          references: [...current.references, { ...item, key: chatUuid() }],
-        },
-        current.revision,
-      )
-    ) {
-      lastExcerptSeq.current = pendingExcerpt.seq;
-      ownedDrafts.current.set(draftKey, getChatDraft(draftKey).revision);
-      onExcerptConsumed?.(pendingExcerpt.seq);
-      focusComposer();
-    }
+    setChatDraft(draftKey, {
+      ...current,
+      references: [...current.references, { ...item, key: chatUuid() }],
+    });
+    lastExcerptSeq.current = pendingExcerpt.seq;
+    onExcerptConsumed?.(pendingExcerpt.seq);
+    focusComposer();
   }, [pendingExcerpt, draftKey, focusComposer, bookId, onExcerptConsumed, loaded]);
 
   function openNewBlankChat() {
@@ -2260,24 +2173,35 @@ function BookChat({
     }));
   }
 
+  function messageIdFor(snapshot: Draft, path: string) {
+    const previous = messageIds.current.get(snapshot);
+    if (previous?.path === path) return previous.id;
+    const id = chatUuid();
+    messageIds.current.set(snapshot, { path, id });
+    return id;
+  }
+
   async function send() {
     if (inFlight.current.has(draftKey) || acting || busy || historyBusy) return;
     const snapshot = getChatDraft(draftKey);
-    if (!snapshot.text.trim() || (!retry && !running && !waiting && !availableModel)) return;
-    if (snapshot.revision !== draft.revision) {
-      showSendError(draftKey, "草稿已在另一处修改，请检查最新内容后再发送。");
-      return;
-    }
+    if (!snapshot.text.trim() || (!running && !waiting && !availableModel)) return;
 
     const generation = actionGeneration.current;
     let session = selected;
     let destination = draftKey;
-    // Only a command that reached the wire can pin a retry to its original route.
-    const kind = retry?.kind ?? (running ? "steer" : waiting ? "answer" : "start");
-    const runId = retry ? retry.runId : running || waiting;
-    let submission =
-      kind === "steer" ? reserveSubmission(destination, snapshot, kind, runId) : undefined;
-    let dispatched = false;
+    const kind = running ? "steer" : waiting ? "answer" : "start";
+    const runId = running || waiting;
+    const steer =
+      running && selected
+        ? { sessionId: selected.id, path: "/runs/" + running + "/steer" }
+        : undefined;
+    const steerId = steer ? messageIdFor(snapshot, steer.path) : undefined;
+    if (steer && steerId) {
+      updateSteers(steer.sessionId, (items) => [
+        ...items,
+        { ...snapshot, id: steerId, status: "sending" },
+      ]);
+    }
     changeSending(draftKey, true);
     showSendError(draftKey, "");
     let stage = "同步正文";
@@ -2294,11 +2218,9 @@ function BookChat({
         // A newly activated conversation inherits the currently visible draft. If
         // the user has navigated away, only move the submitted snapshot.
         const latest = getChatDraft(draftKey);
-        const migrating =
-          stayedOnDraft && ownedDrafts.current.get(draftKey) === latest.revision
-            ? latest
-            : snapshot;
-        transferChatDraft(draftKey, destination, migrating);
+        const migrating = stayedOnDraft ? latest : snapshot;
+        setChatDraft(destination, migrating);
+        finishChatDraft(draftKey, migrating);
         changeSending(destination, true);
         if (mounted.current) {
           addSession(session);
@@ -2323,64 +2245,49 @@ function BookChat({
           setPendingGlobal((old) => ({ ...old, [updated.id]: false }));
         }
       }
-      submission = reserveSubmission(destination, snapshot, kind, runId, true);
-      dispatched = true;
-      const { id: messageId } = submission;
       stage = kind === "steer" ? "插话" : kind === "answer" ? "继续对话" : "发送";
+      const path =
+        steer?.path ??
+        (kind === "answer" ? "/runs/" + runId + "/answer" : "/sessions/" + session.id + "/runs");
       const body = {
         text: snapshot.text,
-        message_id: messageId,
+        message_id: messageIdFor(snapshot, path),
         references: serializeReferences(snapshot.references),
       };
-      if (kind === "steer") {
-        const accepted = await request("/runs/" + runId + "/steer", steerResponseSchema, {
+      if (steer) {
+        const accepted = await request(path, steerResponseSchema, {
           method: "POST",
           body,
         });
-        alterSubmissions(destination, (item) =>
-          item.id === accepted.message_id && item.status === "sending"
-            ? { ...item, status: accepted.status }
-            : item,
+        updateSteers(steer.sessionId, (items) =>
+          items.map((item) =>
+            item.id === accepted.message_id && item.status === "sending"
+              ? { ...item, status: accepted.status }
+              : item,
+          ),
         );
         finishChatDraft(destination, snapshot);
       } else {
-        const run = await request(
-          kind === "answer" ? "/runs/" + runId + "/answer" : "/sessions/" + session.id + "/runs",
-          runSchema,
-          {
-            method: "POST",
-            body: {
-              ...body,
-              ...(kind === "answer" && modelId === "default"
-                ? {}
-                : { model_id: modelId === "default" ? null : modelId }),
-              ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
-            },
+        const run = await request(path, runSchema, {
+          method: "POST",
+          body: {
+            ...body,
+            ...(kind === "answer" && modelId === "default"
+              ? {}
+              : { model_id: modelId === "default" ? null : modelId }),
+            ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
           },
-        );
-        reconcileSubmissions(destination, new Set([messageId]));
+        });
+        finishChatDraft(destination, snapshot);
         if (mounted.current) markPosted(run);
       }
     } catch (reason) {
-      const detail = stage + "失败：" + errorText(reason);
-      const failed = submission ?? reserveSubmission(destination, snapshot, kind, runId);
-      // A definitive rejection can be submitted under the current run state next time.
-      const notAccepted =
-        dispatched &&
-        reason instanceof ApiError &&
-        reason.status >= 400 &&
-        reason.status < 500 &&
-        reason.status !== 408;
-      alterSubmissions(destination, (item) =>
-        item.id === failed.id && item.status === "sending"
-          ? {
-              ...item,
-              status: "failed",
-              dispatched: item.dispatched && !notAccepted,
-              error: detail,
-            }
-          : item,
-      );
+      if (steer) {
+        updateSteers(steer.sessionId, (items) =>
+          items.filter((item) => item.id !== steerId || item.status !== "sending"),
+        );
+      }
+      showSendError(destination, stage + "失败：" + errorText(reason));
     } finally {
       changeSending(draftKey, false);
       if (destination !== draftKey) changeSending(destination, false);
@@ -2424,17 +2331,17 @@ function BookChat({
     });
   }
 
-  function restoreToDraft(item: Submission, revision: string) {
-    if (restoreSubmissionDraft(draftKey, item, revision)) {
-      ownedDrafts.current.set(draftKey, item.revision);
-      focusComposer();
-    }
+  function restoreToDraft(item: Steer) {
+    if (!selected) return;
+    setChatDraft(draftKey, { text: item.text, references: item.references });
+    updateSteers(selected.id, (items) => items.filter((entry) => entry.id !== item.id));
+    focusComposer();
     setRestoration(null);
   }
 
-  function offerRestore(item: Submission) {
-    if (draft.text || draft.references.length) setRestoration({ item, revision: draft.revision });
-    else restoreToDraft(item, draft.revision);
+  function offerRestore(item: Steer) {
+    if (draft.text || draft.references.length) setRestoration(item);
+    else restoreToDraft(item);
   }
 
   async function compactSession() {
@@ -2826,6 +2733,8 @@ function BookChat({
                 updateText(draft.text + "\n" + option);
               focusComposer();
             }}
+            steers={steersBySession[selected.id] ?? emptySteers}
+            onSteersChange={updateSteers}
             onRestoreSteering={offerRestore}
             submitting={submitting || acting}
             inputRef={composerInputRef}
@@ -2843,15 +2752,8 @@ function BookChat({
         )}
         {loaded && (
           <>
-            {superseded.length > 0 && (
-              <div className="chat-failed-submissions" aria-label="待恢复的消息">
-                {superseded.map((item) => (
-                  <FailedSubmission key={item.id} item={item} onRestore={offerRestore} />
-                ))}
-              </div>
-            )}
             {draftProblem && <Alert>{draftProblem}</Alert>}
-            <Alert>{sendErrors[draftKey] || submissionError}</Alert>
+            <Alert>{sendErrors[draftKey]}</Alert>
             {effectiveVisibility === "global" && selected?.visibility_scope !== "global" && (
               <p className="chat-scope-warning">发送下一条消息后，本对话将永久开启全局资料。</p>
             )}
@@ -2876,13 +2778,6 @@ function BookChat({
               availableModel={availableModel}
               inputRef={composerInputRef}
               onSend={() => void send()}
-              retryLabel={
-                !submitting && retry
-                  ? retry.kind === "answer"
-                    ? "重试回答"
-                    : "重试发送"
-                  : undefined
-              }
               onSettings={onSettings}
               runStatusText={waiting ? "等待你的决定" : running ? "正在生成…" : undefined}
               canCancel={Boolean(running || waiting)}
@@ -2891,7 +2786,7 @@ function BookChat({
           </>
         )}
         <Dialog
-          title={restoration?.item.kind === "steer" ? "恢复插话内容" : "恢复未发送消息"}
+          title="恢复插话内容"
           open={restoration !== null}
           onOpenChange={(open) => {
             if (!open) setRestoration(null);
@@ -2900,10 +2795,7 @@ function BookChat({
           <p>恢复消息及引用会替换当前未发送的草稿。</p>
           <div className="dialog-actions">
             <Button onClick={() => setRestoration(null)}>取消</Button>
-            <Button
-              variant="primary"
-              onClick={() => restoration && restoreToDraft(restoration.item, restoration.revision)}
-            >
+            <Button variant="primary" onClick={() => restoration && restoreToDraft(restoration)}>
               替换草稿
             </Button>
           </div>

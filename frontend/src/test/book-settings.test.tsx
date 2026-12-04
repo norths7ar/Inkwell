@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../App";
-import { writeDocumentDraft } from "../lib/documentDrafts";
+import { registerCreativeEditor } from "../lib/documentSaving";
 
 vi.mock("../features/ChatPanel", () => ({ ChatPanel: () => null }));
 vi.mock("../features/Settings", () => ({ Settings: () => null }));
@@ -151,47 +151,30 @@ describe("作品设置", () => {
     ) {
       events.push(this.getAttribute("href") ?? "");
     });
-    const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url === "/api/books") return Response.json([first]);
-      if (options?.method === "PUT") {
-        events.push(url);
-        return Response.json({
-          id: "chapter-1",
-          book_id: first.id,
-          volume_id: null,
-          title: "第一章",
-          content: "新正文",
-          summary: "",
-          word_count: 3,
-          sort_order: 0,
-        });
-      }
       return workspaceLists(url);
     });
     vi.stubGlobal("fetch", fetchMock);
-    writeDocumentDraft(`${first.id}:chapter:chapter-1`, {
-      title: "第一章",
-      content: "新正文",
-      base: { title: "第一章", content: "旧正文" },
-    });
+    onTestFinished(
+      registerCreativeEditor(`${first.id}:chapter:chapter-1`, async () => {
+        events.push("save");
+      }),
+    );
 
     render(<App />);
     await user.click(await screen.findByRole("button", { name: `编辑 ${first.title}` }));
     fireEvent.change(screen.getByRole("textbox", { name: "写作规则" }), {
       target: { value: "未保存的规则" },
     });
-    expect(screen.getByText("导出使用已保存的作品设置，不包含当前设置草稿。")).toBeVisible();
     screen.getByRole("combobox", { name: "导出格式" }).focus();
     await user.keyboard("{Enter}");
     await screen.findByRole("option", { name: "TXT 正文" });
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     await user.click(screen.getByRole("button", { name: "导出" }));
     await waitFor(() =>
-      expect(events).toEqual([
-        "/api/chapters/chapter-1/document",
-        `/api/books/${first.id}/export?format=txt`,
-      ]),
+      expect(events).toEqual(["save", `/api/books/${first.id}/export?format=txt`]),
     );
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
     expect(screen.getByRole("textbox", { name: "写作规则" })).toHaveValue("未保存的规则");

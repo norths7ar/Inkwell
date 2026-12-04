@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { RevisionDialog } from "../features/RevisionDialog";
 import { writeDocumentDraft } from "../lib/documentDrafts";
+import { registerCreativeEditor } from "../lib/documentSaving";
 import { chapterSchema, type Revision } from "../lib/schema";
 
 const chapter = chapterSchema.parse({
@@ -98,21 +99,21 @@ it.each([false, true])("恢复前先保存本地正文，保存冲突则保留�
   const onRestored = vi.fn();
   vi.stubGlobal(
     "fetch",
-    vi.fn<typeof fetch>(async (input, init) => {
+    vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.includes("/revisions?")) return Response.json(revisions);
-      if (url.endsWith("/document") && init?.method === "PUT") {
-        expect(url).toBe("/api/chapters/chapter/document");
-        calls.push("save");
-        return conflict
-          ? Response.json({ detail: "正文已在别处更新" }, { status: 409 })
-          : Response.json({ ...chapter, content: "尚未落库的修改" });
-      }
       if (url.endsWith("/restore")) {
         calls.push("restore");
         return Response.json({ target: chapter, revision: revisions[0] });
       }
       throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+  onTestFinished(
+    registerCreativeEditor("book:chapter:chapter", async () => {
+      calls.push("save");
+      if (conflict) throw new Error("正文已在别处更新");
+      writeDocumentDraft("book:chapter:chapter", null);
     }),
   );
   showHistory(onRestored);

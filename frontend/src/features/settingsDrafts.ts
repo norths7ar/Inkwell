@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type SetStateAction } from "react";
+import { useEffect, useState } from "react";
 import { z } from "zod";
 
 export function useSettingsDraft<T>(key: string, schema: z.ZodType<T>, empty: T) {
@@ -16,7 +16,6 @@ export function useSettingsDraft<T>(key: string, schema: z.ZodType<T>, empty: T)
   });
   const [storageFailed, setStorageFailed] = useState(false);
 
-  const update = useCallback((next: SetStateAction<T>) => setDraft(next), []);
   useEffect(() => {
     try {
       localStorage.setItem(key, JSON.stringify(draft));
@@ -26,7 +25,7 @@ export function useSettingsDraft<T>(key: string, schema: z.ZodType<T>, empty: T)
     }
   }, [draft, key]);
 
-  return [draft, update, storageFailed] as const;
+  return [draft, setDraft, storageFailed] as const;
 }
 
 export function useSettingsUnloadWarning(atRisk: boolean) {

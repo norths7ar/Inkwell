@@ -36,7 +36,6 @@ export function quoteSelection(state: EditorState): SelectionQuote | null {
 interface MarkdownInputProps {
   value: string;
   label: string;
-  disabled: boolean;
   mode: EditorMode;
   viewState: EditorViewState;
   editorRef: RefObject<EditorView | null>;
@@ -52,11 +51,10 @@ export function MarkdownInput(props: MarkdownInputProps) {
   const host = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   const preview = useRef(new Compartment());
-  const editable = useRef(new Compartment());
   useLayoutEffect(() => {
     latest.current = props;
   });
-  const { editorRef, disabled, value, mode } = props;
+  const { editorRef, value, mode } = props;
 
   useLayoutEffect(() => {
     if (!host.current) return;
@@ -94,10 +92,6 @@ export function MarkdownInput(props: MarkdownInputProps) {
             "aria-multiline": "true",
             role: "textbox",
           }),
-          editable.current.of([
-            EditorState.readOnly.of(initial.disabled),
-            EditorView.editable.of(!initial.disabled),
-          ]),
           preview.current.of(initial.mode === "live" ? markdownPreview : []),
           keymap.of([
             { key: "Mod-b", run: (editor) => toggleMarkdownFormat(editor, "**") },
@@ -162,15 +156,6 @@ export function MarkdownInput(props: MarkdownInputProps) {
   useEffect(() => {
     editorRef.current?.requestMeasure();
   }, [editorRef, prefs]);
-
-  useEffect(() => {
-    editorRef.current?.dispatch({
-      effects: editable.current.reconfigure([
-        EditorState.readOnly.of(disabled),
-        EditorView.editable.of(!disabled),
-      ]),
-    });
-  }, [disabled, editorRef]);
 
   useEffect(() => {
     const view = editorRef.current;

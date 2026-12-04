@@ -49,11 +49,9 @@ type LoadedSettings = {
 export function Settings({
   open,
   onOpenChange,
-  onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSaved: () => void;
 }) {
   useEditorModeShortcut(open);
   const [tab, setTab] = useState<SectionId | null>(null);
@@ -111,7 +109,6 @@ export function Settings({
   function saved() {
     // A GET started before this commit cannot replace its newer baseline.
     if (currentLoad.current && !currentLoad.current.signal.aborted) void reload();
-    onSaved();
   }
 
   const configuration = useModelConfiguration({

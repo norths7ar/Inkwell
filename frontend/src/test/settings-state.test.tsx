@@ -120,7 +120,7 @@ it("默认模型、调参和开关统一暂存，保存失败保留同一份改�
   const pending = deferredResponse();
   const write = vi.fn(() => pending.promise);
   mockApi(write);
-  render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
+  render(<Settings open onOpenChange={() => {}} />);
   await openModels(user);
   await chooseModel(user, "主写作模型", "second · 服务商");
   await user.click(screen.getByRole("button", { name: "停用 first" }));
@@ -176,7 +176,7 @@ it("收起、切换和关闭会保留原样草稿；凭据不写入任何浏览�
     return (
       <>
         <button onClick={() => setOpen(true)}>打开设置</button>
-        <Settings open={open} onOpenChange={setOpen} onSaved={() => {}} />
+        <Settings open={open} onOpenChange={setOpen} />
       </>
     );
   }
@@ -204,7 +204,6 @@ it("收起、切换和关闭会保留原样草稿；凭据不写入任何浏览�
   expect(window.dispatchEvent(unload)).toBe(false);
   expect(JSON.stringify(localStorage)).not.toMatch(/secret-key|secret-header/);
   expect(JSON.stringify(sessionStorage)).not.toMatch(/secret-key|secret-header/);
-  expect(JSON.stringify(localStorage)).toContain("not-a-number");
   await user.click(screen.getByRole("button", { name: "打开设置" }));
   await openModels(user);
   await user.click(screen.getByRole("button", { name: "配置" }));
@@ -235,7 +234,7 @@ it("规则与各模式分别保存，切换模式及刷新保留其它草稿，�
         : Response.json({ mode: "write", markdown: "write updated", default_markdown: "write" }),
   );
   mockApi(write);
-  const mounted = render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
+  const mounted = render(<Settings open onOpenChange={() => {}} />);
   const nav = screen.getByRole("button", { name: "AI 写作" });
   await waitFor(() => expect(nav).toBeEnabled());
   await user.click(nav);
@@ -265,7 +264,7 @@ it("规则与各模式分别保存，切换模式及刷新保留其它草稿，�
   expect(screen.getByLabelText("讨论模式提示词")).toHaveValue("discuss");
   expect(write).toHaveBeenCalledTimes(2);
   mounted.unmount();
-  render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
+  render(<Settings open onOpenChange={() => {}} />);
   await waitFor(() => expect(screen.getByRole("button", { name: "AI 写作" })).toBeEnabled());
   await user.click(screen.getByRole("button", { name: "AI 写作" }));
   expect(screen.getByLabelText("讨论模式提示词")).toHaveValue("discuss");
@@ -287,7 +286,7 @@ it("停用默认服务商会指出受影响的用法，零个可用模型仍可�
     }),
   );
   mockApi(write);
-  render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
+  render(<Settings open onOpenChange={() => {}} />);
   await openModels(user);
   await user.click(screen.getByRole("button", { name: "停用 服务商" }));
   expect(screen.getByRole("alert")).toHaveTextContent("主写作模型「first · 服务商」已停用或删除");
@@ -322,17 +321,16 @@ it("重开设置读取其他窗口保存的值，提交草稿不会覆盖其余�
   );
   mockApi(write, { provider: () => serverProvider, settings: () => serverSettings });
   const onOpenChange = () => {};
-  const onSaved = () => {};
-  const mounted = render(<Settings open onOpenChange={onOpenChange} onSaved={onSaved} />);
+  const mounted = render(<Settings open onOpenChange={onOpenChange} />);
   await openModels(user);
   await user.click(screen.getByRole("button", { name: "配置" }));
   await user.click(screen.getByRole("button", { name: "高级连接选项" }));
   await user.type(screen.getByRole("textbox", { name: "模型发现地址（可选）" }), discovery_url);
 
-  mounted.rerender(<Settings open={false} onOpenChange={onOpenChange} onSaved={onSaved} />);
+  mounted.rerender(<Settings open={false} onOpenChange={onOpenChange} />);
   serverProvider = { ...provider, name: "外部改名", base_url: "https://remote.invalid/v1" };
   serverSettings = { ...settings, default_model_id: "second" };
-  mounted.rerender(<Settings open onOpenChange={onOpenChange} onSaved={onSaved} />);
+  mounted.rerender(<Settings open onOpenChange={onOpenChange} />);
 
   expect(await screen.findByRole("button", { name: "停用 外部改名" })).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: "主写作模型" })).toHaveTextContent(

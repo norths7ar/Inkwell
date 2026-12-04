@@ -996,7 +996,6 @@ def _collect_title_matches(title: str, pattern: re.Pattern[str]) -> list[SearchR
 def _collect_occurrences(body: str, pattern: re.Pattern[str]) -> list[SearchOccurrence]:
     astral_indices = [match.start() for match in _ASTRAL.finditer(body)]
     occurrences: list[SearchOccurrence] = []
-    context_uniqueness: dict[str, bool] = {}
     for match in pattern.finditer(body):
         start, end = match.span()
         excerpt_start = max(0, start - _SEARCH_CONTEXT)
@@ -1004,21 +1003,14 @@ def _collect_occurrences(body: str, pattern: re.Pattern[str]) -> list[SearchOccu
         from_ = _utf16_index(start, astral_indices)
         to = _utf16_index(end, astral_indices)
         excerpt_origin = _utf16_index(excerpt_start, astral_indices)
-        excerpt = body[excerpt_start:excerpt_end]
-        if excerpt not in context_uniqueness:
-            # Both searches include overlapping copies, unlike str.count().
-            context_uniqueness[excerpt] = body.find(excerpt) == body.rfind(excerpt)
         occurrences.append(
             SearchOccurrence(
                 from_=from_,
                 to=to,
                 text=match[0],
-                before=body[excerpt_start:start],
-                after=body[end:excerpt_end],
-                excerpt=excerpt,
+                excerpt=body[excerpt_start:excerpt_end],
                 excerpt_from=from_ - excerpt_origin,
                 excerpt_to=to - excerpt_origin,
-                context_unique=context_uniqueness[excerpt],
             )
         )
     return occurrences

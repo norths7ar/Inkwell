@@ -1,8 +1,8 @@
 import { EditorView } from "@codemirror/view";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { Editor, type DocumentValue } from "../features/Editor";
-import { readDocumentDraft, writeDocumentDraft } from "../lib/documentDrafts";
+import { readDocumentDraft } from "../lib/documentDrafts";
 import { flushCreativeDocuments, type DocumentSaveMode } from "../lib/documentSaving";
 
 const key = "book-1:chapter:chapter-1";
@@ -38,18 +38,6 @@ function deferred<T>() {
     resolve = release;
   });
   return { promise, resolve };
-}
-
-function chapterResponse(id: string, value: DocumentValue) {
-  return Response.json({
-    ...value,
-    id,
-    book_id: "book-1",
-    volume_id: null,
-    word_count: value.content.length,
-    sort_order: 0,
-    summary: "",
-  });
 }
 
 it("每分钟自动保存变更，不因连续写作重置计时", async () => {
@@ -151,148 +139,4 @@ it("保存响应丢失后，重新打开仍会先确认已发送版本，再重�
   expect(onSave).toHaveBeenNthCalledWith(3, latest, sent, "auto");
   expect(draft()).toBeNull();
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
-});
-
-it("保存成功不会清除另一个标签页更新的草稿", async () => {
-  vi.useFakeTimers();
-  const response = deferred<void>();
-  const onSave = vi.fn<Save>().mockReturnValue(response.promise);
-  renderEditor(onSave);
-  replaceBody("当前页写入的正文");
-  await advance(60_000);
-
-  const externalDraft = { ...original, content: "其他标签页最新正文", base: original };
-  act(() => writeDocumentDraft(key, externalDraft));
-  await act(async () => {
-    response.resolve();
-  });
-  expect(draft()).toEqual(externalDraft);
-});
-
-it("按作品刷新已卸载的恢复草稿，不接触其他作品和旧格式键", async () => {
-  const current = { ...original, content: "离开前写的文字" };
-  const recovery = { ...current, base: original };
-  const otherBook = "book-2:chapter:chapter-2";
-  writeDocumentDraft(key, recovery);
-  writeDocumentDraft(otherBook, recovery);
-  writeDocumentDraft("legacy", recovery);
-  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(chapterResponse("chapter-1", current));
-  vi.stubGlobal("fetch", fetchMock);
-
-  await flushCreativeDocuments("book-1");
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(fetchMock).toHaveBeenCalledWith(
-    "/api/chapters/chapter-1/document",
-    expect.objectContaining({
-      method: "PUT",
-      body: JSON.stringify({ ...current, base: original, mode: "auto" }),
-    }),
-  );
-  expect(draft()).toBeNull();
-  expect(readDocumentDraft(otherBook)?.success).toBe(true);
-  expect(readDocumentDraft("legacy")?.success).toBe(true);
-});
-
-it("等待非当前草稿时继续写作，完成前再次保存当前正文", async () => {
-  const otherKey = "book-1:chapter:chapter-2";
-  const other = { title: "第二章", content: "暂存的文字" };
-  writeDocumentDraft(otherKey, { ...other, base: { ...other, content: "" } });
-  const response = deferred<Response>();
-  const fetchMock = vi.fn<typeof fetch>().mockReturnValue(response.promise);
-  vi.stubGlobal("fetch", fetchMock);
-  const onSave = vi.fn<Save>().mockResolvedValue(undefined);
-  renderEditor(onSave);
-  replaceBody("当前写作内容");
-  const flush = flushCreativeDocuments("book-1");
-  await act(async () => {});
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  const first = { ...original, content: "当前写作内容" };
-  expect(onSave).toHaveBeenNthCalledWith(1, first, original, "auto");
-
-  replaceBody("等待其他文档的时候又写了一段");
-  await act(async () => {
-    response.resolve(chapterResponse("chapter-2", other));
-    await flush;
-  });
-  expect(onSave).toHaveBeenNthCalledWith(
-    2,
-    { ...original, content: "等待其他文档的时候又写了一段" },
-    first,
-    "auto",
-  );
-});
-
-it("不接管另一标签页仍在编辑的草稿", async () => {
-  vi.useFakeTimers();
-  const onSave = vi.fn<Save>().mockResolvedValue(undefined);
-  renderEditor(onSave);
-  const recovered = { ...original, content: "另一标签页暂存的文字" };
-  replaceBody(recovered.content);
-  await advance(500);
-
-  // A different page has its own editor registry but shares origin storage and locks.
-  vi.resetModules();
-  const otherTab = await import("../lib/documentSaving");
-  await expect(otherTab.flushCreativeDocuments("book-1")).rejects.toThrow("正在另一标签页编辑");
-  expect(fetch).not.toHaveBeenCalled();
-  expect(draft()).toEqual({ ...recovered, base: original });
-
-  const latest = { ...original, content: "另一标签页继续写的文字" };
-  replaceBody(latest.content);
-  await advance(500);
-  expect(draft()).toEqual({ ...latest, base: original });
-  await act(() => flushCreativeDocuments("book-1"));
-  expect(onSave).toHaveBeenCalledWith(latest, original, "auto");
-});
-
-it("另一标签页正在后台恢复时，等待确认最新版本后再启用编辑和强制刷新", async () => {
-  const recovered = { ...original, content: "正在恢复的正文" };
-  const latest = { ...original, content: "恢复后继续写的正文" };
-  writeDocumentDraft(key, { ...recovered, base: original });
-  vi.resetModules();
-  const otherTab = await import("../lib/documentSaving");
-  const response = deferred<Response>();
-  const fetchMock = vi
-    .fn<typeof fetch>()
-    .mockReturnValueOnce(response.promise)
-    .mockResolvedValueOnce(chapterResponse("chapter-1", recovered));
-  vi.stubGlobal("fetch", fetchMock);
-  const background = otherTab.flushCreativeDocuments("book-1");
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-
-  const onSave = vi.fn<Save>().mockResolvedValue(undefined);
-  renderEditor(onSave);
-  expect(screen.getByRole("textbox", { name: "标题" })).toBeDisabled();
-  const completion = vi.fn();
-  const foreground = flushCreativeDocuments("book-1").then(completion);
-  expect(completion).not.toHaveBeenCalled();
-  await act(async () => {
-    response.resolve(chapterResponse("chapter-1", recovered));
-    await Promise.all([background, foreground]);
-  });
-  expect(fetchMock).toHaveBeenLastCalledWith(
-    "/api/chapters/chapter-1",
-    expect.objectContaining({ method: "GET" }),
-  );
-  expect(screen.getByRole("textbox", { name: "标题" })).toBeEnabled();
-
-  replaceBody(latest.content);
-  await act(() => flushCreativeDocuments("book-1"));
-  expect(onSave).toHaveBeenCalledOnce();
-  expect(onSave).toHaveBeenCalledWith(latest, recovered, "auto");
-});
-
-it("无法协调标签页的浏览器要求打开草稿，不修改已暂存文字", async () => {
-  Object.defineProperty(navigator, "locks", { configurable: true, value: undefined });
-  const recovered = { ...original, content: "等待手动打开的正文", base: original };
-  writeDocumentDraft(key, recovered);
-
-  await expect(flushCreativeDocuments("book-1")).rejects.toThrow("请先打开并保存");
-  expect(fetch).not.toHaveBeenCalled();
-  expect(draft()).toEqual(recovered);
-  const onSave = vi.fn<Save>().mockResolvedValue(undefined);
-  renderEditor(onSave);
-  await act(() => flushCreativeDocuments("book-1"));
-  expect(onSave).toHaveBeenCalledOnce();
-  expect(draft()).toBeNull();
 });

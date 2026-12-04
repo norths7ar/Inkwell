@@ -95,9 +95,6 @@ describe("工作区会话", () => {
       from: 2,
       to: 4,
       text: "月光",
-      context_unique: true,
-      before: "窗前",
-      after: "",
       excerpt: "窗前月光",
       excerpt_from: 2,
       excerpt_to: 4,
@@ -152,37 +149,7 @@ describe("工作区会话", () => {
     await waitFor(() => expect(screen.getByLabelText("搜索定位")).toHaveTextContent("null"));
   });
 
-  it("书架导出前的正文保存失败会显示原因", async () => {
-    const user = userEvent.setup();
-    const book = {
-      id: "book-1",
-      title: "作品",
-      description: "",
-      rules_markdown: "",
-      default_visibility: "local",
-      updated_at: "",
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input, options) => {
-        if (String(input) === "/api/books") return Response.json([book]);
-        if (options?.method === "PUT")
-          return Response.json({ detail: "正文保存冲突" }, { status: 409 });
-        return Response.json([]);
-      }),
-    );
-    writeDocumentDraft("book-1:chapter:chapter-1", {
-      title: "第一章",
-      content: "草稿",
-      base: { title: "第一章", content: "旧稿" },
-    });
-    render(<App />);
-    await user.click(await screen.findByRole("button", { name: "编辑 作品" }));
-    await user.click(screen.getByRole("button", { name: "导出" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("正文保存冲突");
-  });
-
-  it("应用待审前尝试保存已关闭文档，保存冲突时阻止覆盖", async () => {
+  it("应用待审前要求打开并恢复目标文档的本地草稿", async () => {
     const book = {
       id: "book-1",
       title: "作品",
@@ -209,8 +176,6 @@ describe("工作区会话", () => {
       if (url === "/api/books") return Response.json([book]);
       if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
       if (url.includes("pending-changes?")) return Response.json([change]);
-      if (url.endsWith("/document") && options?.method === "PUT")
-        return Response.json({ detail: "本地草稿与当前正文冲突" }, { status: 409 });
       if (url.endsWith("/apply") && options?.method === "POST")
         return Response.json({ ...change, status: "applied" });
       return Response.json([]);
@@ -233,7 +198,7 @@ describe("工作区会话", () => {
     render(<App />);
     const apply = await screen.findByRole("button", { name: "应用变更" });
     fireEvent.click(apply);
-    expect(await screen.findByRole("alert")).toHaveTextContent("本地草稿与当前正文冲突");
+    expect(await screen.findByRole("alert")).toHaveTextContent("请先打开并保存后再操作");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
     act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
     fireEvent.click(apply);

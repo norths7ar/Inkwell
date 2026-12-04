@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
-from threading import Barrier
 from unittest.mock import patch
 
 import httpx
@@ -131,9 +128,9 @@ def test_autosaves_update_current_document_without_rewriting_history(collection:
     asyncio.run(scenario())
 
 
-def test_document_edits_compare_both_fields_and_serialize_concurrent_writers() -> None:
+def test_document_edits_reject_stale_title_or_content() -> None:
     async def scenario() -> None:
-        async with content_workspace() as (client, settings):
+        async with content_workspace() as (client, _):
             book_id = identifier(await client.post("/api/books", json={"title": "Book"}))
             chapter_id = identifier(
                 await client.post(
@@ -147,39 +144,6 @@ def test_document_edits_compare_both_fields_and_serialize_concurrent_writers() -
                 assert response.status_code == 409
             assert obj(await client.get(resource))["content"] == "original"
             assert len(await history(client, book_id, chapter_id)) == 1
-
-            db = Database(settings.db_path)
-            concurrent = Barrier(2, timeout=5)
-
-            def write(draft: str) -> str | None:
-                with closing(db.connect()) as conn:
-                    concurrent.wait()
-                    try:
-                        saved, _ = changes.save_document(
-                            conn,
-                            TargetType.CHAPTER,
-                            chapter_id,
-                            title="New",
-                            content=draft,
-                            base_title="Original",
-                            base_content="original",
-                            manual=False,
-                        )
-                    except changes.DocumentConflict:
-                        return None
-                    return saved.content
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                results = list(pool.map(write, ["draft one", "draft two"]))
-            assert results.count(None) == 1
-            saved = obj(await client.get(resource))
-            assert saved["content"] in results
-            revisions = await history(client, book_id, chapter_id)
-            assert [
-                (item.source, item.content)
-                for item in revisions
-                if item.source != RevisionSource.USER
-            ] == [(RevisionSource.AUTOSAVE, saved["content"])]
 
     asyncio.run(scenario())
 

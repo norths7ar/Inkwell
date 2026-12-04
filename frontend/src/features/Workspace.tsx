@@ -51,7 +51,6 @@ import { errorText, remove, request, upload } from "../lib/api";
 import {
   flushCreativeDocuments,
   saveCreativeDocument,
-  subscribeToCreativeDocumentSaves,
   type DocumentSaveMode,
 } from "../lib/documentSaving";
 import { useEvents } from "../lib/events";
@@ -414,28 +413,6 @@ export function Workspace({
   const flushCurrentEditor = useCallback(async () => {
     await editor.current?.flush();
   }, []);
-  useEffect(
-    () =>
-      subscribeToCreativeDocumentSaves((event) => {
-        if (event.document.book_id !== bookId) return;
-        setData((current) =>
-          event.kind === "chapter"
-            ? {
-                ...current,
-                chapters: current.chapters.map((item) =>
-                  item.id === event.document.id ? event.document : item,
-                ),
-              }
-            : {
-                ...current,
-                entries: current.entries.map((item) =>
-                  item.id === event.document.id ? event.document : item,
-                ),
-              },
-        );
-      }),
-    [bookId],
-  );
   const [editorDirty, setEditorDirty] = useState(false);
   const dirtyDrafts = useDirtyDocumentDrafts(
     openTabs.map((tab) => `${bookId}:${tab.kind}:${tab.id}`),
@@ -789,12 +766,10 @@ export function Workspace({
           ? data.chapters.find((item) => item.id === selection.id)
           : data.entries.find((item) => item.id === selection.id);
       if (!document) throw new Error("该文档已不存在，请重新搜索。");
-      const sourceContent =
-        document.updated_at === hit.updated_at
-          ? destination.field === "body"
-            ? document.content
-            : document.title
-          : undefined;
+      if (document.updated_at !== hit.updated_at) {
+        throw new Error("该文档已更新，请重新搜索。");
+      }
+      const sourceContent = destination.field === "body" ? document.content : undefined;
       setSearchTarget({
         document: selection,
         navigation: { ...destination, sourceContent, requestId: ++searchRequest.current },

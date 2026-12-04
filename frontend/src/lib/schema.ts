@@ -273,10 +273,7 @@ export const catalogLookupSchema = z.object({
 });
 const searchRangeSchema = z.object({ from: z.number(), to: z.number() });
 export const searchOccurrenceSchema = searchRangeSchema.extend({
-  context_unique: z.boolean(),
   text: z.string(),
-  before: z.string(),
-  after: z.string(),
   excerpt: z.string(),
   excerpt_from: z.number(),
   excerpt_to: z.number(),

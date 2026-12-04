@@ -19,10 +19,6 @@ export function equalDocument(a: DocumentValue, b: DocumentValue) {
   return a.title === b.title && a.content === b.content;
 }
 
-export function equalDocumentDraft(a: DocumentDraft | null, b: DocumentDraft | null) {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 export function isDirtyDocumentDraft(draft: DocumentDraft) {
   return (
     !equalDocument(draft, draft.base) ||
@@ -49,43 +45,15 @@ export function writeDocumentDraft(documentKey: string, draft: DocumentDraft | n
   window.dispatchEvent(new Event(DRAFT_EVENT));
 }
 
-export function replaceDocumentDraft(
-  documentKey: string,
-  expected: DocumentDraft | null,
-  next: DocumentDraft | null,
-) {
-  const seen = readDocumentDraft(documentKey);
-  const current = seen?.success ? seen.data : null;
-  if (!equalDocumentDraft(current, expected)) return false;
-  if (!equalDocumentDraft(expected, next)) writeDocumentDraft(documentKey, next);
-  return true;
-}
-
 export function hasDirtyDocumentDraft(documentKey: string) {
   const draft = readDocumentDraft(documentKey);
   return Boolean(draft?.success && isDirtyDocumentDraft(draft.data));
 }
 
-export function storedDocumentKeys() {
-  const keys: string[] = [];
-  for (let index = 0; index < localStorage.length; index += 1) {
-    const key = localStorage.key(index);
-    if (!key?.startsWith(PREFIX)) continue;
-    const documentKey = key.slice(PREFIX.length);
-    if (hasDirtyDocumentDraft(documentKey)) keys.push(documentKey);
-  }
-  return keys;
-}
-
 function subscribe(callback: () => void) {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PREFIX)) callback();
-  };
   window.addEventListener(DRAFT_EVENT, callback);
-  window.addEventListener("storage", onStorage);
   return () => {
     window.removeEventListener(DRAFT_EVENT, callback);
-    window.removeEventListener("storage", onStorage);
   };
 }
 

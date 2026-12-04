@@ -54,23 +54,17 @@ def test_search_api_reports_literal_utf16_ranges_and_plain_excerpts() -> None:
                     "from": 10,
                     "to": 17,
                     "text": literal,
-                    "before": "🌙\n<body>[",
-                    "after": f"] {literal}<i>",
                     "excerpt": excerpt,
                     "excerpt_from": 10,
                     "excerpt_to": 17,
-                    "context_unique": True,
                 },
                 {
                     "from": 19,
                     "to": 26,
                     "text": literal,
-                    "before": f"🌙\n<body>[{literal}] ",
-                    "after": "<i>",
                     "excerpt": excerpt,
                     "excerpt_from": 19,
                     "excerpt_to": 26,
-                    "context_unique": True,
                 },
             ]
             assert hits[entry_id]["title_matches"] == [{"from": 3, "to": 10}]
@@ -83,7 +77,7 @@ def test_search_api_reports_literal_utf16_ranges_and_plain_excerpts() -> None:
     asyncio.run(scenario())
 
 
-def test_search_context_is_bounded_and_short_terms_are_literal() -> None:
+def test_search_excerpt_is_bounded_and_short_terms_are_literal() -> None:
     with tool_workspace() as ctx, ctx.db.transaction() as conn:
         body = "甲" * 25 + "🎉" + "甲" * 23 + "%山月山月aAaAa" + "尾" * 30
         chapter = content.create_chapter(conn, book_id=ctx.book_id, title="Chapter", content=body)
@@ -102,26 +96,10 @@ def test_search_context_is_bounded_and_short_terms_are_literal() -> None:
             assert hit.updated_at == chapter.updated_at
             assert [(match.from_, match.to, match.text) for match in hit.matches] == expected
             for match in hit.matches:
-                assert len(match.before) == len(match.after) == 24
-                assert match.excerpt == match.before + match.text + match.after
+                assert len(match.excerpt) == 48 + len(match.text)
                 expected_excerpt_from = 25 if term == "%" else 24
                 assert match.excerpt_from == expected_excerpt_from
                 assert match.excerpt_to == expected_excerpt_from + len(match.text)
-
-
-def test_search_marks_repeated_context_as_ambiguous() -> None:
-    with tool_workspace() as ctx, ctx.db.transaction() as conn:
-        repeated = "甲" * 24 + "月亮" + "乙" * 24
-        unique = "丙" * 24 + "月亮" + "丁" * 24
-        content.create_chapter(
-            conn,
-            book_id=ctx.book_id,
-            title="Repeated context",
-            content=f"{repeated}\n{repeated}\n{unique}",
-        )
-        [hit] = content.search_book_content_page(conn, ctx.book_id, "月亮").items
-        assert [match.excerpt for match in hit.matches] == [repeated, repeated, unique]
-        assert [match.context_unique for match in hit.matches] == [False, False, True]
 
 
 def test_search_paginates_both_query_paths_in_stable_order() -> None:
