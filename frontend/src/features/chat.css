@@ -452,6 +452,11 @@
   margin: 0.65em 0;
 }
 
+.md-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .md-prose h1,
 .md-prose h2,
 .md-prose h3,
