@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _V1_STATEMENTS: tuple[str, ...] = (
     """
@@ -131,7 +131,9 @@ _V1_STATEMENTS: tuple[str, ...] = (
         book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
         target_type TEXT NOT NULL CHECK (target_type IN ('chapter', 'entry')),
         target_id TEXT NOT NULL,
-        source TEXT NOT NULL CHECK (source IN ('user', 'pending_apply', 'restore')),
+        source TEXT NOT NULL CHECK (
+            source IN ('user', 'autosave', 'checkpoint', 'pending_apply', 'restore')
+        ),
         pending_change_id TEXT REFERENCES pending_changes(id) ON DELETE SET NULL,
         title TEXT NOT NULL,
         content TEXT NOT NULL,
@@ -318,16 +320,19 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "UPDATE models SET protocol_mode = 'override' WHERE protocol_override IS NOT NULL",
         ),
     ),
+    (8, ()),
 )
 
 
 @contextmanager
-def ensure_transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+def ensure_transaction(
+    conn: sqlite3.Connection, *, immediate: bool = False
+) -> Iterator[sqlite3.Connection]:
     """Run operations inside an explicit transaction unless one is already active."""
     if conn.in_transaction:
         yield conn
         return
-    conn.execute("BEGIN")
+    conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield conn
     except BaseException:
@@ -363,6 +368,18 @@ def migrate(conn: sqlite3.Connection) -> int:
                 conn.execute(
                     "UPDATE models SET protocol_mode = 'inherit' WHERE protocol_override IS NULL"
                 )
+            if target_version == 8 and original_version > 0:
+                # New databases have the current revisions constraint from their creation DDL.
+                # Existing databases must be prepared externally before adopting v8.
+                row = conn.execute(
+                    "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'revisions'"
+                ).fetchone()
+                if row is None or not all(
+                    source in row[0] for source in ("'autosave'", "'checkpoint'")
+                ):
+                    raise RuntimeError(
+                        "The existing database requires the one-time revisions schema upgrade"
+                    )
             conn.execute(f"PRAGMA user_version = {target_version}")
             version = target_version
 

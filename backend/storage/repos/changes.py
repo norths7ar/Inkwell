@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta
 
 from pydantic import BaseModel
 
@@ -33,6 +34,12 @@ from backend.storage.repos.content import (
     update_chapter,
     update_entry,
 )
+
+_AUTOSAVE_REVISION_INTERVAL = timedelta(minutes=5)
+
+
+class DocumentConflict(ValueError):
+    """The document no longer matches the editor's saved baseline."""
 
 
 def content_snapshot(item: Chapter | Entry, *, deleted: bool = False) -> str:
@@ -73,6 +80,91 @@ def record_content_revision(
         content=item.content,
         snapshot_json=content_snapshot(item),
     )
+
+
+def save_document(
+    conn: sqlite3.Connection,
+    target_type: TargetType,
+    target_id: str,
+    *,
+    title: str,
+    content: str,
+    base_title: str,
+    base_content: str,
+    manual: bool,
+) -> tuple[Chapter | Entry, bool]:
+    """Compare and save title/body atomically; report any change to the document or history."""
+    with ensure_transaction(conn, immediate=True):
+        item = (
+            get_chapter(conn, target_id)
+            if target_type == TargetType.CHAPTER
+            else get_entry(conn, target_id)
+        )
+        if item is None:
+            raise LookupError(f"Document not found: {target_id}")
+
+        current = (item.title, item.content)
+        document_changed = current != (title, content)
+        if document_changed:
+            if current != (base_title, base_content):
+                raise DocumentConflict(target_id)
+            item = (
+                update_chapter(conn, target_id, title=title, content=content)
+                if target_type == TargetType.CHAPTER
+                else update_entry(conn, target_id, title=title, content=content)
+            )
+        elif not manual:
+            return item, False
+
+        source = RevisionSource.USER if manual else RevisionSource.AUTOSAVE
+        latest = conn.execute(
+            """
+            SELECT source, title, content, snapshot_json, created_at FROM revisions
+            WHERE book_id = ? AND target_type = ? AND target_id = ? AND (? OR source = ?)
+            ORDER BY created_at DESC, id DESC LIMIT 1
+            """,
+            (item.book_id, target_type.value, target_id, manual, source.value),
+        ).fetchone()
+        if latest is not None:
+            if manual:
+                saved = (latest["title"], latest["content"], latest["snapshot_json"])
+                if (
+                    not document_changed
+                    and latest["source"] == RevisionSource.USER
+                    and saved == (title, content, content_snapshot(item))
+                ):
+                    return item, False
+            else:
+                elapsed = datetime.fromisoformat(utc_now()) - datetime.fromisoformat(
+                    latest["created_at"]
+                )
+                if elapsed < _AUTOSAVE_REVISION_INTERVAL:
+                    return item, True
+
+        record_content_revision(conn, item, source=source)
+        return item, True
+
+
+def _preserve_current_document(conn: sqlite3.Connection, item: Chapter | Entry) -> None:
+    target_type = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
+    represented = conn.execute(
+        """
+        SELECT 1 FROM revisions
+        WHERE book_id = ? AND target_type = ? AND target_id = ?
+          AND title = ? AND content = ? AND snapshot_json = ?
+        LIMIT 1
+        """,
+        (
+            item.book_id,
+            target_type.value,
+            item.id,
+            item.title,
+            item.content,
+            content_snapshot(item),
+        ),
+    ).fetchone()
+    if represented is None:
+        record_content_revision(conn, item, source=RevisionSource.CHECKPOINT)
 
 
 class _ChapterChangePayload(BaseModel):
@@ -318,6 +410,7 @@ def _apply_chapter_change(
         raise LookupError(f"Target chapter not found: {change.target_id}")
 
     if change.action == PendingAction.UPDATE:
+        _preserve_current_document(conn, existing)
         chapter = update_chapter(
             conn,
             existing.id,
@@ -362,6 +455,7 @@ def _apply_entry_change(
         raise LookupError(f"Target entry not found: {change.target_id}")
 
     if change.action == PendingAction.UPDATE:
+        _preserve_current_document(conn, existing)
         entry = update_entry(
             conn,
             existing.id,
@@ -383,7 +477,7 @@ def _apply_entry_change(
 
 def apply_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange:
     """Atomically apply a pending change, sync FTS5, record a revision, and mark applied."""
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
         existing = get_pending_change(conn, change_id)
         if existing is None:
             raise LookupError(f"Pending change not found: {change_id}")
@@ -429,7 +523,7 @@ def restore_revision(
     target_id: str,
 ) -> tuple[Chapter | Entry, Revision]:
     """Restore content and metadata atomically, retaining the state being replaced."""
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
         revision = get_revision(conn, revision_id)
         if revision is None:
             raise LookupError("Revision not found")
@@ -443,16 +537,7 @@ def restore_revision(
         if existing is not None and existing.book_id != revision.book_id:
             raise ValueError("Revision belongs to a different book")
         if existing is not None:
-            history = list_revisions(
-                conn, revision.book_id, target_type=target_type, target_id=target_id
-            )
-            if not any(
-                item.title == existing.title
-                and item.content == existing.content
-                and item.snapshot_json == content_snapshot(existing)
-                for item in history
-            ):
-                record_content_revision(conn, existing)
+            _preserve_current_document(conn, existing)
         restored: Chapter | Entry
         if target_type == TargetType.CHAPTER:
             chapter_payload = _ChapterChangePayload.model_validate_json(revision.snapshot_json)

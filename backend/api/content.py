@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
@@ -64,6 +65,17 @@ class EntryInput(Input):
     visibility: Visibility = Visibility.LOCAL
     meta_json: str = "{}"
     sort_order: int = 0
+
+
+class DocumentBaseline(Input):
+    title: str
+    content: str
+
+
+class DocumentSaveInput(DocumentBaseline):
+    title: str = Field(min_length=1)
+    base: DocumentBaseline
+    mode: Literal["auto", "manual"]
 
 
 class EntryFolderInput(Input):
@@ -150,6 +162,28 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     def revision(item: Chapter | Entry) -> None:
         changes.record_content_revision(runtime.conn, item)
+
+    def save_document(
+        target_type: TargetType, target_id: str, body: DocumentSaveInput
+    ) -> Chapter | Entry:
+        try:
+            item, did_change = changes.save_document(
+                runtime.conn,
+                target_type,
+                target_id,
+                title=body.title,
+                content=body.content,
+                base_title=body.base.title,
+                base_content=body.base.content,
+                manual=body.mode == "manual",
+            )
+        except changes.DocumentConflict as exc:
+            raise HTTPException(409, "文档已更新，请重新加载后再保存") from exc
+        except LookupError as exc:
+            raise HTTPException(404, "Resource not found") from exc
+        if did_change:
+            changed(item.book_id, target_type.value, item.id)
+        return item
 
     @router.get("/books")
     async def books() -> list[Book]:
@@ -308,6 +342,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def chapter(chapter_id: str) -> Chapter:
         return required(content.get_chapter(runtime.conn, chapter_id))
 
+    @router.put("/chapters/{chapter_id}/document", response_model=Chapter)
+    async def save_chapter_document(chapter_id: str, body: DocumentSaveInput) -> Chapter | Entry:
+        return save_document(TargetType.CHAPTER, chapter_id, body)
+
     @router.patch("/chapters/{chapter_id}")
     async def edit_chapter(chapter_id: str, body: ChapterInput) -> Chapter:
         existing = required(content.get_chapter(runtime.conn, chapter_id))
@@ -365,6 +403,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     @router.get("/entries/{entry_id}")
     async def entry(entry_id: str) -> Entry:
         return required(content.get_entry(runtime.conn, entry_id))
+
+    @router.put("/entries/{entry_id}/document", response_model=Entry)
+    async def save_entry_document(entry_id: str, body: DocumentSaveInput) -> Chapter | Entry:
+        return save_document(TargetType.ENTRY, entry_id, body)
 
     @router.patch("/entries/{entry_id}")
     async def edit_entry(entry_id: str, body: EntryInput) -> Entry:
@@ -554,7 +596,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if len(ids) != len(set(ids)):
             raise HTTPException(422, "Duplicate pending change IDs")
         updated: list[PendingChange] = []
-        with ensure_transaction(runtime.conn):
+        with ensure_transaction(runtime.conn, immediate=apply):
             for change_id in ids:
                 try:
                     pending = required(changes.get_pending_change(runtime.conn, change_id))
@@ -589,7 +631,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.post("/pending-changes/{change_id}/apply")
     async def apply(change_id: str) -> PendingChange:
-        with ensure_transaction(runtime.conn):
+        with ensure_transaction(runtime.conn, immediate=True):
             pending = required(changes.get_pending_change(runtime.conn, change_id))
             check_pending(pending)
             item = changes.apply_pending_change(runtime.conn, change_id)

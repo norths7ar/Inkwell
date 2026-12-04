@@ -55,6 +55,8 @@ class TargetType(StrEnum):
 
 class RevisionSource(StrEnum):
     USER = "user"
+    AUTOSAVE = "autosave"
+    CHECKPOINT = "checkpoint"
     PENDING_APPLY = "pending_apply"
     RESTORE = "restore"
 

@@ -279,7 +279,7 @@ export const revisionSchema = z.object({
   book_id: z.string(),
   target_type: z.enum(["chapter", "entry"]),
   target_id: z.string(),
-  source: z.enum(["user", "pending_apply", "restore"]),
+  source: z.enum(["user", "autosave", "checkpoint", "pending_apply", "restore"]),
   pending_change_id: z.string().nullable(),
   title: z.string(),
   content: z.string(),
