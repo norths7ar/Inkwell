@@ -42,6 +42,7 @@ import {
   Dialog,
   DirectoryToolbar,
   EmptyState,
+  Expandable,
   Input,
   Menu,
   MenuItem,
@@ -538,6 +539,7 @@ function groupMessagesIntoTurns(messages: Message[]): DisplayTurn[] {
 
 function ToolStepRow({ step }: { step: ToolStep }) {
   const [open, setOpen] = useState(false);
+  const detailsId = useId();
   const hint = toolHint(step.args);
   const hasDetails = Boolean(step.args.trim() && step.args.trim() !== "{}") || Boolean(step.result);
 
@@ -548,6 +550,7 @@ function ToolStepRow({ step }: { step: ToolStep }) {
         className="process-tool-trigger"
         disabled={!hasDetails}
         aria-expanded={hasDetails ? open : undefined}
+        aria-controls={hasDetails ? detailsId : undefined}
         onClick={() => {
           if (hasDetails) setOpen((value) => !value);
         }}
@@ -567,13 +570,15 @@ function ToolStepRow({ step }: { step: ToolStep }) {
           <ChevronRight size={12} className={`process-chevron ${open ? "is-open" : ""}`} />
         )}
       </button>
-      {open && hasDetails && (
-        <div className="process-tool-body">
-          {step.args.trim() && step.args.trim() !== "{}" && (
-            <div className="process-tool-detail">{toolSummary(step.args)}</div>
-          )}
-          {step.result && <div className="process-tool-detail">{toolSummary(step.result)}</div>}
-        </div>
+      {hasDetails && (
+        <Expandable id={detailsId} open={open}>
+          <div className="process-tool-body">
+            {step.args.trim() && step.args.trim() !== "{}" && (
+              <div className="process-tool-detail">{toolSummary(step.args)}</div>
+            )}
+            {step.result && <div className="process-tool-detail">{toolSummary(step.result)}</div>}
+          </div>
+        </Expandable>
       )}
     </div>
   );
@@ -591,6 +596,7 @@ function ProcessDisclosure({
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const timelineId = useId();
   const wasStreamingRef = useRef(streaming);
   const userToggledRef = useRef(false);
 
@@ -638,6 +644,7 @@ function ProcessDisclosure({
         type="button"
         className="process-toggle"
         aria-expanded={open}
+        aria-controls={timelineId}
         onClick={() => {
           userToggledRef.current = true;
           setOpen((value) => !value);
@@ -647,7 +654,7 @@ function ProcessDisclosure({
         <span>{label}</span>
         <ChevronRight size={13} className={`process-chevron ${open ? "is-open" : ""}`} />
       </button>
-      {open && (
+      <Expandable id={timelineId} open={open}>
         <div className="process-timeline">
           {steps.map((step) => {
             if (step.kind === "reasoning") {
@@ -667,7 +674,7 @@ function ProcessDisclosure({
             return <ToolStepRow key={step.callId} step={step} />;
           })}
         </div>
-      )}
+      </Expandable>
     </div>
   );
 }
