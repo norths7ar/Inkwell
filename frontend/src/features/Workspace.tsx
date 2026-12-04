@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type ReactNode,
+} from "react";
 import { z } from "zod";
 import * as MenuPrimitive from "@radix-ui/react-dropdown-menu";
 import {
@@ -1501,6 +1509,18 @@ export function Workspace({
     );
   }
 
+  function draggedRowId(kind: "chapter" | "entry", targetId: string) {
+    if (!dragItem || dragItem.kind !== kind || dragItem.id === targetId) return null;
+    if (kind === "entry" && entrySort !== "order") return null;
+    return dragItem.id;
+  }
+
+  function leaveDropTarget(event: DragEvent<HTMLElement>, key: string) {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+      return;
+    setDropTarget((current) => (current === key ? null : current));
+  }
+
   function renderChapterRow(item: Chapter) {
     const dropKey = `chapter:${item.id}`;
     const isSelected = selected?.kind === "chapter" && selected.id === item.id;
@@ -1508,7 +1528,7 @@ export function Workspace({
     return (
       <div
         key={item.id}
-        className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-target" : ""}`}
+        className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-before" : ""}`}
         draggable
         onContextMenu={(event) => {
           event.preventDefault();
@@ -1523,18 +1543,21 @@ export function Workspace({
           setDragItem({ kind: "chapter", id: item.id });
         }}
         onDragOver={(event) => {
-          if (dragItem?.kind === "chapter" && dragItem.id !== item.id) {
+          event.stopPropagation();
+          if (draggedRowId("chapter", item.id)) {
             event.preventDefault();
             setDropTarget(dropKey);
+          } else {
+            setDropTarget(null);
           }
         }}
-        onDragLeave={() => {
-          if (dropTarget === dropKey) setDropTarget(null);
-        }}
+        onDragLeave={(event) => leaveDropTarget(event, dropKey)}
         onDrop={(event) => {
           event.preventDefault();
+          event.stopPropagation();
           setDropTarget(null);
-          if (dragItem?.kind === "chapter") void dropChapterOnChapter(dragItem.id, item);
+          const dragId = draggedRowId("chapter", item.id);
+          if (dragId) void dropChapterOnChapter(dragId, item);
           setDragItem(null);
         }}
         onDragEnd={() => {
@@ -1574,7 +1597,7 @@ export function Workspace({
     const relTime = formatRelativeTime(item.updated_at || item.created_at);
     return (
       <div
-        className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-target" : ""}`}
+        className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-before" : ""}`}
         key={item.id}
         draggable={entrySort === "order"}
         onContextMenu={(event) => {
@@ -1591,20 +1614,21 @@ export function Workspace({
           setDragItem({ kind: "entry", id: item.id });
         }}
         onDragOver={(event) => {
-          if (entrySort === "order" && dragItem?.kind === "entry" && dragItem.id !== item.id) {
+          event.stopPropagation();
+          if (draggedRowId("entry", item.id)) {
             event.preventDefault();
             setDropTarget(dropKey);
+          } else {
+            setDropTarget(null);
           }
         }}
-        onDragLeave={() => {
-          if (dropTarget === dropKey) setDropTarget(null);
-        }}
+        onDragLeave={(event) => leaveDropTarget(event, dropKey)}
         onDrop={(event) => {
           event.preventDefault();
+          event.stopPropagation();
           setDropTarget(null);
-          if (entrySort === "order" && dragItem?.kind === "entry") {
-            void dropEntryOnEntry(dragItem.id, item);
-          }
+          const dragId = draggedRowId("entry", item.id);
+          if (dragId) void dropEntryOnEntry(dragId, item);
           setDragItem(null);
         }}
         onDragEnd={() => {
@@ -2019,9 +2043,7 @@ export function Workspace({
               setDropTarget(uncategorizedDropKey);
             }
           }}
-          onDragLeave={() => {
-            if (dropTarget === uncategorizedDropKey) setDropTarget(null);
-          }}
+          onDragLeave={(event) => leaveDropTarget(event, uncategorizedDropKey)}
           onDrop={(event) => {
             event.preventDefault();
             setDropTarget(null);
@@ -2057,9 +2079,7 @@ export function Workspace({
                     setDropTarget(folderKey);
                   }
                 }}
-                onDragLeave={() => {
-                  if (dropTarget === folderKey) setDropTarget(null);
-                }}
+                onDragLeave={(event) => leaveDropTarget(event, folderKey)}
                 onDrop={(event) => {
                   event.preventDefault();
                   setDropTarget(null);
@@ -2349,9 +2369,7 @@ export function Workspace({
                           setDropTarget(uncategorizedDropKey);
                         }
                       }}
-                      onDragLeave={() => {
-                        if (dropTarget === uncategorizedDropKey) setDropTarget(null);
-                      }}
+                      onDragLeave={(event) => leaveDropTarget(event, uncategorizedDropKey)}
                       onDrop={(event) => {
                         event.preventDefault();
                         setDropTarget(null);
@@ -2396,9 +2414,7 @@ export function Workspace({
                                 setDropTarget(dropKey);
                               }
                             }}
-                            onDragLeave={() => {
-                              if (dropTarget === dropKey) setDropTarget(null);
-                            }}
+                            onDragLeave={(event) => leaveDropTarget(event, dropKey)}
                             onDrop={(event) => {
                               event.preventDefault();
                               setDropTarget(null);

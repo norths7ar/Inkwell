@@ -407,6 +407,7 @@
 }
 
 .directory-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -432,6 +433,17 @@
   border-color: var(--line-card);
   box-shadow: var(--shadow-card);
   color: var(--ink);
+}
+
+.directory-row.is-drop-before::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  inset-inline: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .is-drop-target {
