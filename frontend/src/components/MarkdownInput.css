@@ -31,3 +31,7 @@
 .markdown-input .cm-line {
   padding: 0;
 }
+
+.markdown-input .cm-line.cm-prose-paragraph-start {
+  padding-top: var(--editor-paragraph-spacing, 0px);
+}

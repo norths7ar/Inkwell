@@ -275,44 +275,6 @@
   .button-link:hover:not(:disabled) .spin-icon {
     transform: rotate(180deg);
   }
-  .button-icon {
-    min-height: 28px;
-    border-radius: 7px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--ink-3);
-    opacity: 0.78;
-    cursor: pointer;
-    transition:
-      color 140ms ease,
-      opacity 140ms ease;
-  }
-  .button-icon:hover:not(:disabled) {
-    color: var(--ink);
-    opacity: 1;
-  }
-  .button-icon.is-active,
-  .button-icon.is-accent:hover:not(:disabled) {
-    color: var(--accent);
-    opacity: 1;
-  }
-  .button-icon.is-danger:hover:not(:disabled) {
-    color: var(--danger);
-    opacity: 1;
-  }
-  .button-icon:disabled {
-    opacity: 0.35;
-    cursor: default;
-  }
-  .button-danger {
-    @apply border-ui-danger-line bg-ui-danger-soft text-ui-danger-ink hover:bg-ui-danger-soft;
-  }
   .button-size-compact {
     min-height: 28px;
     padding: 4px 8px;
@@ -339,24 +301,6 @@
     padding: 0;
     flex: 0 0 30px;
   }
-  .button-send {
-    width: 30px;
-    height: 30px;
-    min-height: 30px;
-    padding: 0;
-    flex: 0 0 30px;
-    background: var(--accent);
-    color: var(--accent-fg);
-    border-radius: 9px;
-  }
-  .button-send:hover:not(:disabled) {
-    background: var(--accent-hover);
-  }
-  .button-send:disabled {
-    background: var(--line);
-    color: var(--ink-3);
-    opacity: 1;
-  }
   .button-tone-accent {
     color: var(--accent);
   }
@@ -365,6 +309,9 @@
   }
   .button-tone-danger:hover:not(:disabled) {
     color: var(--danger-hover);
+  }
+  .button-tone-success {
+    color: var(--success);
   }
   .field {
     @apply flex min-w-0 flex-col gap-2 text-sm text-ui-ink-2;
@@ -924,10 +871,10 @@
   .pending-review-actions {
     @apply flex shrink-0 items-center gap-2;
   }
-  .button-success {
+  .button-secondary.button-tone-success {
     @apply bg-ui-success text-ui-inverse hover:bg-ui-success-hover;
   }
-  .button-danger-soft {
+  .button-secondary.button-tone-danger {
     @apply border-ui-danger-line bg-ui-danger-soft/70 text-ui-danger-ink hover:bg-ui-danger-soft;
   }
   .pending-meta-strip {
@@ -1204,16 +1151,16 @@
     align-items: center;
     gap: 8px;
   }
-  .select-compact {
+  .select-toolbar {
     max-width: 160px;
   }
   @container composer (min-width: 500px) {
-    .select-compact .select-trigger {
+    .select-toolbar .select-trigger {
       padding-inline: 8px;
       font-size: 12px;
     }
   }
-  .select-compact .select-trigger {
+  .select-toolbar .select-trigger {
     width: auto;
     max-width: 100%;
     justify-content: flex-start;
@@ -1232,24 +1179,24 @@
       color 140ms ease;
   }
 
-  .select-compact .select-trigger:hover {
+  .select-toolbar .select-trigger:hover {
     background: var(--bg-selected);
     color: var(--ink);
   }
 
-  .select-compact .select-trigger > span {
+  .select-toolbar .select-trigger > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .select-compact .select-trigger > svg {
+  .select-toolbar .select-trigger > svg {
     flex-shrink: 0;
     width: 11px;
   }
 
   @container composer (max-width: 340px) {
-    .select-compact .select-trigger {
+    .select-toolbar .select-trigger {
       padding: 2px 5px;
       font-size: 11px;
     }
@@ -1281,4 +1228,61 @@
       transform: none;
     }
   }
+}
+
+/* Shared interaction structure; visual variants remain independent of dimensions. */
+.button-link[aria-expanded="true"] {
+  color: var(--accent);
+}
+.segmented-choice {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.segmented-choice-option {
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--ink-2);
+  background: transparent;
+  cursor: pointer;
+}
+.segmented-choice-option[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--line);
+  background: var(--bg-surface);
+}
+.segmented-choice-option:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.segmented-choice-option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.expandable {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 180ms ease,
+    visibility 180ms;
+}
+.expandable[data-open="true"] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+.expandable-content {
+  min-height: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .expandable {
+    transition: none;
+  }
+}
+
+.select-compact .select-trigger {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 13px;
 }

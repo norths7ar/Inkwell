@@ -10,9 +10,9 @@ import { EditorView, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownKeymap } from "@codemirror/lang-markdown";
 import { GFM } from "@lezer/markdown";
-import { markdownPreview, toggleMarkdownFormat } from "../lib/markdownPreview";
+import { markdownPreview, paragraphSpacing, toggleMarkdownFormat } from "../lib/markdownPreview";
 import type { EditorViewState } from "../lib/workspaceSession";
-import type { EditorMode } from "../lib/editorPrefs";
+import { useEditorPrefs, type EditorMode } from "../lib/editorPrefs";
 import "./MarkdownInput.css";
 
 export interface SelectionQuote {
@@ -47,6 +47,7 @@ interface MarkdownInputProps {
 }
 
 export function MarkdownInput(props: MarkdownInputProps) {
+  const prefs = useEditorPrefs();
   const host = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   const preview = useRef(new Compartment());
@@ -83,6 +84,7 @@ export function MarkdownInput(props: MarkdownInputProps) {
           // Keep the document's existing line-ending convention on serialization.
           EditorState.lineSeparator.of(initial.value.includes("\r\n") ? "\r\n" : "\n"),
           markdown({ extensions: GFM }),
+          paragraphSpacing,
           history(),
           EditorView.lineWrapping,
           EditorView.contentAttributes.of({
@@ -154,6 +156,10 @@ export function MarkdownInput(props: MarkdownInputProps) {
       effects: preview.current.reconfigure(mode === "live" ? markdownPreview : []),
     });
   }, [editorRef, mode]);
+
+  useEffect(() => {
+    editorRef.current?.requestMeasure();
+  }, [editorRef, prefs]);
 
   useEffect(() => {
     editorRef.current?.dispatch({

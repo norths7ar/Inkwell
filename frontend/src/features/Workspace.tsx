@@ -3026,7 +3026,7 @@ export function Workspace({
                       还原
                     </Button>
                     <Button
-                      variant="danger"
+                      tone="danger"
                       disabled={busy}
                       onClick={() =>
                         setTrashConfirm({
@@ -3324,7 +3324,7 @@ export function Workspace({
             取消
           </Button>
           <Button
-            variant="danger"
+            tone="danger"
             disabled={busy}
             onClick={() => {
               const item = deletion;
@@ -3368,7 +3368,7 @@ export function Workspace({
           <Button disabled={busy} onClick={() => setTrashConfirm(null)}>
             取消
           </Button>
-          <Button variant="danger" disabled={busy} onClick={() => void confirmPurgeTrash()}>
+          <Button tone="danger" disabled={busy} onClick={() => void confirmPurgeTrash()}>
             确认清除
           </Button>
         </div>

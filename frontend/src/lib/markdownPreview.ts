@@ -190,6 +190,45 @@ export function markdownDecorations(
   return Decoration.set(ranges, true);
 }
 
+function paragraphDecorations(view: EditorView): DecorationSet {
+  const ranges: Range<Decoration>[] = [];
+  syntaxTree(view.state).iterate({
+    enter(node) {
+      if (node.name === "Document") return;
+      if (node.name !== "Paragraph" || node.node.prevSibling?.name !== "Paragraph") return false;
+      if (!view.visibleRanges.some(({ from, to }) => from <= node.from && to >= node.from))
+        return false;
+      ranges.push(
+        Decoration.line({ class: "cm-prose-paragraph-start" }).range(
+          view.state.doc.lineAt(node.from).from,
+        ),
+      );
+      return false;
+    },
+  });
+  return Decoration.set(ranges, true);
+}
+
+// Typography also applies in source mode without hiding or rewriting Markdown.
+export const paragraphSpacing = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = paragraphDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (
+        update.docChanged ||
+        update.viewportChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state)
+      ) {
+        this.decorations = paragraphDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
 const previewPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;

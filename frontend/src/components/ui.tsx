@@ -20,18 +20,9 @@ export function Button({
   className = "",
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?:
-    | "primary"
-    | "secondary"
-    | "ghost"
-    | "danger"
-    | "link"
-    | "icon"
-    | "success"
-    | "danger-soft"
-    | "send";
+  variant?: "primary" | "secondary" | "ghost" | "link";
   size?: "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
-  tone?: "neutral" | "accent" | "danger";
+  tone?: "neutral" | "accent" | "danger" | "success";
 }) {
   return (
     <button
@@ -107,7 +98,8 @@ export function Select({
   onChange,
   options,
   disabled = false,
-  compact = false,
+  baseline = "default",
+  hideLabel = false,
   icon,
 }: {
   label: string;
@@ -115,13 +107,14 @@ export function Select({
   onChange: (value: string) => void;
   options: readonly { value: string; label: string }[];
   disabled?: boolean;
-  compact?: boolean;
+  baseline?: "default" | "compact" | "toolbar";
+  hideLabel?: boolean;
   icon?: ReactNode;
 }) {
   const id = useId();
   return (
-    <div className={`field ${compact ? "select-compact" : ""}`}>
-      {!compact && <label htmlFor={id}>{label}</label>}
+    <div className={`field select-${baseline}`}>
+      {!hideLabel && baseline !== "toolbar" && <label htmlFor={id}>{label}</label>}
       <SelectPrimitive.Root value={value} onValueChange={onChange} disabled={disabled}>
         <SelectPrimitive.Trigger id={id} className="select-trigger" aria-label={label}>
           {icon && <span className="select-trigger-icon">{icon}</span>}
@@ -158,6 +151,7 @@ export function Dialog({
   children,
   wide = false,
   hideHeader = false,
+  protectOutside = false,
   className = "",
 }: {
   title: string;
@@ -167,6 +161,7 @@ export function Dialog({
   children: ReactNode;
   wide?: boolean;
   hideHeader?: boolean;
+  protectOutside?: boolean;
   className?: string;
 }) {
   const descriptionId = useId();
@@ -189,6 +184,9 @@ export function Dialog({
         <DialogPrimitive.Content
           className={`dialog ${wide ? "dialog-wide" : ""} ${className}`}
           aria-describedby={content.description ? descriptionId : undefined}
+          onPointerDownOutside={(event) => {
+            if (protectOutside) event.preventDefault();
+          }}
         >
           {hideHeader ? (
             <DialogPrimitive.Title className="sr-only">{content.title}</DialogPrimitive.Title>
@@ -399,6 +397,53 @@ export function Alert({ children }: { children: ReactNode }) {
       {children}
     </div>
   ) : null;
+}
+
+export function SegmentedChoice<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: ReactNode }[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="segmented-choice" role="group" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className="segmented-choice-option"
+          aria-pressed={value === option.value}
+          disabled={disabled}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Expandable({
+  open,
+  children,
+  id,
+}: {
+  open: boolean;
+  children: ReactNode;
+  id?: string;
+}) {
+  return (
+    <div id={id} className="expandable" data-open={open} aria-hidden={!open} inert={!open}>
+      <div className="expandable-content">{children}</div>
+    </div>
+  );
 }
 
 export function DirectoryToolbar({

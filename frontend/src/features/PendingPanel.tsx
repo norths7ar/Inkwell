@@ -295,7 +295,8 @@ export function PendingPanel({
               </div>
               <div className="pending-review-actions">
                 <Button
-                  variant="success"
+                  variant="secondary"
+                  tone="success"
                   disabled={busy !== null}
                   onClick={() => void resolve(change, "apply")}
                 >
@@ -303,7 +304,8 @@ export function PendingPanel({
                   {busy === change.id ? "处理中" : "应用变更"}
                 </Button>
                 <Button
-                  variant="danger-soft"
+                  variant="ghost"
+                  tone="danger"
                   disabled={busy !== null}
                   onClick={() => void resolve(change, "reject")}
                 >

@@ -1167,7 +1167,7 @@ function ComposerArea({
         <div className="composer-footer">
           <div className="composer-options">
             <Select
-              compact
+              baseline="toolbar"
               label="创作模式"
               value={mode}
               disabled={locked}
@@ -1184,7 +1184,7 @@ function ComposerArea({
               onChange={(value) => onModeChange(modeSchema.parse(value))}
             />
             <Select
-              compact
+              baseline="toolbar"
               label="协作模型"
               value={modelId}
               disabled={running || busy}
@@ -1201,7 +1201,7 @@ function ComposerArea({
               onChange={onModelChange}
             />
             <Select
-              compact
+              baseline="toolbar"
               label="思考强度"
               value={reasoningEffort}
               disabled={running || busy}
@@ -1224,7 +1224,8 @@ function ComposerArea({
               </Button>
             )}
             <Button
-              variant="send"
+              variant="primary"
+              size="toolbar-icon"
               aria-label={actionLabel}
               title={actionLabel + " · Ctrl+Enter"}
               disabled={submitDisabled}
@@ -1903,7 +1904,7 @@ function SessionHistory({
         {(draft.text || draft.references.length > 0) && <p>当前还未发送的草稿也会被替换。</p>}
         <div className="dialog-actions">
           <Button onClick={() => setRollback(null)}>取消</Button>
-          <Button variant="danger" disabled={locked} onClick={handleRollback}>
+          <Button variant="secondary" tone="danger" disabled={locked} onClick={handleRollback}>
             确认回滚
           </Button>
         </div>
@@ -2938,7 +2939,8 @@ function BookChat({
               取消
             </Button>
             <Button
-              variant={editing === "delete" || editing === "clear_all" ? "danger" : "primary"}
+              variant={editing === "delete" || editing === "clear_all" ? "secondary" : "primary"}
+              tone={editing === "delete" || editing === "clear_all" ? "danger" : "neutral"}
               disabled={busy}
               onClick={() => {
                 void saveSessionAction();

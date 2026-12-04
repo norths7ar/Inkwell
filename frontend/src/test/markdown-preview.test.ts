@@ -4,7 +4,12 @@ import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, type DecorationSet } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
 import { describe, expect, it } from "vitest";
-import { markdownDecorations, markdownPreview, toggleMarkdownFormat } from "../lib/markdownPreview";
+import {
+  markdownDecorations,
+  markdownPreview,
+  paragraphSpacing,
+  toggleMarkdownFormat,
+} from "../lib/markdownPreview";
 
 function hiddenSource(state: EditorState, decorations: DecorationSet) {
   const hidden: string[] = [];
@@ -17,6 +22,28 @@ function hiddenSource(state: EditorState, decorations: DecorationSet) {
 }
 
 describe("Markdown 实时预览的原文契约", () => {
+  it("段距在源码和实时预览中一致，只作用于正文段落边界", () => {
+    const source = "第一段\n同段的手动换行\n\n第二段\n\n- 列表一\n- 列表二";
+    const preview = new Compartment();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: source,
+        extensions: [markdown(), paragraphSpacing, preview.of([])],
+      }),
+    });
+    try {
+      expect(
+        [...view.dom.querySelectorAll(".cm-prose-paragraph-start")].map((line) => line.textContent),
+      ).toEqual(["第二段"]);
+      view.dispatch({ effects: preview.reconfigure(markdownPreview) });
+      expect(view.dom.querySelectorAll(".cm-prose-paragraph-start")).toHaveLength(1);
+      expect(view.state.sliceDoc()).toBe(source);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("表格点击展开整表源码，离开后渲染，模式切换和撤销保留原文坐标", async () => {
     const source = "前文\n\n| 人物 | 目标 |\n| :--- | ---: |\n| **林川** | 查明原因 |\n\n后文";
     const preview = new Compartment();

@@ -56,6 +56,7 @@ import { toggleMarkdownFormat } from "../lib/markdownPreview";
 import { DEFAULT_EDITOR_VIEW_STATE, type EditorViewState } from "../lib/workspaceSession";
 import { errorText } from "../lib/api";
 import { saveEditorPrefs, useEditorModeShortcut, useEditorPrefs } from "../lib/editorPrefs";
+import { useEditorFontStatus } from "../lib/editorFonts";
 
 export type { DocumentValue } from "../lib/documentDrafts";
 export interface EditorHandle {
@@ -160,6 +161,7 @@ export function Editor({
   const [reloadOpen, setReloadOpen] = useState(false);
   const [editorViewState, setEditorViewState] = useState(viewState);
   const prefs = useEditorPrefs();
+  const fontStatus = useEditorFontStatus(prefs.fontId);
   useEditorModeShortcut(active);
   const updateViewState = useCallback(
     (next: EditorViewState) => {
@@ -576,6 +578,9 @@ export function Editor({
         </div>
       </div>
       <Alert>{error}</Alert>
+      <Alert>
+        {fontStatus === "failed" ? "所选字体加载失败，当前暂用替代字体。请刷新后重试。" : ""}
+      </Alert>
       {restoredDraft && dirty && <div className="draft-restored">已恢复本地草稿</div>}
       {changedElsewhere && (
         <div className="notice">
@@ -688,7 +693,8 @@ export function Editor({
         <div className="row end">
           <Button onClick={() => setReloadOpen(false)}>继续编辑</Button>
           <Button
-            variant="danger"
+            variant="secondary"
+            tone="danger"
             disabled={busy || !available}
             onClick={() => {
               try {

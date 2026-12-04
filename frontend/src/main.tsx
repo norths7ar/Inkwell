@@ -1,4 +1,6 @@
 import { createRoot } from "react-dom/client";
+import "@fontsource-variable/noto-sans-sc";
+import "@fontsource-variable/noto-serif-sc";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-regular.css";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-bold.css";
 import App from "./App";
