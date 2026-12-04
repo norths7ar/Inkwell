@@ -165,6 +165,7 @@ export const providerSchema = z.object({
   discovery_url: z.string(),
   default_protocol: protocolSchema,
   api_key_configured: z.boolean(),
+  api_key_preview: z.string().optional(),
   headers_configured: z.boolean(),
   enabled: z.boolean(),
 });

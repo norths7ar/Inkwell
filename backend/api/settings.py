@@ -50,13 +50,31 @@ class ProviderView(Input):
     discovery_url: str
     default_protocol: ProtocolName
     api_key_configured: bool
+    api_key_preview: str = ""
     headers_configured: bool
     enabled: bool
     created_at: str
     updated_at: str
 
 
-def provider_view(provider: Provider) -> ProviderView:
+def _mask_api_key(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        return ""
+    if len(text) < 6:
+        return "••••"
+    if len(text) <= 10:
+        return f"{text[:2]}••••{text[-2:]}"
+    return f"{text[:5]}••••{text[-4:]}"
+
+
+def provider_view(provider: Provider, runtime: ApiRuntime | None = None) -> ProviderView:
+    preview = ""
+    if provider.api_key_encrypted and runtime is not None:
+        try:
+            preview = _mask_api_key(runtime.cipher.decrypt(provider.api_key_encrypted))
+        except Exception:
+            preview = ""
     return ProviderView(
         id=provider.id,
         name=provider.name,
@@ -65,6 +83,7 @@ def provider_view(provider: Provider) -> ProviderView:
         discovery_url=provider.discovery_url,
         default_protocol=provider.default_protocol,
         api_key_configured=bool(provider.api_key_encrypted),
+        api_key_preview=preview,
         headers_configured=bool(provider.headers_encrypted),
         enabled=provider.enabled,
         created_at=provider.created_at,
@@ -249,7 +268,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/providers")
     async def providers() -> list[ProviderView]:
-        return [provider_view(item) for item in config.list_providers(runtime.conn)]
+        return [provider_view(item, runtime) for item in config.list_providers(runtime.conn)]
 
     @router.post("/providers", status_code=201)
     async def add_provider(body: ProviderInput) -> ProviderView:
@@ -277,11 +296,11 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             ),
         )
         changed("provider", item.id)
-        return provider_view(item)
+        return provider_view(item, runtime)
 
     @router.get("/providers/{provider_id}")
     async def provider(provider_id: str) -> ProviderView:
-        return provider_view(required(config.get_provider(runtime.conn, provider_id)))
+        return provider_view(required(config.get_provider(runtime.conn, provider_id)), runtime)
 
     @router.patch("/providers/{provider_id}")
     async def edit_provider(provider_id: str, body: ProviderInput) -> ProviderView:
@@ -312,7 +331,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             ),
         )
         changed("provider", item.id)
-        return provider_view(item)
+        return provider_view(item, runtime)
 
     @router.delete("/providers/{provider_id}", status_code=204)
     async def remove_provider(provider_id: str) -> Response:
