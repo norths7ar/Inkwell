@@ -10,14 +10,10 @@ from pydantic import JsonValue, TypeAdapter
 
 from backend.agent import events as agent_events
 from backend.agent.loop import AgentRunner
-from backend.agent.serialization import serialize_blocks
+from backend.agent.references import EntityReference, reference_keys
+from backend.agent.serialization import deserialize_blocks, deserialize_references, serialize_blocks
 from backend.api.events import EventBus
-from backend.api.references import (
-    EntityReference,
-    FocusReference,
-    resolve_focus,
-    resolve_references,
-)
+from backend.api.references import resolve_references
 from backend.config import AppConfig
 from backend.crypto import create_cipher
 from backend.errors import exception_error
@@ -35,18 +31,28 @@ from backend.llm.types import (
     WireProtocol,
 )
 from backend.storage.db import Database
+from backend.storage.ids import new_id
 from backend.storage.migrations import ensure_transaction
-from backend.storage.models import MessageRole, ModelRecord, Provider, Run, RunStatus
+from backend.storage.models import MessageRole, ModelRecord, Provider, Run, RunStatus, Session
 from backend.storage.repos import config, sessions
 
 
 @dataclass
 class ActiveRun:
     run: Run
-    steer: asyncio.Queue[str] = field(default_factory=asyncio.Queue)
+    pending_steer: dict[str, str] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     auto_title: tuple[str, str] | None = None
-    extra_snippets: tuple[str, ...] = ()
+
+
+def _validate_replay(blocks_json: str, text: str, references: list[EntityReference] | None) -> None:
+    stored_text = "".join(
+        block.text for block in deserialize_blocks(blocks_json) if isinstance(block, TextBlock)
+    )
+    if stored_text != text or reference_keys(deserialize_references(blocks_json)) != reference_keys(
+        references or []
+    ):
+        raise HTTPException(409, "Message ID already belongs to a different submission")
 
 
 class ApiRuntime:
@@ -214,6 +220,19 @@ class ApiRuntime:
         except Exception:
             return
 
+    def _submission_blocks(
+        self,
+        session: Session,
+        text: str,
+        references: list[EntityReference] | None,
+    ) -> str:
+        if not text.strip():
+            raise HTTPException(422, "Message text must not be blank")
+        return serialize_blocks(
+            (TextBlock(text),),
+            references=resolve_references(self.conn, session, references or []),
+        )
+
     def start(
         self,
         session_id: str,
@@ -223,11 +242,27 @@ class ApiRuntime:
         answer_to: str | None = None,
         reasoning_effort: str | None = None,
         references: list[EntityReference] | None = None,
-        current_focus: FocusReference | None = None,
+        message_id: str | None = None,
     ) -> Run:
         session = sessions.get_session(self.conn, session_id)
         if session is None:
             raise LookupError("Session not found")
+        if message_id is not None:
+            existing = sessions.get_message(self.conn, message_id)
+            if existing is not None:
+                if (
+                    existing.session_id != session_id
+                    or existing.role != MessageRole.USER
+                    or existing.run_id is None
+                ):
+                    raise HTTPException(409, "Message ID already in use")
+                _validate_replay(existing.blocks_json, text, references)
+                previous = sessions.get_run(self.conn, existing.run_id)
+                if previous is None:
+                    raise HTTPException(409, "Message ID already in use")
+                return previous
+            if any(message_id in item.pending_steer for item in self.active.values()):
+                raise HTTPException(409, "Message ID already in use")
         model, endpoint = self.resolve_model(record_id)
         if answer_to is None:
             self.ensure_session_idle(session_id)
@@ -241,14 +276,7 @@ class ApiRuntime:
                 raise HTTPException(409, "Run belongs to another session")
             if reasoning_effort is None:
                 reasoning_effort = waiting.reasoning_effort
-            if references is None:
-                references = TypeAdapter(list[EntityReference]).validate_json(
-                    waiting.references_json
-                )
-        references = references or []
-        snippets = resolve_focus(self.conn, session, current_focus) + resolve_references(
-            self.conn, session, references
-        )
+        blocks_json = self._submission_blocks(session, text, references)
         fallback_title: str | None = None
         if answer_to is None and not session.title.strip():
             fallback_title = self._fallback_session_title(text)
@@ -263,26 +291,54 @@ class ApiRuntime:
                 book_id=session.book_id,
                 model_id=model.id,
                 reasoning_effort=reasoning_effort,
-                references_json=TypeAdapter(list[EntityReference])
-                .dump_json(references, exclude_none=True)
-                .decode(),
             )
             sessions.append_message(
                 self.conn,
                 session_id=session_id,
                 book_id=session.book_id,
                 run_id=run.id,
+                message_id=message_id,
                 role=MessageRole.USER,
-                blocks_json=serialize_blocks((TextBlock(text),)),
+                blocks_json=blocks_json,
             )
         active = ActiveRun(
             run,
             auto_title=(fallback_title, text) if fallback_title is not None else None,
-            extra_snippets=snippets,
         )
         self.active[run.id] = active
         active.task = asyncio.create_task(self._execute(active, model, endpoint))
         return run
+
+    def steer(
+        self,
+        run: Run,
+        text: str,
+        references: list[EntityReference] | None,
+        message_id: str | None,
+    ) -> dict[str, str]:
+        message_id = message_id or new_id()
+        result = {"run_id": run.id, "message_id": message_id}
+        existing = sessions.get_message(self.conn, message_id)
+        if existing is not None:
+            if existing.run_id != run.id or existing.role != MessageRole.USER:
+                raise HTTPException(409, "Message ID already in use")
+            _validate_replay(existing.blocks_json, text, references)
+            return result | {"status": "consumed"}
+        active = self.active.get(run.id)
+        if run.status != RunStatus.RUNNING or active is None or active.task is None:
+            raise HTTPException(409, "Run is not active")
+        if active.task.done() or active.task.cancelling():
+            raise HTTPException(409, "Run is not active")
+        if (pending := active.pending_steer.get(message_id)) is not None:
+            _validate_replay(pending, text, references)
+        else:
+            if any(message_id in item.pending_steer for item in self.active.values()):
+                raise HTTPException(409, "Message ID already in use")
+            session = sessions.get_session(self.conn, run.session_id)
+            if session is None:
+                raise LookupError("Session not found")
+            active.pending_steer[message_id] = self._submission_blocks(session, text, references)
+        return result | {"status": "accepted"}
 
     def _emit(self, event: agent_events.AgentEvent, run: Run) -> None:
         names = {
@@ -296,6 +352,7 @@ class ApiRuntime:
             agent_events.PendingChangeCreatedEvent: "pending_change_created",
             agent_events.PendingChangeUpdatedEvent: "pending_change_updated",
             agent_events.WaitingUserEvent: "waiting_user",
+            agent_events.SteerConsumedEvent: "steer_consumed",
             agent_events.RunFinishedEvent: "run_done",
         }
         payload = TypeAdapter(dict[str, JsonValue]).validate_json(json.dumps(asdict(event)))
@@ -303,6 +360,25 @@ class ApiRuntime:
         if isinstance(event, (agent_events.RunFinishedEvent, agent_events.WaitingUserEvent)):
             current = sessions.get_run(self.conn, run.id)
             payload["reasoning_duration_ms"] = current.reasoning_duration_ms if current else 0
+            active = self.active.get(run.id)
+            if active is not None:
+                reason = (
+                    event.status
+                    if isinstance(event, agent_events.RunFinishedEvent)
+                    else RunStatus.WAITING_USER
+                )
+                for message_id in active.pending_steer:
+                    self.events.publish(
+                        "steer_discarded",
+                        {
+                            "run_id": run.id,
+                            "session_id": run.session_id,
+                            "book_id": run.book_id,
+                            "message_id": message_id,
+                            "reason": reason.value,
+                        },
+                    )
+                active.pending_steer.clear()
         self.events.publish(names[type(event)], payload)
         if isinstance(
             event,
@@ -321,7 +397,12 @@ class ApiRuntime:
                 event,
                 (agent_events.PendingChangeCreatedEvent, agent_events.PendingChangeUpdatedEvent),
             ):
-                refresh.update(resource="pending_change", resource_id=event.change.id)
+                refresh.update(
+                    session_id=event.change.session_id,
+                    run_id=event.change.run_id,
+                    resource="pending_change",
+                    resource_id=event.change.id,
+                )
             self.events.publish(
                 "content_changed",
                 refresh,
@@ -337,13 +418,12 @@ class ApiRuntime:
                 endpoint=endpoint,
                 model_id=model.model_id,
                 run_id=run.id,
-                steer_queue=active.steer,
+                pending_steer=active.pending_steer,
                 protocol_override=WireProtocol(model.protocol_override.value)
                 if model.protocol_override
                 else None,
                 max_output_tokens=model.max_output_tokens,
                 reasoning_effort=run.reasoning_effort,
-                extra_snippets=active.extra_snippets,
                 sink=lambda event: self._emit(event, run),
             )
         except asyncio.CancelledError:
@@ -384,9 +464,9 @@ class ApiRuntime:
             if not active.task.cancelling():
                 active.task.cancel()
             await asyncio.shield(asyncio.gather(active.task, return_exceptions=True))
-            self.active.pop(run_id, None)
         current = sessions.get_run(self.conn, run_id)
         if current is not None and current.status in (RunStatus.RUNNING, RunStatus.WAITING_USER):
             current = sessions.finish_run(self.conn, run_id, status=RunStatus.CANCELLED)
             self._emit(agent_events.RunFinishedEvent(run_id, RunStatus.CANCELLED), run)
+        self.active.pop(run_id, None)
         return current or run

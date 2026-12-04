@@ -1,11 +1,13 @@
 """Atomic conversation branching and rollback without changing published book content."""
 
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from fastapi import HTTPException
 
-from backend.agent.serialization import deserialize_blocks
+from backend.agent.serialization import deserialize_blocks, deserialize_references
+from backend.llm._json import JsonObject, get_str, parse_json_object
 from backend.llm.types import TextBlock, ToolCallBlock, ToolResultBlock
 from backend.storage.ids import new_id, utc_now
 from backend.storage.migrations import ensure_transaction
@@ -18,15 +20,14 @@ class RollbackResult:
     session_id: str
     message_id: str
     user_text: str | None
+    references: tuple[JsonObject, ...]
     deleted_messages: int
     deleted_runs: int
 
 
 def require_message(conn: sqlite3.Connection, session_id: str, message_id: str) -> Message:
-    message = next(
-        (item for item in sessions.list_messages(conn, session_id) if item.id == message_id), None
-    )
-    if message is None:
+    message = sessions.get_message(conn, message_id)
+    if message is None or message.session_id != session_id:
         raise LookupError("Message not found in session")
     return message
 
@@ -46,10 +47,30 @@ def validate_boundary(messages: list[Message]) -> None:
         raise HTTPException(409, "Choose a message boundary after all tool results")
 
 
+def _created_proposals(messages: list[Message]) -> Iterator[tuple[str, str]]:
+    for message in messages:
+        if message.role != MessageRole.TOOL or message.run_id is None:
+            continue
+        for block in deserialize_blocks(message.blocks_json):
+            if (
+                not isinstance(block, ToolResultBlock)
+                or block.is_error
+                or block.name not in ("propose_chapter_edit", "propose_entry_edit")
+            ):
+                continue
+            try:
+                result = parse_json_object(block.content)
+            except ValueError:
+                continue
+            if result.get("ok") is True and (change_id := get_str(result, "pending_change_id")):
+                yield change_id, message.run_id
+
+
 def rollback(conn: sqlite3.Connection, session_id: str, message_id: str) -> RollbackResult:
     target = require_message(conn, session_id, message_id)
     history = sessions.list_messages(conn, session_id)
-    validate_boundary([item for item in history if item.seq < target.seq])
+    retained = [item for item in history if item.seq < target.seq]
+    validate_boundary(retained)
     removed = [item for item in history if item.seq >= target.seq]
     user = next((item for item in removed if item.role == MessageRole.USER), None)
     user_text = (
@@ -61,7 +82,13 @@ def rollback(conn: sqlite3.Connection, session_id: str, message_id: str) -> Roll
         if user is not None
         else None
     )
+    references = (
+        tuple(ref.as_json() for ref in deserialize_references(user.blocks_json))
+        if user is not None
+        else ()
+    )
     affected_runs = {item.run_id for item in removed if item.run_id is not None}
+    retained_runs = {item.run_id for item in retained if item.run_id is not None}
     deleted_runs = 0
     with ensure_transaction(conn):
         conn.execute(
@@ -71,15 +98,18 @@ def rollback(conn: sqlite3.Connection, session_id: str, message_id: str) -> Roll
         conn.execute(
             "DELETE FROM messages WHERE session_id = ? AND seq >= ?", (session_id, target.seq)
         )
-        for run_id in affected_runs:
-            # Revisions remain durable; their pending_change_id becomes NULL via its FK.
+        # A steering boundary can split one run. Remove only proposals created by
+        # deleted tool results from that run; the retained prefix still owns its proposals.
+        # Published revisions remain durable via their ON DELETE SET NULL foreign key.
+        conn.executemany(
+            "DELETE FROM pending_changes WHERE id = ? AND run_id = ?",
+            _created_proposals([item for item in removed if item.run_id in retained_runs]),
+        )
+        for run_id in affected_runs - retained_runs:
             conn.execute("DELETE FROM pending_changes WHERE run_id = ?", (run_id,))
-            deleted_runs += conn.execute(
-                "DELETE FROM runs WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id = ?)",
-                (run_id, run_id),
-            ).rowcount
+            deleted_runs += conn.execute("DELETE FROM runs WHERE id = ?", (run_id,)).rowcount
         conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (utc_now(), session_id))
-    return RollbackResult(session_id, message_id, user_text, len(removed), deleted_runs)
+    return RollbackResult(session_id, message_id, user_text, references, len(removed), deleted_runs)
 
 
 def fork(
@@ -106,11 +136,11 @@ def fork(
                         id, session_id, book_id, status, model_id, pending_question_json,
                         error_message, input_tokens, output_tokens, cache_read_tokens,
                         cache_write_tokens, started_at, finished_at, error_json,
-                        reasoning_effort, references_json, reasoning_duration_ms
+                        reasoning_effort, reasoning_duration_ms
                     ) SELECT ?, ?, book_id, status, model_id, NULL,
                         error_message, input_tokens, output_tokens, cache_read_tokens,
                         cache_write_tokens, started_at, finished_at, error_json,
-                        reasoning_effort, references_json, reasoning_duration_ms
+                        reasoning_effort, reasoning_duration_ms
                       FROM runs WHERE id = ?""",
                     (copied_id, result.id, message.run_id),
                 )

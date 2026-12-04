@@ -124,8 +124,23 @@ export const messageSchema = z.object({
   seq: z.number(),
   blocks_json: z.string(),
 });
+export const referenceSchema = z.object({
+  target_type: z.enum(["chapter", "entry"]),
+  target_id: z.string(),
+  title: z.string(),
+  selected_text: z.string().optional(),
+  start_line: z.number().int().positive().optional(),
+  end_line: z.number().int().positive().optional(),
+});
+export const referenceBlockSchema = referenceSchema.extend({ type: z.literal("reference") });
+export const steerResponseSchema = z.object({
+  run_id: z.string(),
+  message_id: z.string(),
+  status: z.enum(["accepted", "consumed"]),
+});
 export const blockSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text"), text: z.string() }),
+  referenceBlockSchema,
   z.object({ type: z.literal("reasoning"), text: z.string(), duration_ms: z.number().optional() }),
   z.object({
     type: z.literal("tool_call"),
@@ -250,6 +265,7 @@ export const rollbackSchema = z.object({
   session_id: z.string(),
   message_id: z.string(),
   user_text: z.string().nullable(),
+  references: z.array(referenceSchema).default([]),
   deleted_messages: z.number(),
   deleted_runs: z.number(),
 });
@@ -326,6 +342,7 @@ export type PendingChange = z.infer<typeof pendingSchema>;
 export type Session = z.infer<typeof sessionSchema>;
 export type Run = z.infer<typeof runSchema>;
 export type Message = z.infer<typeof messageSchema>;
+export type Reference = z.infer<typeof referenceSchema>;
 export type Compaction = z.infer<typeof compactionSchema>;
 export type Revision = z.infer<typeof revisionSchema>;
 export type BackupRecord = z.infer<typeof backupRecordSchema>;
@@ -383,6 +400,18 @@ export const eventSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("pending_change_created"), ...ownership, change: pendingSchema }),
   z.object({ type: z.literal("pending_change_updated"), ...ownership, change: pendingSchema }),
+  z.object({
+    type: z.literal("steer_consumed"),
+    ...ownership,
+    message_id: z.string(),
+    seq: z.number().int(),
+  }),
+  z.object({
+    type: z.literal("steer_discarded"),
+    ...ownership,
+    message_id: z.string(),
+    reason: z.string(),
+  }),
   z.object({
     type: z.literal("waiting_user"),
     ...ownership,

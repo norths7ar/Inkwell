@@ -657,7 +657,7 @@ LIST_CHAPTERS_TOOL = _bind_tool(
 
 READ_CHAPTER_TOOL = _bind_tool(
     name="read_chapter",
-    description="读取当前书籍指定章节的完整正文与摘要；需先通过 list_chapters 获取 chapter_id。",
+    description="读取当前书籍指定章节的完整正文与摘要；可使用作者引用或 list_chapters 提供的 chapter_id。",
     args_model=_ReadChapterArgs,
     read_only=True,
     handler=_handle_read_chapter,

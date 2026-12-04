@@ -86,6 +86,13 @@ class WaitingUserEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class SteerConsumedEvent:
+    run_id: str
+    message_id: str
+    seq: int
+
+
+@dataclass(frozen=True, slots=True)
 class RunFinishedEvent:
     run_id: str
     status: RunStatus
@@ -105,6 +112,7 @@ type AgentEvent = (
     | PendingChangeCreatedEvent
     | PendingChangeUpdatedEvent
     | WaitingUserEvent
+    | SteerConsumedEvent
     | RunFinishedEvent
 )
 

@@ -1,17 +1,25 @@
 """Conversation history and asynchronous run controls."""
 
 from dataclasses import replace
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.agent.references import EntityReference
 from backend.api import compaction, history
-from backend.api.references import EntityReference, FocusReference
 from backend.api.runtime import ApiRuntime
 from backend.errors import safe_error
 from backend.storage.migrations import ensure_transaction
-from backend.storage.models import Message, Run, Session, SessionMode, Visibility
-from backend.storage.repos import content, sessions
+from backend.storage.models import (
+    Message,
+    PendingChangeSummary,
+    Run,
+    Session,
+    SessionMode,
+    Visibility,
+)
+from backend.storage.repos import changes, content, sessions
 from backend.storage.repos.compaction import Compaction, list_compactions
 from backend.storage.repos.content import UNSET
 
@@ -24,16 +32,16 @@ class SessionInput(BaseModel):
     pinned: bool = False
 
 
-class TextInput(BaseModel):
+class MessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1)
+    references: list[EntityReference] | None = None
+    message_id: UUID | None = None
 
 
-class RunInput(TextInput):
+class RunInput(MessageInput):
     model_id: str | None = None
     reasoning_effort: str | None = Field(default=None, max_length=64)
-    references: list[EntityReference] | None = None
-    current_focus: FocusReference | None = None
 
 
 class HistoryInput(BaseModel):
@@ -184,6 +192,11 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         require_session(session_id)
         return [public_run(run) for run in sessions.list_runs(runtime.conn, session_id)]
 
+    @router.get("/sessions/{session_id}/pending-changes")
+    async def pending_summaries(session_id: str) -> list[PendingChangeSummary]:
+        session = require_session(session_id)
+        return changes.list_session_pending_summaries(runtime.conn, session.book_id, session_id)
+
     @router.post("/sessions/{session_id}/rollback")
     async def rollback(session_id: str, body: HistoryInput) -> history.RollbackResult:
         session = require_session(session_id)
@@ -218,13 +231,15 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.post("/sessions/{session_id}/runs", status_code=202)
     async def start(session_id: str, body: RunInput) -> Run:
-        return runtime.start(
-            session_id,
-            body.text,
-            body.model_id,
-            reasoning_effort=body.reasoning_effort,
-            references=body.references,
-            current_focus=body.current_focus,
+        return public_run(
+            runtime.start(
+                session_id,
+                body.text,
+                body.model_id,
+                reasoning_effort=body.reasoning_effort,
+                references=body.references,
+                message_id=str(body.message_id) if body.message_id is not None else None,
+            )
         )
 
     @router.get("/runs/{run_id}")
@@ -236,25 +251,27 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return public_run(await runtime.cancel(run_id))
 
     @router.post("/runs/{run_id}/steer", status_code=202)
-    async def steer(run_id: str, body: TextInput) -> dict[str, str]:
-        require_run(run_id)
-        active = runtime.active.get(run_id)
-        if active is None or active.task is None or active.task.done():
-            raise HTTPException(409, "Run is not active")
-        active.steer.put_nowait(body.text)
-        return {"run_id": run_id, "status": "queued"}
+    async def steer(run_id: str, body: MessageInput) -> dict[str, str]:
+        return runtime.steer(
+            require_run(run_id),
+            body.text,
+            body.references,
+            str(body.message_id) if body.message_id is not None else None,
+        )
 
     @router.post("/runs/{run_id}/answer", status_code=202)
     async def answer(run_id: str, body: RunInput) -> Run:
         waiting = require_run(run_id)
-        return runtime.start(
-            waiting.session_id,
-            body.text,
-            body.model_id or waiting.model_id,
-            answer_to=run_id,
-            reasoning_effort=body.reasoning_effort,
-            references=body.references,
-            current_focus=body.current_focus,
+        return public_run(
+            runtime.start(
+                waiting.session_id,
+                body.text,
+                body.model_id or waiting.model_id,
+                answer_to=run_id,
+                reasoning_effort=body.reasoning_effort,
+                references=body.references,
+                message_id=str(body.message_id) if body.message_id is not None else None,
+            )
         )
 
     return router

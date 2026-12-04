@@ -23,15 +23,12 @@ export interface SelectionQuote {
 
 export function quoteSelection(state: EditorState): SelectionQuote | null {
   const { from, to } = state.selection.main;
-  const raw = state.doc.sliceString(from, to);
-  const start = from + raw.length - raw.trimStart().length;
-  const end = to - (raw.length - raw.trimEnd().length);
-  if (end <= start) return null;
+  if (from === to) return null;
   return {
-    selectedText: state.sliceDoc(start, end).slice(0, 12000),
+    selectedText: state.sliceDoc(from, to),
     // Count source newlines, including imported documents with mixed LF / CRLF.
-    startLine: state.sliceDoc(0, start).split("\n").length,
-    endLine: state.sliceDoc(0, end).split("\n").length,
+    startLine: state.sliceDoc(0, from).split("\n").length,
+    endLine: state.sliceDoc(0, to - 1).split("\n").length,
   };
 }
 

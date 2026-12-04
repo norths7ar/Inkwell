@@ -96,7 +96,8 @@ def test_references_reasoning_timing_and_waiting_answer() -> None:
             )
             await terminal(client, run, "waiting_user")
             assert requests[0]["reasoning_effort"] == "high"
-            assert "chapter-reference-text" in json.dumps(requests[0])
+            assert "Referenced chapter" in json.dumps(requests[0])
+            assert "chapter-reference-text" not in json.dumps(requests[0])
             assert "hidden-secret" not in json.dumps(requests[0])
             async with sse(app) as stream:
                 resumed = identifier(
@@ -106,7 +107,8 @@ def test_references_reasoning_timing_and_waiting_answer() -> None:
                 duration = completed["reasoning_duration_ms"]
                 assert isinstance(duration, int) and duration >= 15
                 assert completed["reasoning_effort"] == "high"
-                assert "chapter-reference-text" in json.dumps(requests[1])
+                assert "Referenced chapter" in json.dumps(requests[1])
+                assert "chapter-reference-text" not in json.dumps(requests[1])
                 assert requests[1]["reasoning_effort"] == "high"
                 saw_timing = False
                 while True:
@@ -135,7 +137,8 @@ def test_references_reasoning_timing_and_waiting_answer() -> None:
                 )
             )
             await terminal(client, allowed, "completed")
-            assert "hidden-secret" in json.dumps(requests[-1])
+            assert entry in json.dumps(requests[-1])
+            assert "hidden-secret" not in json.dumps(requests[-1])
             assert (
                 await client.patch(f"/api/sessions/{session}", json={"visibility_scope": "local"})
             ).status_code == 409
@@ -176,7 +179,6 @@ def test_v3_upgrade_preserves_history_and_defaults_new_fields() -> None:
                 assert obj(await client.get("/api/sessions/s"))["pinned"] is False
                 run = obj(await client.get("/api/runs/r"))
                 assert run["reasoning_duration_ms"] == 0 and run["reasoning_effort"] is None
-                assert run["references_json"] == "[]"
                 assert "old reasoning" in (await client.get("/api/sessions/s/messages")).text
                 assert obj(await client.get("/api/books/b"))["cover_path"] == "b.png"
                 assert (await client.get("/api/sessions/s/compactions")).json() == []

@@ -16,6 +16,7 @@ from backend.storage.models import (
     EntryKind,
     PendingAction,
     PendingChange,
+    PendingChangeSummary,
     PendingStatus,
     Revision,
     RevisionSource,
@@ -366,6 +367,28 @@ def list_pending_changes(
             (book_id, status.value),
         ).fetchall()
     return [_pending_change_from_row(row) for row in rows]
+
+
+def list_session_pending_summaries(
+    conn: sqlite3.Connection, book_id: str, session_id: str
+) -> list[PendingChangeSummary]:
+    rows = conn.execute(
+        """
+        SELECT id, title, status, run_id FROM pending_changes
+        WHERE book_id = ? AND session_id = ?
+        ORDER BY created_at DESC, id DESC
+        """,
+        (book_id, session_id),
+    ).fetchall()
+    return [
+        PendingChangeSummary(
+            id=str(row["id"]),
+            title=str(row["title"]),
+            status=PendingStatus(str(row["status"])),
+            run_id=str(row["run_id"]) if row["run_id"] is not None else None,
+        )
+        for row in rows
+    ]
 
 
 def reject_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange:

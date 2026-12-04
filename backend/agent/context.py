@@ -1,4 +1,4 @@
-"""Context assembly from mode prompt, rules, book context, snippets, and history."""
+"""Context assembly from mode prompt, rules, book context, and history."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ def build_context(
     *,
     session: Session,
     book: Book,
-    extra_snippets: tuple[str, ...] = (),
 ) -> tuple[LLMMessage, ...]:
     """Build the ordered LLMMessage sequence for one agent iteration."""
     sections: list[str] = [resolve_mode_prompt(conn, session.mode)]
@@ -35,11 +34,6 @@ def build_context(
     if book.rules_markdown.strip():
         book_lines.append(f"### 本书规则\n\n{book.rules_markdown.strip()}")
     sections.append("\n\n".join(book_lines))
-
-    clean_snippets = [s.strip() for s in extra_snippets if s.strip()]
-    if clean_snippets:
-        joined_snippets = "\n\n---\n\n".join(clean_snippets)
-        sections.append(f"## 本轮参考片段\n\n{joined_snippets}")
 
     anchor = latest_compaction(conn, session.id)
     if anchor is not None:

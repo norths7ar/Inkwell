@@ -17,6 +17,7 @@ from backend.agent.events import (
     ReasoningCompletedEvent,
     RunFinishedEvent,
     RunStartedEvent,
+    SteerConsumedEvent,
     ToolFinishedEvent,
     ToolStartedEvent,
     WaitingUserEvent,
@@ -289,37 +290,30 @@ class AgentRunner:
                 await self._sleep_cancellable(delay, cancel_event)
         raise RuntimeError("Unreachable retry exhaustion")
 
-    def _drain_steer_queue(
+    async def _consume_steer_messages(
         self,
-        steer_queue: asyncio.Queue[str] | None,
-        *,
-        session_id: str,
-        book_id: str,
-        run_id: str,
-    ) -> bool:
-        if steer_queue is None or steer_queue.empty():
-            return False
-        items: list[str] = []
-        while not steer_queue.empty():
-            try:
-                text = steer_queue.get_nowait().strip()
-            except asyncio.QueueEmpty:
-                break
-            if text:
-                items.append(text)
-        if not items:
-            return False
+        pending_steer: dict[str, str] | None,
+        run: Run,
+        sink: EventSink | None,
+    ) -> None:
+        if not pending_steer:
+            return
         with self.db.transaction() as conn:
-            for text in items:
+            messages = [
                 append_message(
                     conn,
-                    session_id=session_id,
-                    book_id=book_id,
-                    run_id=run_id,
+                    session_id=run.session_id,
+                    book_id=run.book_id,
+                    run_id=run.id,
+                    message_id=message_id,
                     role=MessageRole.USER,
-                    blocks_json=serialize_blocks((TextBlock(text),)),
+                    blocks_json=blocks_json,
                 )
-        return True
+                for message_id, blocks_json in pending_steer.items()
+            ]
+        pending_steer.clear()
+        for message in messages:
+            await emit_event(sink, SteerConsumedEvent(run.id, message.id, message.seq))
 
     async def _execute_tools(
         self,
@@ -475,14 +469,13 @@ class AgentRunner:
         endpoint: EndpointConfig,
         model_id: str,
         user_text: str | None = None,
-        extra_snippets: tuple[str, ...] = (),
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         protocol_override: WireProtocol | None = None,
         sink: EventSink | None = None,
         cancel_event: asyncio.Event | None = None,
-        steer_queue: asyncio.Queue[str] | None = None,
+        pending_steer: dict[str, str] | None = None,
         run_id: str | None = None,
     ) -> Run:
         """Run one complete user-initiated agent loop until stop, suspend, cancel, or error."""
@@ -543,20 +536,10 @@ class AgentRunner:
                 if cancel_event is not None and cancel_event.is_set():
                     raise _TurnCancelledError
 
-                self._drain_steer_queue(
-                    steer_queue,
-                    session_id=session.id,
-                    book_id=book.id,
-                    run_id=run.id,
-                )
+                await self._consume_steer_messages(pending_steer, run, sink)
 
                 with closing(self.db.connect()) as conn:
-                    messages = build_context(
-                        conn,
-                        session=session,
-                        book=book,
-                        extra_snippets=extra_snippets,
-                    )
+                    messages = build_context(conn, session=session, book=book)
 
                 request = GenerateRequest(
                     model=model_id,
@@ -593,12 +576,7 @@ class AgentRunner:
 
                 tool_calls = [b for b in response.blocks if isinstance(b, ToolCallBlock)]
                 if not tool_calls:
-                    if self._drain_steer_queue(
-                        steer_queue,
-                        session_id=session.id,
-                        book_id=book.id,
-                        run_id=run.id,
-                    ):
+                    if pending_steer and _iteration + 1 < self.max_iterations:
                         continue
                     usage_now = total_usage()
                     done_run = self._finish_db_run(
@@ -721,14 +699,13 @@ class AgentRunner:
         answer_text: str,
         endpoint: EndpointConfig,
         model_id: str,
-        extra_snippets: tuple[str, ...] = (),
         temperature: float | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
         protocol_override: WireProtocol | None = None,
         sink: EventSink | None = None,
         cancel_event: asyncio.Event | None = None,
-        steer_queue: asyncio.Queue[str] | None = None,
+        pending_steer: dict[str, str] | None = None,
     ) -> Run:
         """Close a waiting_user run and continue the session with the author's answer."""
         with self.db.transaction() as conn:
@@ -754,12 +731,11 @@ class AgentRunner:
             endpoint=endpoint,
             model_id=model_id,
             user_text=answer_text,
-            extra_snippets=extra_snippets,
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             protocol_override=protocol_override,
             sink=sink,
             cancel_event=cancel_event,
-            steer_queue=steer_queue,
+            pending_steer=pending_steer,
         )

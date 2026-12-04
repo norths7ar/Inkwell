@@ -61,7 +61,6 @@ def _run_from_row(row: sqlite3.Row) -> Run:
         reasoning_effort=str(row["reasoning_effort"])
         if row["reasoning_effort"] is not None
         else None,
-        references_json=str(row["references_json"]),
         reasoning_duration_ms=int(row["reasoning_duration_ms"]),
     )
 
@@ -181,7 +180,6 @@ def create_run(
     model_id: str | None = None,
     run_id: str | None = None,
     reasoning_effort: str | None = None,
-    references_json: str = "[]",
 ) -> Run:
     now = utc_now()
     resolved_id = run_id or new_id()
@@ -189,9 +187,9 @@ def create_run(
         conn.execute(
             """
             INSERT INTO runs (
-                id, session_id, book_id, status, model_id, started_at, reasoning_effort, references_json
+                id, session_id, book_id, status, model_id, started_at, reasoning_effort
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 resolved_id,
@@ -201,7 +199,6 @@ def create_run(
                 model_id,
                 now,
                 reasoning_effort,
-                references_json,
             ),
         )
     run = get_run(conn, resolved_id)
@@ -330,3 +327,8 @@ def list_messages(conn: sqlite3.Connection, session_id: str) -> list[Message]:
         (session_id,),
     ).fetchall()
     return [_message_from_row(row) for row in rows]
+
+
+def get_message(conn: sqlite3.Connection, message_id: str) -> Message | None:
+    row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+    return _message_from_row(row) if row is not None else None

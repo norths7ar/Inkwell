@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 
+from backend.agent.references import ReferenceSnapshot
 from backend.llm._json import (
     JsonObject,
     JsonValue,
@@ -67,9 +69,12 @@ def _encode_block(block: ContentBlock) -> JsonObject:
     return img
 
 
-def serialize_blocks(blocks: tuple[ContentBlock, ...]) -> str:
+def serialize_blocks(
+    blocks: tuple[ContentBlock, ...], *, references: tuple[ReferenceSnapshot, ...] = ()
+) -> str:
     """Serialize structured content blocks to JSON for SQLite message storage."""
     payload: list[JsonValue] = [_encode_block(block) for block in blocks]
+    payload.extend({"type": "reference", **ref.as_json()} for ref in references)
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -112,23 +117,34 @@ def _decode_block(obj: JsonObject) -> ContentBlock | None:
     return None
 
 
-def deserialize_blocks(blocks_json: str) -> tuple[ContentBlock, ...]:
-    """Deserialize JSON blocks from SQLite back into typed ContentBlock items."""
+def _stored_blocks(blocks_json: str) -> Iterator[JsonObject]:
     raw = blocks_json.strip()
     if not raw:
-        return ()
+        return
     items = as_list(parse_json_value(raw))
     if items is None:
         raise ValueError("Expected JSON array for message blocks")
-    blocks: list[ContentBlock] = []
     for item in items:
         obj = as_object(item)
-        if obj is None:
-            continue
-        decoded = _decode_block(obj)
-        if decoded is not None:
-            blocks.append(decoded)
-    return tuple(blocks)
+        if obj is not None:
+            yield obj
+
+
+def deserialize_blocks(blocks_json: str) -> tuple[ContentBlock, ...]:
+    """Deserialize provider-neutral LLM content; references are message metadata."""
+    return tuple(
+        block for item in _stored_blocks(blocks_json) if (block := _decode_block(item)) is not None
+    )
+
+
+def deserialize_references(blocks_json: str) -> tuple[ReferenceSnapshot, ...]:
+    return tuple(
+        ReferenceSnapshot.model_validate(
+            {key: value for key, value in item.items() if key != "type"}
+        )
+        for item in _stored_blocks(blocks_json)
+        if item.get("type") == "reference"
+    )
 
 
 _ROLE_MAP: dict[MessageRole, Role] = {
@@ -141,7 +157,13 @@ _ROLE_MAP: dict[MessageRole, Role] = {
 
 def message_to_llm(message: Message) -> LLMMessage:
     """Convert a persisted SQLite Message into an LLMMessage IR."""
+    blocks = deserialize_blocks(message.blocks_json)
+    if message.role == MessageRole.USER:
+        blocks += tuple(
+            TextBlock(reference.context_text())
+            for reference in deserialize_references(message.blocks_json)
+        )
     return LLMMessage(
         role=_ROLE_MAP[message.role],
-        blocks=deserialize_blocks(message.blocks_json),
+        blocks=blocks,
     )

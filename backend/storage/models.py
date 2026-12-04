@@ -210,6 +210,14 @@ class PendingChange:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingChangeSummary:
+    id: str
+    title: str
+    status: PendingStatus
+    run_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class Revision:
     id: str
     book_id: str
@@ -252,7 +260,6 @@ class Run:
     finished_at: str | None
     error: ErrorInfo | None = None
     reasoning_effort: str | None = None
-    references_json: str = "[]"
     reasoning_duration_ms: int = 0
 
 
