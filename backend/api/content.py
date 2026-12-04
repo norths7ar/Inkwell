@@ -12,7 +12,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.api.runtime import ApiRuntime
 from backend.storage.ids import new_id
@@ -23,7 +23,6 @@ from backend.storage.models import (
     Entry,
     EntryFolder,
     EntryKind,
-    PendingAction,
     PendingChange,
     PendingStatus,
     Revision,
@@ -112,6 +111,10 @@ class BatchChangesInput(Input):
 class BatchChangesResult(BaseModel):
     changes: list[PendingChange]
     count: int
+
+
+class PendingResolveInput(Input):
+    expected_revision: str | None = None
 
 
 class RestoreInput(Input):
@@ -625,21 +628,6 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def pending_change(change_id: str) -> PendingChange:
         return required(changes.get_pending_change(runtime.conn, change_id))
 
-    def check_pending(pending: PendingChange) -> None:
-        if pending.action != PendingAction.CREATE:
-            target = required(
-                content.get_chapter(runtime.conn, pending.target_id or "")
-                if pending.target_type == TargetType.CHAPTER
-                else content.get_entry(runtime.conn, pending.target_id or "")
-            )
-            if target.book_id != pending.book_id or target.content != pending.before_content:
-                raise HTTPException(409, "Pending change no longer matches current content")
-        if pending.target_type == TargetType.CHAPTER:
-            payload = TypeAdapter(dict[str, JsonValue]).validate_json(pending.payload_json)
-            volume_id = payload.get("volume_id")
-            if isinstance(volume_id, str):
-                check_volume(pending.book_id, volume_id)
-
     def publish_pending(item: PendingChange) -> None:
         runtime.events.publish(
             "content_changed",
@@ -675,7 +663,6 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                     if pending.book_id != book_id:
                         raise HTTPException(409, "Pending change belongs to another book")
                     if apply:
-                        check_pending(pending)
                         updated.append(changes.apply_pending_change(runtime.conn, change_id))
                     else:
                         updated.append(changes.reject_pending_change(runtime.conn, change_id))
@@ -686,7 +673,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                             "code": "batch_conflict",
                             "change_id": change_id,
                             "atomic": True,
-                            "message": "No changes were committed; refresh the pending change and its target",
+                            "message": f"整批未执行。{exc.detail if isinstance(exc, HTTPException) else str(exc)}",
                         },
                     ) from exc
         for item in updated:
@@ -701,28 +688,40 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def reject_batch(book_id: str, body: BatchChangesInput) -> BatchChangesResult:
         return batch_changes(book_id, body, apply=False)
 
+    @contextmanager
+    def review_errors() -> Iterator[None]:
+        try:
+            yield
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @router.post("/pending-changes/{change_id}/apply")
-    async def apply(change_id: str) -> PendingChange:
-        with ensure_transaction(runtime.conn, immediate=True):
-            pending = required(changes.get_pending_change(runtime.conn, change_id))
-            check_pending(pending)
-            item = changes.apply_pending_change(runtime.conn, change_id)
+    async def apply(change_id: str, body: PendingResolveInput | None = None) -> PendingChange:
+        with review_errors():
+            item = changes.apply_pending_change(
+                runtime.conn, change_id, expected_revision=body.expected_revision if body else None
+            )
         publish_pending(item)
         return item
 
     @router.post("/pending-changes/{change_id}/reject")
-    async def reject(change_id: str) -> PendingChange:
-        item = changes.reject_pending_change(runtime.conn, change_id)
-        runtime.events.publish(
-            "content_changed",
-            {
-                "book_id": item.book_id,
-                "session_id": item.session_id,
-                "run_id": item.run_id,
-                "resource": "pending_change",
-                "resource_id": item.id,
-            },
-        )
+    async def reject(change_id: str, body: PendingResolveInput | None = None) -> PendingChange:
+        with review_errors():
+            item = changes.reject_pending_change(
+                runtime.conn, change_id, expected_revision=body.expected_revision if body else None
+            )
+        publish_pending(item)
+        return item
+
+    @router.post("/pending-changes/{change_id}/reopen")
+    async def reopen(change_id: str, body: PendingResolveInput | None = None) -> PendingChange:
+        with review_errors():
+            item = changes.reopen_pending_change(
+                runtime.conn, change_id, expected_revision=body.expected_revision if body else None
+            )
+        publish_pending(item)
         return item
 
     @router.get("/books/{book_id}/revisions")
@@ -741,9 +740,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     def restore(target_type: TargetType, target_id: str, body: RestoreInput) -> RestoreResult:
         original = required(changes.get_revision(runtime.conn, body.revision_id))
         required(content.get_book(runtime.conn, original.book_id))
-        item, saved = changes.restore_revision(
-            runtime.conn, body.revision_id, target_type=target_type, target_id=target_id
-        )
+        with review_errors():
+            item, saved = changes.restore_revision(
+                runtime.conn, body.revision_id, target_type=target_type, target_id=target_id
+            )
         changed(item.book_id, target_type.value, item.id)
         return RestoreResult(target=item, revision=saved)
 

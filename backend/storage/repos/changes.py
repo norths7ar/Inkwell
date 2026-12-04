@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
 
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from backend.storage.ids import new_id, utc_now
 from backend.storage.migrations import ensure_transaction
@@ -17,6 +19,7 @@ from backend.storage.models import (
     PendingAction,
     PendingChange,
     PendingChangeSummary,
+    PendingFieldChange,
     PendingStatus,
     Revision,
     RevisionSource,
@@ -37,6 +40,77 @@ from backend.storage.repos.content import (
 )
 
 _AUTOSAVE_REVISION_INTERVAL = timedelta(minutes=5)
+_FIELD_LABELS = {
+    "title": "标题",
+    "content": "正文",
+    "volume_id": "所属分卷",
+    "summary": "摘要",
+    "sort_order": "排序",
+    "kind": "资料类型",
+    "category": "分类",
+    "visibility": "可见范围",
+    "meta_json": "附带属性",
+}
+type FieldValue = str | int | None
+
+
+class _PendingPayload(BaseModel):
+    baseline: dict[str, FieldValue] | None = None
+
+
+def _document_fields(item: Chapter | Entry) -> dict[str, FieldValue]:
+    fields: dict[str, FieldValue] = {"title": item.title}
+    if isinstance(item, Chapter):
+        fields.update(volume_id=item.volume_id, summary=item.summary, sort_order=item.sort_order)
+    else:
+        fields.update(
+            kind=item.kind.value,
+            category=item.category,
+            visibility=item.visibility.value,
+            meta_json=item.meta_json,
+            sort_order=item.sort_order,
+        )
+    return fields
+
+
+def _proposal_fields(change: PendingChange) -> dict[str, FieldValue]:
+    payload = (
+        _ChapterChangePayload.model_validate_json(change.payload_json)
+        if change.target_type == TargetType.CHAPTER
+        else _EntryChangePayload.model_validate_json(change.payload_json)
+    )
+    fields = TypeAdapter(dict[str, FieldValue]).validate_python(
+        payload.model_dump(mode="json", exclude_unset=True)
+    )
+    # Null metadata means omitted, except volume_id which explicitly removes a chapter's volume.
+    fields = {
+        key: value for key, value in fields.items() if value is not None or key == "volume_id"
+    }
+    if change.title:
+        fields = {"title": change.title, **fields}
+    return fields
+
+
+def _field_changes(change: PendingChange) -> list[PendingFieldChange]:
+    baseline = _PendingPayload.model_validate_json(change.payload_json).baseline
+    if change.action == PendingAction.DELETE:
+        return []
+    if change.action == PendingAction.CREATE:
+        return [
+            PendingFieldChange(key, None, value) for key, value in _proposal_fields(change).items()
+        ]
+    if baseline is None:
+        return []
+    return [
+        PendingFieldChange(key, baseline[key], value)
+        for key, value in _proposal_fields(change).items()
+        if key in baseline and baseline[key] != value
+    ]
+
+
+def _check_expected_revision(change: PendingChange, expected: str | None) -> None:
+    if expected is not None and expected != change.revision_token:
+        raise ValueError("这项建议已更新，请重新查看后再操作。")
 
 
 class DocumentConflict(ValueError):
@@ -187,7 +261,7 @@ def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
     raw_run_id = row["run_id"]
     raw_target_id = row["target_id"]
     raw_resolved_at = row["resolved_at"]
-    return PendingChange(
+    change = PendingChange(
         id=str(row["id"]),
         book_id=str(row["book_id"]),
         session_id=str(raw_session_id) if raw_session_id is not None else None,
@@ -202,7 +276,29 @@ def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
         status=PendingStatus(str(row["status"])),
         created_at=str(row["created_at"]),
         resolved_at=str(raw_resolved_at) if raw_resolved_at is not None else None,
+        field_changes=[],
+        baseline_available=(
+            str(row["action"]) == PendingAction.CREATE
+            or _PendingPayload.model_validate_json(str(row["payload_json"])).baseline is not None
+        ),
+        revision_token=hashlib.sha256(
+            json.dumps(
+                [
+                    row["id"],
+                    row["status"],
+                    row["title"],
+                    row["before_content"],
+                    row["after_content"],
+                    row["payload_json"],
+                    row["target_type"],
+                    row["target_id"],
+                    row["action"],
+                    row["resolved_at"],
+                ]
+            ).encode()
+        ).hexdigest(),
     )
+    return replace(change, field_changes=_field_changes(change))
 
 
 def _revision_from_row(row: sqlite3.Row) -> Revision:
@@ -310,6 +406,17 @@ def create_pending_change(
     now = utc_now()
     resolved_id = change_id or new_id()
     with ensure_transaction(conn):
+        if action != PendingAction.CREATE:
+            target = (
+                get_chapter(conn, target_id or "")
+                if target_type == TargetType.CHAPTER
+                else get_entry(conn, target_id or "")
+            )
+            if target is None or target.book_id != book_id:
+                raise LookupError("建议对应的文档不存在。")
+            payload = TypeAdapter(dict[str, JsonValue]).validate_json(payload_json)
+            payload["baseline"] = {key: value for key, value in _document_fields(target).items()}
+            payload_json = json.dumps(payload, ensure_ascii=False)
         conn.execute(
             """
             INSERT INTO pending_changes (
@@ -391,13 +498,16 @@ def list_session_pending_summaries(
     ]
 
 
-def reject_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange:
+def reject_pending_change(
+    conn: sqlite3.Connection, change_id: str, *, expected_revision: str | None = None
+) -> PendingChange:
     with ensure_transaction(conn):
         existing = get_pending_change(conn, change_id)
         if existing is None:
-            raise LookupError(f"Pending change not found: {change_id}")
+            raise LookupError("这项建议不存在。")
+        _check_expected_revision(existing, expected_revision)
         if existing.status != PendingStatus.PENDING:
-            raise ValueError(f"Pending change {change_id} is already {existing.status.value}")
+            raise ValueError("这项建议已处理，请刷新列表。")
         conn.execute(
             "UPDATE pending_changes SET status = ?, resolved_at = ? WHERE id = ?",
             (PendingStatus.REJECTED.value, utc_now(), change_id),
@@ -408,9 +518,71 @@ def reject_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingCh
     return updated
 
 
+def reopen_pending_change(
+    conn: sqlite3.Connection, change_id: str, *, expected_revision: str | None = None
+) -> PendingChange:
+    """Return a rejected proposal to review without changing its original baseline."""
+    with ensure_transaction(conn, immediate=True):
+        existing = get_pending_change(conn, change_id)
+        if existing is None:
+            raise LookupError("这项建议不存在。")
+        _check_expected_revision(existing, expected_revision)
+        if existing.status != PendingStatus.REJECTED:
+            raise ValueError("只有已拒绝的建议可以重新放回待审。")
+        conn.execute(
+            "UPDATE pending_changes SET status = ?, resolved_at = NULL WHERE id = ?",
+            (PendingStatus.PENDING.value, change_id),
+        )
+    updated = get_pending_change(conn, change_id)
+    if updated is None:
+        raise LookupError("这项建议不存在。")
+    return updated
+
+
+def check_pending_change(conn: sqlite3.Connection, change: PendingChange) -> set[str]:
+    """Validate precisely the fields an update changes, or the whole deleted document."""
+    if change.action == PendingAction.CREATE:
+        affected = set(_proposal_fields(change))
+    else:
+        target = (
+            get_chapter(conn, change.target_id or "")
+            if change.target_type == TargetType.CHAPTER
+            else get_entry(conn, change.target_id or "")
+        )
+        if target is None or target.book_id != change.book_id:
+            raise ValueError("建议对应的文档已删除或不存在，请先查看回收站。")
+        baseline = _PendingPayload.model_validate_json(change.payload_json).baseline
+        if baseline is None:
+            raise ValueError("这项旧建议缺少完整的修改基线，请让 AI 重新提出建议；原建议仍保留。")
+        affected = (
+            set(baseline)
+            if change.action == PendingAction.DELETE
+            else {item.field for item in change.field_changes}
+        )
+        current = _document_fields(target)
+        conflicts = [key for key in affected if current.get(key) != baseline[key]]
+        if change.action == PendingAction.DELETE or change.before_content != change.after_content:
+            affected.add("content")
+            if target.content != change.before_content:
+                conflicts.append("content")
+        if conflicts:
+            labels = "、".join(_FIELD_LABELS[key] for key in _FIELD_LABELS if key in conflicts)
+            raise ValueError(
+                f"《{target.title}》的{labels}已变化，不能覆盖当前修改。请查看当前文档后重新提出建议。"
+            )
+    if change.target_type == TargetType.CHAPTER and "volume_id" in affected:
+        volume_id = _ChapterChangePayload.model_validate_json(change.payload_json).volume_id
+        if volume_id is not None:
+            volume = get_volume(conn, volume_id)
+            if volume is None or volume.book_id != change.book_id:
+                raise ValueError("建议指定的分卷已删除或不属于本书，请重新提出建议。")
+    return affected
+
+
 def _apply_chapter_change(
     conn: sqlite3.Connection,
     change: PendingChange,
+    affected: set[str],
 ) -> tuple[str, str, str, str]:
     payload = _ChapterChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
@@ -437,11 +609,15 @@ def _apply_chapter_change(
         chapter = update_chapter(
             conn,
             existing.id,
-            volume_id=payload.volume_id if "volume_id" in payload.model_fields_set else UNSET,
-            title=change.title if change.title else UNSET,
-            content=change.after_content,
-            summary=payload.summary if payload.summary is not None else UNSET,
-            sort_order=payload.sort_order if payload.sort_order is not None else UNSET,
+            volume_id=payload.volume_id if "volume_id" in affected else UNSET,
+            title=change.title if "title" in affected else UNSET,
+            content=change.after_content if "content" in affected else UNSET,
+            summary=payload.summary
+            if "summary" in affected and payload.summary is not None
+            else UNSET,
+            sort_order=payload.sort_order
+            if "sort_order" in affected and payload.sort_order is not None
+            else UNSET,
         )
         snapshot = content_snapshot(chapter)
         return chapter.id, chapter.title, chapter.content, snapshot
@@ -454,6 +630,7 @@ def _apply_chapter_change(
 def _apply_entry_change(
     conn: sqlite3.Connection,
     change: PendingChange,
+    affected: set[str],
 ) -> tuple[str, str, str, str]:
     payload = _EntryChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
@@ -482,13 +659,21 @@ def _apply_entry_change(
         entry = update_entry(
             conn,
             existing.id,
-            kind=payload.kind if payload.kind is not None else UNSET,
-            title=change.title if change.title else UNSET,
-            category=payload.category if payload.category is not None else UNSET,
-            content=change.after_content,
-            visibility=payload.visibility if payload.visibility is not None else UNSET,
-            meta_json=payload.meta_json if payload.meta_json is not None else UNSET,
-            sort_order=payload.sort_order if payload.sort_order is not None else UNSET,
+            kind=payload.kind if "kind" in affected and payload.kind is not None else UNSET,
+            title=change.title if "title" in affected else UNSET,
+            category=payload.category
+            if "category" in affected and payload.category is not None
+            else UNSET,
+            content=change.after_content if "content" in affected else UNSET,
+            visibility=payload.visibility
+            if "visibility" in affected and payload.visibility is not None
+            else UNSET,
+            meta_json=payload.meta_json
+            if "meta_json" in affected and payload.meta_json is not None
+            else UNSET,
+            sort_order=payload.sort_order
+            if "sort_order" in affected and payload.sort_order is not None
+            else UNSET,
         )
         snapshot = content_snapshot(entry)
         return entry.id, entry.title, entry.content, snapshot
@@ -498,19 +683,23 @@ def _apply_entry_change(
     return existing.id, existing.title, existing.content, snapshot
 
 
-def apply_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange:
+def apply_pending_change(
+    conn: sqlite3.Connection, change_id: str, *, expected_revision: str | None = None
+) -> PendingChange:
     """Atomically apply a pending change, sync FTS5, record a revision, and mark applied."""
     with ensure_transaction(conn, immediate=True):
         existing = get_pending_change(conn, change_id)
         if existing is None:
-            raise LookupError(f"Pending change not found: {change_id}")
+            raise LookupError("这项建议不存在。")
+        _check_expected_revision(existing, expected_revision)
         if existing.status != PendingStatus.PENDING:
-            raise ValueError(f"Pending change {change_id} is already {existing.status.value}")
+            raise ValueError("这项建议已处理，请刷新列表。")
+        affected = check_pending_change(conn, existing)
 
         if existing.target_type == TargetType.CHAPTER:
-            target_id, title, content, snapshot = _apply_chapter_change(conn, existing)
+            target_id, title, content, snapshot = _apply_chapter_change(conn, existing, affected)
         else:
-            target_id, title, content, snapshot = _apply_entry_change(conn, existing)
+            target_id, title, content, snapshot = _apply_entry_change(conn, existing, affected)
 
         create_revision(
             conn,
@@ -545,92 +734,30 @@ def restore_revision(
     target_type: TargetType,
     target_id: str,
 ) -> tuple[Chapter | Entry, Revision]:
-    """Restore content and metadata atomically, retaining the state being replaced."""
+    """Restore title and body while retaining today's organization and previous content."""
     with ensure_transaction(conn, immediate=True):
         revision = get_revision(conn, revision_id)
         if revision is None:
-            raise LookupError("Revision not found")
+            raise LookupError("这个历史版本不存在。")
         if revision.target_type != target_type or revision.target_id != target_id:
-            raise ValueError("Revision belongs to a different target")
+            raise ValueError("这个历史版本属于其他文档。")
         existing = (
             get_chapter(conn, target_id, include_deleted=True)
             if target_type == TargetType.CHAPTER
             else get_entry(conn, target_id, include_deleted=True)
         )
-        if existing is not None and existing.book_id != revision.book_id:
-            raise ValueError("Revision belongs to a different book")
-        if existing is not None:
-            _preserve_current_document(conn, existing)
-        restored: Chapter | Entry
-        if target_type == TargetType.CHAPTER:
-            chapter_payload = _ChapterChangePayload.model_validate_json(revision.snapshot_json)
-            volume_id = chapter_payload.volume_id
-            if volume_id is not None:
-                volume = get_volume(conn, volume_id)
-                if volume is None or volume.book_id != revision.book_id:
-                    raise ValueError("Revision volume is no longer available in this book")
-            if existing is None:
-                restored = create_chapter(
-                    conn,
-                    book_id=revision.book_id,
-                    chapter_id=target_id,
-                    title=revision.title,
-                    content=revision.content,
-                    volume_id=volume_id,
-                    summary=chapter_payload.summary or "",
-                    sort_order=chapter_payload.sort_order or 0,
-                )
-            else:
-                restored = update_chapter(
-                    conn,
-                    target_id,
-                    title=revision.title,
-                    content=revision.content,
-                    volume_id=volume_id
-                    if "volume_id" in chapter_payload.model_fields_set
-                    else UNSET,
-                    summary=chapter_payload.summary
-                    if chapter_payload.summary is not None
-                    else UNSET,
-                    sort_order=chapter_payload.sort_order
-                    if chapter_payload.sort_order is not None
-                    else UNSET,
-                    deleted_at=None,
-                )
-        else:
-            entry_payload = _EntryChangePayload.model_validate_json(revision.snapshot_json)
-            if existing is None:
-                restored = create_entry(
-                    conn,
-                    book_id=revision.book_id,
-                    entry_id=target_id,
-                    kind=entry_payload.kind or EntryKind.NOTE,
-                    title=revision.title,
-                    content=revision.content,
-                    category=entry_payload.category or "",
-                    visibility=entry_payload.visibility or Visibility.LOCAL,
-                    meta_json=entry_payload.meta_json or "{}",
-                    sort_order=entry_payload.sort_order or 0,
-                )
-            else:
-                restored = update_entry(
-                    conn,
-                    target_id,
-                    title=revision.title,
-                    content=revision.content,
-                    kind=entry_payload.kind if entry_payload.kind is not None else UNSET,
-                    category=entry_payload.category
-                    if entry_payload.category is not None
-                    else UNSET,
-                    visibility=entry_payload.visibility
-                    if entry_payload.visibility is not None
-                    else UNSET,
-                    meta_json=entry_payload.meta_json
-                    if entry_payload.meta_json is not None
-                    else UNSET,
-                    sort_order=entry_payload.sort_order
-                    if entry_payload.sort_order is not None
-                    else UNSET,
-                    deleted_at=None,
-                )
+        if existing is None:
+            raise LookupError("文档已被永久删除，无法恢复历史版本。")
+        if existing.book_id != revision.book_id:
+            raise ValueError("这个历史版本属于其他作品。")
+        _preserve_current_document(conn, existing)
+        restored = (
+            update_chapter(
+                conn, target_id, title=revision.title, content=revision.content, deleted_at=None
+            )
+            if target_type == TargetType.CHAPTER
+            else update_entry(
+                conn, target_id, title=revision.title, content=revision.content, deleted_at=None
+            )
+        )
         return restored, record_content_revision(conn, restored, source=RevisionSource.RESTORE)

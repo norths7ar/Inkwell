@@ -192,7 +192,7 @@ describe("日常写作核心闭环", () => {
     const fetchMock = vi.fn<typeof fetch>();
     fetchMock.mockResolvedValueOnce(
       Response.json(
-        { detail: "Pending change no longer matches current content" },
+        { detail: "正文基线已变化，待审项已保留，请对照当前正文重新提出变更。" },
         { status: 409 },
       ),
     );

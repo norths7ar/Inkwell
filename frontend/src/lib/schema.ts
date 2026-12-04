@@ -79,6 +79,17 @@ export const pendingSchema = z.object({
   title: z.string(),
   before_content: z.string(),
   after_content: z.string(),
+  field_changes: z
+    .array(
+      z.object({
+        field: z.string(),
+        before: z.union([z.string(), z.number(), z.null()]),
+        after: z.union([z.string(), z.number(), z.null()]),
+      }),
+    )
+    .optional(),
+  baseline_available: z.boolean().optional(),
+  revision_token: z.string().optional(),
   status: z.enum(["pending", "applied", "rejected"]),
   created_at: z.string().optional(),
 });
@@ -310,10 +321,6 @@ export const compactionSchema = z.object({
   input_tokens: z.number(),
   output_tokens: z.number(),
   created_at: z.string(),
-});
-export const batchChangesResultSchema = z.object({
-  changes: z.array(pendingSchema),
-  count: z.number(),
 });
 export const revisionSchema = z.object({
   id: z.string(),

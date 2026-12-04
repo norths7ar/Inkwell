@@ -61,6 +61,14 @@ vi.mock("../features/Editor", () => ({
 const first = { kind: "chapter", id: "chapter-1" } satisfies { kind: "chapter"; id: string };
 const second = { kind: "chapter", id: "chapter-2" } satisfies { kind: "chapter"; id: string };
 
+function deferredResponse() {
+  let resolve: (response: Response) => void = () => {};
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe("工作区会话", () => {
   it("搜索跨文档和同文档连续定位，离开后不会重放搜索请求", async () => {
     const user = userEvent.setup();
@@ -225,7 +233,7 @@ describe("工作区会话", () => {
     render(<App />);
     const apply = await screen.findByRole("button", { name: "应用变更" });
     fireEvent.click(apply);
-    expect(await screen.findByRole("alert")).toHaveTextContent("正文基线已变化");
+    expect(await screen.findByRole("alert")).toHaveTextContent("本地草稿与当前正文冲突");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
     act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
     fireEvent.click(apply);
@@ -236,6 +244,153 @@ describe("工作区会话", () => {
       ),
     );
   });
+
+  it.each([false, true])(
+    "按需读取并放回待审，不自动应用或污染其他作品（请求期间换书：%s）",
+    async (switchBook) => {
+      const user = userEvent.setup();
+      Object.defineProperty(Element.prototype, "scrollIntoView", {
+        configurable: true,
+        value: vi.fn(),
+      });
+      const book = {
+        id: "book-1",
+        title: "作品",
+        description: "",
+        rules_markdown: "",
+        default_visibility: "local",
+        updated_at: "",
+      };
+      const chapter = {
+        id: first.id,
+        book_id: book.id,
+        title: "第1章",
+        content: "当前正文",
+        summary: "",
+        word_count: 4,
+        sort_order: 0,
+        volume_id: null,
+      };
+      const change = {
+        id: "rejected-1",
+        book_id: book.id,
+        session_id: null,
+        run_id: null,
+        target_type: "chapter",
+        target_id: first.id,
+        action: "update",
+        title: "第1章",
+        before_content: "提出建议时的旧正文",
+        after_content: "曾拒绝的建议正文",
+        revision_token: "rejected-revision",
+        status: "rejected",
+      };
+      const rejectedResponse = deferredResponse();
+      const reopenedResponse = deferredResponse();
+      const otherBook = { ...book, id: "book-2", title: "另一部作品" };
+      let reopened = false;
+      const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
+        const url = String(input);
+        if (url === "/api/books") return Response.json([book, otherBook]);
+        if (url.endsWith("/chapters"))
+          return Response.json(url.includes(otherBook.id) ? [] : [chapter]);
+        if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
+        if (url.endsWith("/pending-changes?status=rejected")) return rejectedResponse.promise;
+        if (url.endsWith("/pending-changes?status=pending"))
+          return Response.json(
+            reopened && url.includes(book.id) ? [{ ...change, status: "pending" }] : [],
+          );
+        if (url === "/api/pending-changes/rejected-1/reopen" && options?.method === "POST") {
+          reopened = true;
+          return reopenedResponse.promise;
+        }
+        if (options?.method === "POST") throw new Error(`Unexpected mutation: ${url}`);
+        return Response.json([]);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      window.history.replaceState(
+        null,
+        "",
+        workspaceUrl({ bookId: book.id, route: "pending", document: null }),
+      );
+      render(<App />);
+      await screen.findByRole("combobox", { name: "建议状态" });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "切换分区或返回书架" })).toHaveAttribute(
+          "title",
+          book.title,
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([input]) => String(input) === "/api/books/book-1/pending-changes?status=pending",
+          ),
+        ).toBe(true),
+      );
+      expect(
+        fetchMock.mock.calls.some(([input]) => String(input).includes("status=rejected")),
+      ).toBe(false);
+
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "建议状态" }), { key: "ArrowDown" });
+      await user.click(await screen.findByRole("option", { name: "已拒绝" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("正在读取已拒绝建议");
+      await act(async () => rejectedResponse.resolve(Response.json([change])));
+      expect(await screen.findByRole("button", { name: "重新放回待审" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "重新放回待审" }));
+      if (switchBook) {
+        act(() => {
+          window.history.pushState(
+            null,
+            "",
+            workspaceUrl({ bookId: otherBook.id, route: "pending", document: null }),
+          );
+          window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+        });
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "切换分区或返回书架" })).toHaveTextContent(
+            otherBook.title,
+          ),
+        );
+        await waitFor(() =>
+          expect(
+            fetchMock.mock.calls.some(
+              ([input]) => String(input) === "/api/books/book-2/pending-changes?status=pending",
+            ),
+          ).toBe(true),
+        );
+        await act(async () =>
+          reopenedResponse.resolve(Response.json({ ...change, status: "pending" })),
+        );
+        expect(screen.getByText("0 项待确认")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();
+        expect(readWorkspaceLocation().bookId).toBe(otherBook.id);
+        return;
+      }
+      await act(async () =>
+        reopenedResponse.resolve(Response.json({ ...change, status: "pending" })),
+      );
+      expect(await screen.findByRole("button", { name: "应用变更" })).toBeEnabled();
+      expect(screen.getByRole("combobox", { name: "建议状态" })).toHaveTextContent("待审建议");
+      expect(screen.getByText("1 项待确认")).toBeInTheDocument();
+      expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST")).toEqual([
+        [
+          "/api/pending-changes/rejected-1/reopen",
+          expect.objectContaining({
+            method: "POST",
+            body: JSON.stringify({ expected_revision: "rejected-revision" }),
+          }),
+        ],
+      ]);
+      expect(screen.getByLabelText("提出建议时的内容")).toHaveTextContent(change.before_content);
+      await user.click(screen.getByRole("button", { name: "打开当前文档" }));
+      await waitFor(() => expect(readWorkspaceLocation().document).toEqual(first));
+      expect(readWorkspaceLocation().route).toBe("chapters");
+      expect(screen.getByLabelText("编辑器状态")).toHaveTextContent('"title":"第1章"');
+    },
+  );
 
   it("URL 保留作品和文档定位，书架不携带旧文档", () => {
     const location = { bookId: "书 / 1", route: "chapters", document: first } satisfies ReturnType<

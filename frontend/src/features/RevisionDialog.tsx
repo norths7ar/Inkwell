@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { RotateCcw } from "lucide-react";
-import { diffLines } from "diff";
+import { ContentDiff } from "../components/ContentDiff";
 import { Alert, Badge, Button, Dialog, EmptyState } from "../components/ui";
 import { errorText, request } from "../lib/api";
 import { flushCreativeDocuments } from "../lib/documentSaving";
@@ -23,12 +23,13 @@ const sourceLabels: Readonly<Record<Revision["source"], string>> = {
 
 function RevisionPreview({
   revision,
+  currentTitle,
   currentContent,
 }: {
   revision: Revision;
+  currentTitle: string;
   currentContent: string;
 }) {
-  const parts = diffLines(revision.content, currentContent, { timeout: 50 }) ?? [];
   return (
     <div className="revision-diff-box">
       <div className="revision-diff-meta">
@@ -38,19 +39,21 @@ function RevisionPreview({
           {[...revision.content].filter((c) => !/\s/.test(c)).length} 字
         </span>
       </div>
-      <p className="muted">相对此历史版本，当前正文的新增以绿色标出，删除以红色标出。</p>
-      <pre className="revision-diff-pre">
-        {parts.length === 0
-          ? revision.content || "（空白）"
-          : parts.map((part, idx) => (
-              <span
-                key={idx}
-                className={part.added ? "diff-added" : part.removed ? "diff-removed" : ""}
-              >
-                {part.value}
-              </span>
-            ))}
-      </pre>
+      {revision.title !== currentTitle && (
+        <p className="revision-diff-description">
+          历史标题：<strong aria-label="历史标题">{revision.title || "无标题"}</strong>
+          ；当前标题：<strong aria-label="当前标题">{currentTitle || "无标题"}</strong>
+        </p>
+      )}
+      <p className="muted revision-diff-description">
+        相对此历史版本，当前正文的新增以绿色标出，删除以红色标出。
+      </p>
+      <ContentDiff
+        key={revision.id}
+        before={revision.content}
+        after={currentContent}
+        mode="unified"
+      />
     </div>
   );
 }
@@ -150,6 +153,7 @@ export function RevisionDialog({
         <label className="row">
           <input
             type="checkbox"
+            disabled={busy}
             checked={showAutosaves}
             onChange={(event) => setShowAutosaves(event.target.checked)}
           />
@@ -167,6 +171,7 @@ export function RevisionDialog({
               <button
                 key={item.id}
                 type="button"
+                disabled={busy}
                 role="option"
                 aria-selected={selected?.id === item.id}
                 className={`revision-item ${selected?.id === item.id ? "is-selected" : ""}`}
@@ -183,7 +188,14 @@ export function RevisionDialog({
           <div className="revision-detail">
             {selected && (
               <>
-                <RevisionPreview revision={selected} currentContent={currentContent} />
+                <RevisionPreview
+                  revision={selected}
+                  currentTitle={currentTitle}
+                  currentContent={currentContent}
+                />
+                <p className="muted">
+                  仅恢复标题和正文，分卷、分类与排序等保持不变。恢复前的稿件会保留在历史中。
+                </p>
                 <div className="dialog-actions">
                   <Button disabled={busy} onClick={() => onOpenChange(false)}>
                     关闭

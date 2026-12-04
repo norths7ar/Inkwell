@@ -193,6 +193,13 @@ class EntryFolder:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingFieldChange:
+    field: str
+    before: str | int | None
+    after: str | int | None
+
+
+@dataclass(frozen=True, slots=True)
 class PendingChange:
     id: str
     book_id: str
@@ -208,6 +215,9 @@ class PendingChange:
     status: PendingStatus
     created_at: str
     resolved_at: str | None
+    field_changes: list[PendingFieldChange]
+    baseline_available: bool
+    revision_token: str
 
 
 @dataclass(frozen=True, slots=True)

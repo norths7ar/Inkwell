@@ -139,7 +139,7 @@ def test_atomic_review_batches_and_conflicts() -> None:
     asyncio.run(scenario())
 
 
-def test_revision_restore_metadata_fts_and_reversibility() -> None:
+def test_revision_restore_preserves_organization_and_updates_search() -> None:
     async def scenario() -> None:
         async with content_workspace() as (client, _):
             book_id = identifier(await client.post("/api/books", json={"title": "History"}))
@@ -178,7 +178,7 @@ def test_revision_restore_metadata_fts_and_reversibility() -> None:
                 == "restore"
             )
             chapter = obj(await client.get(f"/api/chapters/{chapter_id}"))
-            assert chapter["volume_id"] == volume_id and chapter["sort_order"] == 7
+            assert chapter["volume_id"] is None and chapter["sort_order"] == 9
             assert chapter["title"] == original.title and chapter["content"] == original.content
             assert (
                 chapter_id
@@ -222,8 +222,8 @@ def test_revision_restore_metadata_fts_and_reversibility() -> None:
                 )
             ).status_code == 200
             entry = obj(await client.get(f"/api/entries/{entry_id}"))
-            assert entry["kind"] == "world" and entry["category"] == "Folder"
-            assert entry["visibility"] == "global" and entry["sort_order"] == 4
+            assert entry["kind"] == "note" and entry["category"] == ""
+            assert entry["visibility"] == "local" and entry["sort_order"] == 4
             assert (
                 await client.post(
                     f"/api/entries/{entry_id}/restore", json={"revision_id": original.id}

@@ -239,7 +239,7 @@ def test_restore_and_ai_apply_keep_unversioned_current_drafts(
             assert (current["title"], current["content"], current["sort_order"]) == (
                 "Original",
                 "original",
-                3,
+                5,
             )
             revisions = await history(client, book_id, target_id)
             assert original in revisions

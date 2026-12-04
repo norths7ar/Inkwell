@@ -1,9 +1,6 @@
 """Visibility and optimistic concurrency for AI inspection of pending proposals."""
 
-import hashlib
-import json
 import sqlite3
-from dataclasses import asdict
 
 from pydantic import BaseModel
 
@@ -17,7 +14,7 @@ class _VisibilityPayload(BaseModel):
 
 
 def revision_token(change: PendingChange) -> str:
-    return hashlib.sha256(json.dumps(asdict(change), sort_keys=True).encode()).hexdigest()
+    return change.revision_token
 
 
 def visible(

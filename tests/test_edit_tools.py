@@ -88,6 +88,8 @@ def test_entry_edit_inherits_metadata_and_keeps_pending_baseline() -> None:
         assert change.title == entry.title and change.before_content == entry.content
         assert change.after_content == "新版\n保留。"
         payload = json.loads(change.payload_json)
+        baseline = payload.pop("baseline")
+        assert baseline["title"] == entry.title
         assert payload == {
             "kind": "outline",
             "category": "卷一",

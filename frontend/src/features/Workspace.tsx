@@ -45,6 +45,7 @@ import {
   MenuItem,
   MenuSeparator,
   MenuSub,
+  Select,
 } from "../components/ui";
 import { errorText, remove, request, upload } from "../lib/api";
 import {
@@ -84,6 +85,7 @@ import {
   type EntryKind,
   type Volume,
   type SearchHit,
+  type PendingChange,
 } from "../lib/schema";
 import { Editor, type DocumentValue, type EditorHandle } from "./Editor";
 import { PendingPanel } from "./PendingPanel";
@@ -341,6 +343,11 @@ export function Workspace({
   const [chapterFilter, setChapterFilter] = useState("");
   const [entryFilter, setEntryFilter] = useState("");
   const [pendingFilter, setPendingFilter] = useState("");
+  const [pendingStatus, setPendingStatus] = useState<"pending" | "rejected">("pending");
+  const [rejectedChanges, setRejectedChanges] = useState<PendingChange[]>([]);
+  const [rejectedLoading, setRejectedLoading] = useState(false);
+  const [rejectedError, setRejectedError] = useState("");
+  const [reviewRefresh, setReviewRefresh] = useState(0);
   const [trashFilter, setTrashFilter] = useState("");
   const [entrySort, setEntrySort] = useState<EntrySortMode>("order");
   const [pendingSort, setPendingSort] = useState<PendingSortMode>("newest");
@@ -448,6 +455,14 @@ export function Workspace({
   useEvents((event) => {
     if (
       event.type === "resync_required" ||
+      (event.type === "content_changed" &&
+        event.book_id === bookId &&
+        event.resource === "pending_change")
+    ) {
+      setReviewRefresh((value) => value + 1);
+    }
+    if (
+      event.type === "resync_required" ||
       (bookId &&
         event.type === "content_changed" &&
         event.book_id === bookId &&
@@ -471,6 +486,8 @@ export function Workspace({
     setChapterFilter("");
     setEntryFilter("");
     setPendingFilter("");
+    setPendingStatus("pending");
+    setRejectedChanges([]);
     setTrashFilter("");
     setSelectedTrash(null);
     setError("");
@@ -1667,9 +1684,54 @@ export function Workspace({
     );
   }
 
+  useEffect(() => {
+    if (!bookId || route !== "pending" || pendingStatus !== "rejected") return;
+    const controller = new AbortController();
+    setRejectedLoading(true);
+    setRejectedError("");
+    void request(`/books/${bookId}/pending-changes?status=rejected`, z.array(pendingSchema), {
+      signal: controller.signal,
+    })
+      .then((items) => {
+        if (!controller.signal.aborted) setRejectedChanges(items);
+      })
+      .catch((failure: unknown) => {
+        if (!controller.signal.aborted) setRejectedError(errorText(failure));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setRejectedLoading(false);
+      });
+    return () => controller.abort();
+  }, [bookId, route, pendingStatus, reviewRefresh]);
+
+  function reviewChanged(change?: PendingChange) {
+    if (editorViewsBookId.current !== bookId || (change && change.book_id !== bookId)) return;
+    if (change) {
+      setData((current) => ({
+        ...current,
+        changes:
+          change.status === "pending"
+            ? [...current.changes.filter((item) => item.id !== change.id), change]
+            : current.changes.filter((item) => item.id !== change.id),
+      }));
+      setRejectedChanges((current) =>
+        change.status === "rejected"
+          ? [...current.filter((item) => item.id !== change.id), change]
+          : current.filter((item) => item.id !== change.id),
+      );
+      if (change.status === "pending") {
+        setPendingStatus("pending");
+        setPendingFilter("");
+        setFocusPending(change.id);
+      }
+    }
+    setReviewRefresh((value) => value + 1);
+    refresh();
+  }
+
   const visiblePending = useMemo(() => {
     const q = pendingFilter.trim().toLowerCase();
-    const filtered = data.changes.filter(
+    const filtered = (pendingStatus === "pending" ? data.changes : rejectedChanges).filter(
       (change) =>
         !q ||
         change.title.toLowerCase().includes(q) ||
@@ -1681,7 +1743,7 @@ export function Workspace({
       return pendingSort === "newest" ? tb.localeCompare(ta) : ta.localeCompare(tb);
     });
     return filtered;
-  }, [data.changes, pendingFilter, pendingSort]);
+  }, [data.changes, rejectedChanges, pendingStatus, pendingFilter, pendingSort]);
 
   const currentPending =
     visiblePending.find((change) => change.id === focusPending) ?? visiblePending[0];
@@ -2491,7 +2553,11 @@ export function Workspace({
                   </span>
                 </button>
               ))}
-              {visiblePending.length === 0 && <p className="directory-empty">暂无待审变更</p>}
+              {visiblePending.length === 0 && (
+                <p className="directory-empty">
+                  {pendingStatus === "rejected" ? "暂无已拒绝建议" : "暂无待审变更"}
+                </p>
+              )}
             </>
           )}
 
@@ -2806,6 +2872,8 @@ export function Workspace({
                     onHistory={() => navigate(() => setHistoryOpen(true))}
                     pendingCount={currentDocPending.length}
                     onOpenPending={() => {
+                      setPendingStatus("pending");
+                      setPendingFilter("");
                       const first = currentDocPending[0];
                       if (first) setFocusPending(first.id);
                       navigate(() => onRouteChange("pending"));
@@ -2904,13 +2972,61 @@ export function Workspace({
 
           {route === "pending" && (
             <div className="pending-content">
+              <div className="panel-toolbar">
+                <Select
+                  label="建议状态"
+                  baseline="toolbar"
+                  value={pendingStatus}
+                  options={[
+                    { value: "pending", label: "待审建议" },
+                    { value: "rejected", label: "已拒绝" },
+                  ]}
+                  onChange={(value) => {
+                    setPendingStatus(value === "rejected" ? "rejected" : "pending");
+                    setPendingFilter("");
+                    setFocusPending(null);
+                  }}
+                />
+                <span className="muted">
+                  {pendingStatus === "pending"
+                    ? `${data.changes.length} 项待确认`
+                    : "重新放回待审后，仍需检查并应用"}
+                </span>
+              </div>
+              {pendingStatus === "rejected" && <Alert>{rejectedError}</Alert>}
+              {pendingStatus === "rejected" && rejectedLoading && (
+                <p role="status">正在读取已拒绝建议…</p>
+              )}
+              {pendingStatus === "rejected" && rejectedError && (
+                <Button variant="link" onClick={() => setReviewRefresh((value) => value + 1)}>
+                  重新读取
+                </Button>
+              )}
               <PendingPanel
-                bookId={bookId ?? undefined}
+                key={bookId}
                 showHeading={false}
                 toolbarStart={sidebarToggle}
                 changes={currentPending ? [currentPending] : []}
                 totalCount={data.changes.length}
-                onChanged={refresh}
+                emptyTitle={
+                  pendingFilter
+                    ? "没有匹配的建议"
+                    : pendingStatus === "rejected"
+                      ? rejectedLoading
+                        ? "正在读取"
+                        : "暂无已拒绝建议"
+                      : "暂无待审变更"
+                }
+                onChanged={reviewChanged}
+                volumes={data.volumes}
+                canOpenTarget={(change) =>
+                  (change.target_type === "chapter" ? data.chapters : data.entries).some(
+                    (item) => item.id === change.target_id,
+                  )
+                }
+                onOpenTarget={(change) => {
+                  if (change.target_id) choose({ kind: change.target_type, id: change.target_id });
+                }}
                 focusedId={currentPending?.id ?? null}
                 beforeApply={async (change) => {
                   await flushCreativeDocuments(bookId ?? undefined, [
@@ -2923,27 +3039,6 @@ export function Workspace({
                       change.target_id === selected?.id
                     ) &&
                     !hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`)
-                  );
-                }}
-                beforeApplyAll={async () => {
-                  await flushCreativeDocuments(
-                    bookId ?? undefined,
-                    data.changes.map(
-                      (change) => `${bookId}:${change.target_type}:${change.target_id}`,
-                    ),
-                  );
-                  return (
-                    !(
-                      editor.current?.dirty &&
-                      data.changes.some(
-                        (change) =>
-                          change.target_type === selected?.kind &&
-                          change.target_id === selected?.id,
-                      )
-                    ) &&
-                    !data.changes.some((change) =>
-                      hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`),
-                    )
                   );
                 }}
               />
@@ -3054,6 +3149,8 @@ export function Workspace({
               toolbarStart={sidebarToggle}
               sidebarTarget={sessionSidebar}
               onPending={(id) => {
+                setPendingStatus("pending");
+                setPendingFilter("");
                 setFocusPending(id);
                 navigate(() => onRouteChange("pending"));
                 setSidebarCollapsed(false);

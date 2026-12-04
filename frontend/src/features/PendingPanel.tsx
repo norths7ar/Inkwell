@@ -1,217 +1,107 @@
 import { useState, type ReactNode } from "react";
-import { Check, CheckCheck, X, XCircle } from "lucide-react";
-import { diffChars, diffLines, type Change } from "diff";
+import { Check, RotateCcw, X } from "lucide-react";
+import { ContentDiff } from "../components/ContentDiff";
 import { Alert, Badge, Button, EmptyState } from "../components/ui";
-import { ApiError, errorText, request } from "../lib/api";
-import { batchChangesResultSchema, pendingSchema, type PendingChange } from "../lib/schema";
+import { errorText, request } from "../lib/api";
+import { pendingSchema, type PendingChange, type Volume } from "../lib/schema";
 
-function splitLinesPreserve(value: string): string[] {
-  const lines = value.split(/(?<=\n)/);
-  return lines.filter((line) => line.length > 0);
-}
+const fieldLabels: Readonly<Record<string, string>> = {
+  title: "标题",
+  volume_id: "所属分卷",
+  summary: "摘要",
+  sort_order: "排序值",
+  kind: "资料类型",
+  category: "分类",
+  visibility: "可见范围",
+  meta_json: "附带属性",
+};
+const kindLabels: Readonly<Record<string, string>> = {
+  character: "角色",
+  world: "世界观",
+  outline: "提纲",
+  note: "笔记",
+};
 
-function renderInlineChars(
-  oldLine: string,
-  newLine: string,
-  side: "before" | "after",
-  key: string,
-) {
-  const charParts = diffChars(oldLine, newLine, { timeout: 50 }) ?? [
-    { value: oldLine, removed: true, added: false },
-    { value: newLine, removed: false, added: true },
-  ];
-  return (
-    <span
-      key={key}
-      className={side === "before" ? "diff-line-changed-old" : "diff-line-changed-new"}
-    >
-      {charParts
-        .filter((part) => (side === "before" ? !part.added : !part.removed))
-        .map((part, idx) => (
-          <span
-            key={idx}
-            className={
-              side === "before"
-                ? part.removed
-                  ? "diff-removed"
-                  : ""
-                : part.added
-                  ? "diff-added"
-                  : ""
-            }
-          >
-            {part.value}
-          </span>
-        ))}
-    </span>
-  );
-}
-
-function renderPairedSides(parts: Change[]) {
-  const beforeNodes: ReactNode[] = [];
-  const afterNodes: ReactNode[] = [];
-
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i];
-    if (!part) continue;
-    const next = parts[i + 1];
-
-    if (part.removed && next?.added) {
-      const oldLines = splitLinesPreserve(part.value);
-      const newLines = splitLinesPreserve(next.value);
-      const paired = Math.min(oldLines.length, newLines.length);
-      for (let j = 0; j < paired; j += 1) {
-        const oldLine = oldLines[j] ?? "";
-        const newLine = newLines[j] ?? "";
-        if (Math.max(oldLine.trim().length, newLine.trim().length) >= 12) {
-          beforeNodes.push(renderInlineChars(oldLine, newLine, "before", `b-${i}-${j}`));
-          afterNodes.push(renderInlineChars(oldLine, newLine, "after", `a-${i}-${j}`));
-        } else {
-          beforeNodes.push(
-            <span key={`b-${i}-${j}`} className="diff-removed">
-              {oldLine}
-            </span>,
-          );
-          afterNodes.push(
-            <span key={`a-${i}-${j}`} className="diff-added">
-              {newLine}
-            </span>,
-          );
-        }
-      }
-      for (let j = paired; j < oldLines.length; j += 1) {
-        beforeNodes.push(
-          <span key={`b-rem-${i}-${j}`} className="diff-removed">
-            {oldLines[j]}
-          </span>,
-        );
-      }
-      for (let j = paired; j < newLines.length; j += 1) {
-        afterNodes.push(
-          <span key={`a-add-${i}-${j}`} className="diff-added">
-            {newLines[j]}
-          </span>,
-        );
-      }
-      i += 1;
-      continue;
-    }
-
-    if (part.removed) {
-      beforeNodes.push(
-        <span key={`b-${i}`} className="diff-removed">
-          {part.value}
-        </span>,
-      );
-    } else if (part.added) {
-      afterNodes.push(
-        <span key={`a-${i}`} className="diff-added">
-          {part.value}
-        </span>,
-      );
-    } else {
-      beforeNodes.push(<span key={`b-eq-${i}`}>{part.value}</span>);
-      afterNodes.push(<span key={`a-eq-${i}`}>{part.value}</span>);
-    }
-  }
-
-  return { beforeNodes, afterNodes };
-}
-
-function TextDiff({ before, after }: { before: string; after: string }) {
-  const parts: Change[] = diffLines(before, after, { timeout: 50 }) ?? [
-    { value: before, removed: true, added: false, count: 1 },
-    { value: after, added: true, removed: false, count: 1 },
-  ];
-  const { beforeNodes, afterNodes } = renderPairedSides(parts);
-  return (
-    <div className="diff-grid">
-      <div className="diff-before">
-        <h4>提出建议时的内容</h4>
-        <pre>{before ? beforeNodes : "（空）"}</pre>
-      </div>
-      <div className="diff-after">
-        <h4>待采用版本</h4>
-        <pre>{after ? afterNodes : "（空）"}</pre>
-      </div>
-    </div>
-  );
+function fieldValue(field: string, value: string | number | null, volumes: Volume[]): string {
+  if (value === null || value === "") return "（无）";
+  if (field === "volume_id")
+    return volumes.find((volume) => volume.id === value)?.title ?? "已删除的分卷";
+  if (field === "visibility") return value === "local" ? "公开" : "仅全局";
+  if (field === "kind") return kindLabels[String(value)] ?? String(value);
+  return String(value);
 }
 
 function actionLabel(action: PendingChange["action"]) {
   return action === "create" ? "新增" : action === "delete" ? "删除" : "修改";
 }
 
-function targetLabel(targetType: PendingChange["target_type"]) {
-  return targetType === "chapter" ? "章节" : "设定";
-}
-
 export function PendingPanel({
-  bookId,
   changes,
   totalCount,
   onChanged,
   beforeApply,
-  beforeApplyAll,
   focusedId,
   showHeading = true,
   toolbarStart,
+  onOpenTarget,
+  canOpenTarget,
+  volumes = [],
+  emptyTitle = "暂无待审变更",
 }: {
-  bookId?: string;
   changes: PendingChange[];
   totalCount?: number;
-  onChanged: () => void;
+  onChanged: (change?: PendingChange) => void;
   beforeApply: (change: PendingChange) => boolean | Promise<boolean>;
-  beforeApplyAll?: () => boolean | Promise<boolean>;
   focusedId: string | null;
   showHeading?: boolean;
   toolbarStart?: ReactNode;
+  onOpenTarget?: (change: PendingChange) => void;
+  canOpenTarget?: (change: PendingChange) => boolean;
+  volumes?: Volume[];
+  emptyTitle?: string;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const badgeCount = totalCount ?? changes.length;
+  const [error, setError] = useState<{ id: string; text: string } | null>(null);
+  const [resolved, setResolved] = useState<PendingChange | null>(null);
 
-  async function resolve(change: PendingChange, action: "apply" | "reject") {
+  async function resolve(change: PendingChange, action: "apply" | "reject" | "reopen") {
     setBusy(change.id);
-    setError("");
+    setError(null);
     try {
       if (action === "apply" && !(await beforeApply(change))) {
-        setError("本地修改尚未保存，请处理保存失败后再应用此变更。");
+        setError({ id: change.id, text: "本地修改尚未保存，请处理保存失败后再应用此变更。" });
         return;
       }
-      await request(`/pending-changes/${change.id}/${action}`, pendingSchema, { method: "POST" });
-      onChanged();
+      const updated = await request(`/pending-changes/${change.id}/${action}`, pendingSchema, {
+        method: "POST",
+        body: change.revision_token ? { expected_revision: change.revision_token } : undefined,
+      });
+      setResolved(action === "reopen" ? null : updated);
+      onChanged(updated);
     } catch (failure) {
-      setError(
-        failure instanceof ApiError && failure.status === 409
-          ? "正文基线已变化，不能覆盖当前内容。待审项已保留，请对照当前正文重新提出变更，或拒绝此项。"
-          : errorText(failure),
-      );
+      setError({ id: change.id, text: errorText(failure) });
     } finally {
       setBusy(null);
     }
   }
 
-  async function resolveAll(action: "apply" | "reject") {
-    if (!bookId) return;
-    setBusy(`batch:${action}`);
-    setError("");
-    try {
-      if (action === "apply" && beforeApplyAll && !(await beforeApplyAll())) {
-        setError("本地修改尚未保存，请处理保存失败后再批量应用变更。");
-        return;
-      }
-      await request(`/books/${bookId}/pending-changes/${action}`, batchChangesResultSchema, {
-        method: "POST",
-        body: {},
-      });
-      onChanged();
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      setBusy(null);
-    }
+  function openButton(change: PendingChange) {
+    if (!onOpenTarget || !change.target_id) return null;
+    return (
+      <Button
+        variant="ghost"
+        disabled={busy !== null || (canOpenTarget && !canOpenTarget(change))}
+        onClick={() => onOpenTarget(change)}
+      >
+        打开当前文档
+      </Button>
+    );
   }
+
+  const visibleError =
+    error && (changes.some((change) => change.id === error.id) || resolved?.id === error.id)
+      ? error.text
+      : "";
 
   return (
     <section className="pending-panel" aria-label="待审变更">
@@ -221,58 +111,46 @@ export function PendingPanel({
             {toolbarStart}
             <h2>待审变更</h2>
           </div>
-          <div className="row">
-            {bookId && badgeCount > 1 && (
-              <>
-                <Button disabled={busy !== null} onClick={() => void resolveAll("reject")}>
-                  <XCircle size={14} />
-                  全部拒绝
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={busy !== null}
-                  onClick={() => void resolveAll("apply")}
-                >
-                  <CheckCheck size={14} />
-                  全部应用
-                </Button>
-              </>
-            )}
-            <Badge>{badgeCount} 项待确认</Badge>
-          </div>
+          <Badge>{totalCount ?? changes.length} 项待确认</Badge>
         </div>
       )}
       {!showHeading && changes.length === 0 && toolbarStart && (
-        <div className="pending-review-header">
-          <div className="pending-review-title">
-            {toolbarStart}
-            <span className="toolbar-divider" aria-hidden="true" />
-            <h3>待审变更</h3>
-          </div>
-        </div>
+        <div className="pending-review-header">{toolbarStart}</div>
       )}
-      {!showHeading && bookId && badgeCount > 1 && (
-        <div className="pending-batch-strip">
-          <span className="muted">共 {badgeCount} 项待审变更</span>
-          <div className="row">
-            <Button disabled={busy !== null} onClick={() => void resolveAll("reject")}>
-              <XCircle size={14} />
-              全部拒绝
-            </Button>
+      {resolved && (
+        <div className="pending-feedback" role="status">
+          <span>
+            已{resolved.status === "rejected" ? "拒绝" : "应用"}“{resolved.title || "正文变更"}”。
+          </span>
+          {resolved.status === "rejected" ? (
             <Button
-              variant="primary"
+              variant="link"
               disabled={busy !== null}
-              onClick={() => void resolveAll("apply")}
+              onClick={() => void resolve(resolved, "reopen")}
             >
-              <CheckCheck size={14} />
-              全部应用
+              <RotateCcw size={14} />
+              撤销拒绝
             </Button>
-          </div>
+          ) : (
+            openButton(resolved)
+          )}
         </div>
       )}
-      <Alert>{error}</Alert>
+      <Alert>{visibleError}</Alert>
+      {visibleError && (
+        <Button
+          variant="link"
+          disabled={busy !== null}
+          onClick={() => {
+            setError(null);
+            onChanged();
+          }}
+        >
+          刷新建议
+        </Button>
+      )}
       {changes.length === 0 ? (
-        <EmptyState title="暂无待审变更" />
+        <EmptyState title={emptyTitle} />
       ) : (
         changes.map((change, index) => (
           <article
@@ -290,47 +168,79 @@ export function PendingPanel({
                 )}
                 <h3>
                   {actionLabel(change.action)}
-                  {targetLabel(change.target_type)}：{change.title || "正文变更"}
+                  {change.target_type === "chapter" ? "章节" : "资料"}：{change.title || "正文变更"}
                 </h3>
               </div>
               <div className="pending-review-actions">
-                <Button
-                  variant="secondary"
-                  tone="success"
-                  disabled={busy !== null}
-                  onClick={() => void resolve(change, "apply")}
-                >
-                  <Check size={14} />
-                  {busy === change.id ? "处理中" : "应用变更"}
-                </Button>
-                <Button
-                  variant="ghost"
-                  tone="danger"
-                  disabled={busy !== null}
-                  onClick={() => void resolve(change, "reject")}
-                >
-                  <X size={14} />
-                  拒绝
-                </Button>
+                {openButton(change)}
+                {change.status === "rejected" ? (
+                  <Button disabled={busy !== null} onClick={() => void resolve(change, "reopen")}>
+                    <RotateCcw size={14} />
+                    重新放回待审
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      variant="secondary"
+                      tone="success"
+                      disabled={busy !== null || change.baseline_available === false}
+                      onClick={() => void resolve(change, "apply")}
+                    >
+                      <Check size={14} />
+                      {busy === change.id ? "处理中" : "应用变更"}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      tone="danger"
+                      disabled={busy !== null}
+                      onClick={() => void resolve(change, "reject")}
+                    >
+                      <X size={14} />
+                      拒绝
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
             <div className="pending-meta-strip">
               <span className="pending-meta-item">
-                <span>目标类型</span>
-                <strong>{targetLabel(change.target_type)}</strong>
+                操作 <strong>{actionLabel(change.action)}</strong>
               </span>
-              <span className="pending-meta-item">
-                <span>操作</span>
-                <strong>{actionLabel(change.action)}</strong>
-              </span>
+              {change.status === "rejected" && <span>已拒绝</span>}
               {change.created_at && (
                 <span className="pending-meta-item">
-                  <span>创建时间</span>
-                  <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
+                  创建时间 <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
                 </span>
               )}
             </div>
             <div className="pending-review-body">
+              {change.baseline_available === false && (
+                <p className="muted">
+                  这条旧建议未记录完整的修改基线，无法安全应用。请让 AI 根据当前文档重新提出建议。
+                </p>
+              )}
+              {change.action === "delete" && <p>应用后，此文档将移入回收站，可从回收站恢复。</p>}
+              {!!change.field_changes?.length && (
+                <table className="review-fields">
+                  <caption>文档信息变化</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">项目</th>
+                      <th scope="col">提出建议时</th>
+                      <th scope="col">应用后</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {change.field_changes.map((field) => (
+                      <tr key={field.field}>
+                        <th scope="row">{fieldLabels[field.field] ?? field.field}</th>
+                        <td>{fieldValue(field.field, field.before, volumes)}</td>
+                        <td>{fieldValue(field.field, field.after, volumes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
               <div className="pending-legend-row">
                 <span className="pending-legend-label">正文对照</span>
                 <div className="pending-legend-pills">
@@ -338,7 +248,14 @@ export function PendingPanel({
                   <span className="legend-pill legend-pill-removed">删除</span>
                 </div>
               </div>
-              <TextDiff before={change.before_content} after={change.after_content} />
+              <ContentDiff
+                key={change.id}
+                before={change.before_content}
+                after={change.action === "delete" ? "" : change.after_content}
+                mode="split"
+                beforeLabel="提出建议时的内容"
+                afterLabel={change.action === "delete" ? "删除后" : "待采用版本"}
+              />
             </div>
           </article>
         ))

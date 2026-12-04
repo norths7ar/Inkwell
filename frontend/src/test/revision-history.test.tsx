@@ -67,6 +67,22 @@ it("默认保留手动与重要操作版本，只展示最近自动版本，可�
   expect(screen.getByRole("option", { name: /版本0/ })).toHaveAttribute("aria-selected", "true");
 });
 
+it("展示将恢复的标题与正文差异，并说明恢复范围和当前稿件留存", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(revisions)),
+  );
+  showHistory();
+  await screen.findByRole("option", { name: /版本0/ });
+  expect(screen.getByLabelText("当前标题")).toHaveTextContent("章节");
+  expect(screen.getByLabelText("历史标题")).toHaveTextContent("版本0");
+  const diff = screen.getByLabelText("正文差异");
+  expect(diff.querySelector(".diff-removed")).toHaveTextContent("正文0");
+  expect(diff.querySelector(".diff-added")).toHaveTextContent("当前正文");
+  expect(screen.getByText(/仅恢复标题和正文/)).toHaveTextContent("分卷、分类与排序等保持不变");
+  expect(screen.getByText(/仅恢复标题和正文/)).toHaveTextContent("恢复前的稿件会保留在历史中");
+});
+
 it.each([false, true])("恢复前先保存本地正文，保存冲突则保留现场（冲突：%s）", async (conflict) => {
   writeDocumentDraft("book:chapter:unrelated", {
     title: "另一个文档",

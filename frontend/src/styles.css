@@ -936,8 +936,39 @@
   .diff-added {
     @apply rounded bg-ui-success-soft/90 px-0.5 text-ui-success-ink;
   }
-  .pending-batch-strip {
+  .pending-feedback {
     @apply flex items-center justify-between gap-3 border-b border-ui-line px-5 py-2.5 text-xs;
+  }
+  .diff-context-toggle {
+    display: block;
+    margin-block: 0.5rem;
+    white-space: normal;
+  }
+  .review-fields {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-block: 0 1rem;
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .review-fields caption {
+    text-align: left;
+    padding-block: 0.5rem;
+    font-weight: 500;
+  }
+  .review-fields th,
+  .review-fields td {
+    padding: 0.5rem;
+    text-align: left;
+    vertical-align: top;
+    white-space: pre-wrap;
+    border-bottom: 1px solid var(--line);
+  }
+  .revision-diff-description {
+    margin: 0;
+    padding: 10px 14px;
+    overflow-wrap: anywhere;
   }
   .revision-dialog {
     width: min(920px, 92vw);
@@ -945,9 +976,10 @@
   .revision-split {
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 16px;
-    min-height: 420px;
-    max-height: 62vh;
+    height: min(620px, 62vh);
+    min-height: 0;
   }
   .revision-list {
     display: flex;
