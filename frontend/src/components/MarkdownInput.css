@@ -9,7 +9,7 @@
   min-width: 0;
   height: 100%;
   background: transparent;
-  color: #27272a;
+  color: var(--ink);
   font-size: var(--editor-font-size, 16px);
 }
 
@@ -24,8 +24,8 @@
 }
 
 .markdown-input .cm-content {
-  padding: 8px 0 24px;
-  caret-color: #27272a;
+  padding: 4px 0 48px;
+  caret-color: var(--accent);
 }
 
 .markdown-input .cm-line {

@@ -22,6 +22,15 @@ class BulletWidget extends WidgetType {
   }
 }
 
+class RuleWidget extends WidgetType {
+  toDOM() {
+    const rule = document.createElement("span");
+    rule.className = "cm-md-hr";
+    rule.setAttribute("aria-hidden", "true");
+    return rule;
+  }
+}
+
 function touchesSelection(state: EditorState, from: number, to: number, focused: boolean) {
   return focused && state.selection.ranges.some((range) => range.from <= to && range.to >= from);
 }
@@ -118,17 +127,48 @@ export function markdownDecorations(
         if (!touchesSelection(state, node.from, line.to, focused)) {
           ranges.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
         }
-      } else if (name === "FencedCode" || name === "CodeBlock") {
+      } else if (name === "FencedCode") {
+        styleLines(node.from, node.to, "cm-md-code-line");
+        if (!active) {
+          for (let child = node.node.firstChild; child; child = child.nextSibling) {
+            if (child.name === "CodeMark" || child.name === "CodeInfo") {
+              hide(child.from, child.to);
+              if (child.name === "CodeMark") styleLines(child.from, child.to, "cm-md-code-fence");
+            }
+          }
+        }
+        return false;
+      } else if (name === "CodeBlock") {
         styleLines(node.from, node.to, "cm-md-code-line");
         return false;
       } else if (name === "Table") {
         styleLines(node.from, node.to, "cm-md-table-line");
         return false;
       } else if (name === "HorizontalRule") {
-        styleLines(node.from, node.to, "cm-md-rule");
-        if (!active) hide(node.from, node.to);
+        if (!active) {
+          ranges.push(Decoration.replace({ widget: new RuleWidget() }).range(node.from, node.to));
+        }
+      } else if (name === "Link") {
+        mark(node.from, node.to, "cm-md-link");
+        if (!active) {
+          let openMark: { from: number; to: number } | null = null;
+          let closeMark: { from: number; to: number } | null = null;
+          for (let child = node.node.firstChild; child; child = child.nextSibling) {
+            if (child.name !== "LinkMark") continue;
+            const text = state.sliceDoc(child.from, child.to);
+            if (!openMark && text === "[") openMark = { from: child.from, to: child.to };
+            else if (openMark && !closeMark && text === "]") {
+              closeMark = { from: child.from, to: child.to };
+              break;
+            }
+          }
+          if (openMark && closeMark) {
+            hide(openMark.from, openMark.to);
+            hide(closeMark.from, node.to);
+          }
+        }
       } else if (name === "HTMLTag") {
-        const tag = state.sliceDoc(node.from, node.to);
+        const tag = state.sliceDoc(node.from, node.to).toLowerCase();
         if (tag === "<u>") {
           underlineStack.push({ from: node.from, to: node.to });
         } else if (tag === "</u>") {
@@ -225,23 +265,41 @@ export const markdownPreview = [
     ".cm-md-h3": { fontSize: "1.2em" },
     ".cm-md-h4, .cm-md-h5, .cm-md-h6": { fontSize: "1.05em" },
     ".cm-md-quote": {
-      borderLeft: "2px solid var(--border, #d4d4d8)",
+      borderLeft: "3px solid var(--accent)",
+      backgroundColor: "var(--bg-quote)",
       paddingLeft: "1em",
-      color: "var(--muted, #71717a)",
+      color: "var(--ink-2)",
     },
-    ".cm-md-bullet": { color: "inherit" },
+    ".cm-md-bullet": { color: "var(--accent)" },
+    ".cm-md-link": {
+      color: "var(--accent)",
+      textDecoration: "underline",
+      textDecorationColor: "color-mix(in srgb, var(--accent) 35%, transparent)",
+      textUnderlineOffset: "3px",
+    },
     ".cm-md-code": {
       fontFamily: "ui-monospace, monospace",
       fontSize: "0.9em",
-      backgroundColor: "rgba(127, 127, 127, 0.09)",
-      borderRadius: "3px",
+      backgroundColor: "var(--accent-soft)",
+      borderRadius: "4px",
+      padding: "1px 4px",
     },
     ".cm-md-code-line, .cm-md-table-line": {
       fontFamily: "ui-monospace, monospace",
       fontSize: "0.9em",
-      backgroundColor: "rgba(127, 127, 127, 0.05)",
+      backgroundColor: "var(--bg-quote)",
     },
-    ".cm-md-rule": { borderBottom: "1px solid var(--border, #d4d4d8)" },
+    ".cm-md-code-fence": {
+      fontSize: "0.4em",
+      lineHeight: "1",
+    },
+    ".cm-md-hr": {
+      display: "inline-block",
+      width: "100%",
+      height: "1px",
+      backgroundColor: "var(--line)",
+      verticalAlign: "middle",
+    },
   }),
 ];
 

@@ -15,22 +15,66 @@ import { Check, ChevronDown, ChevronRight, MoreHorizontal, Search, X } from "luc
 
 export function Button({
   variant = "secondary",
+  size = "default",
+  tone = "neutral",
   className = "",
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: "primary" | "secondary" | "ghost" | "danger";
+  variant?:
+    | "primary"
+    | "secondary"
+    | "ghost"
+    | "danger"
+    | "link"
+    | "icon"
+    | "success"
+    | "danger-soft"
+    | "send";
+  size?: "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
+  tone?: "neutral" | "accent" | "danger";
 }) {
-  return <button type="button" className={`button button-${variant} ${className}`} {...props} />;
+  return (
+    <button
+      type="button"
+      className={`button button-${variant} button-size-${size} button-tone-${tone} ${className}`}
+      {...props}
+    />
+  );
+}
+export function Field({
+  label,
+  htmlFor,
+  className = "",
+  children,
+}: {
+  label?: string;
+  htmlFor?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`field ${className}`}>
+      {label && <label htmlFor={htmlFor}>{label}</label>}
+      {children}
+    </div>
+  );
 }
 export function Input({
   label,
   className = "",
+  baseline = "default",
+  id: suppliedId,
   ref,
   ...props
-}: InputHTMLAttributes<HTMLInputElement> & { label?: string; ref?: Ref<HTMLInputElement> }) {
-  const id = useId();
+}: InputHTMLAttributes<HTMLInputElement> & {
+  label?: string;
+  ref?: Ref<HTMLInputElement>;
+  baseline?: "default" | "compact" | "title";
+}) {
+  const generatedId = useId();
+  const id = suppliedId ?? generatedId;
   return (
-    <label className={`field ${className}`} htmlFor={id}>
+    <label className={`field field-${baseline} ${className}`} htmlFor={id}>
       {label && <span>{label}</span>}
       <input ref={ref} id={id} {...props} />
     </label>
@@ -39,15 +83,19 @@ export function Input({
 export function Textarea({
   label,
   className = "",
+  baseline = "default",
+  id: suppliedId,
   ref,
   ...props
 }: TextareaHTMLAttributes<HTMLTextAreaElement> & {
   label?: string;
   ref?: Ref<HTMLTextAreaElement>;
+  baseline?: "default" | "prose" | "composer";
 }) {
-  const id = useId();
+  const generatedId = useId();
+  const id = suppliedId ?? generatedId;
   return (
-    <label className={`field ${className}`} htmlFor={id}>
+    <label className={`field field-${baseline} ${className}`} htmlFor={id}>
       {label && <span>{label}</span>}
       <textarea ref={ref} id={id} {...props} />
     </label>
@@ -122,19 +170,31 @@ export function Dialog({
   className?: string;
 }) {
   const descriptionId = useId();
+  // Radix keeps the portal mounted for its exit animation. Callers may clear
+  // their form on close; retain the last open frame until that animation ends.
+  const [lastOpenContent, setLastOpenContent] = useState({ title, description, children });
+  if (
+    open &&
+    (lastOpenContent.title !== title ||
+      lastOpenContent.description !== description ||
+      lastOpenContent.children !== children)
+  ) {
+    setLastOpenContent({ title, description, children });
+  }
+  const content = open ? { title, description, children } : lastOpenContent;
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="dialog-overlay" />
         <DialogPrimitive.Content
           className={`dialog ${wide ? "dialog-wide" : ""} ${className}`}
-          aria-describedby={description ? descriptionId : undefined}
+          aria-describedby={content.description ? descriptionId : undefined}
         >
           {hideHeader ? (
-            <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
+            <DialogPrimitive.Title className="sr-only">{content.title}</DialogPrimitive.Title>
           ) : (
             <div className="dialog-heading">
-              <DialogPrimitive.Title>{title}</DialogPrimitive.Title>
+              <DialogPrimitive.Title>{content.title}</DialogPrimitive.Title>
               <DialogPrimitive.Close asChild>
                 <Button variant="ghost" aria-label="关闭">
                   <X size={18} />
@@ -142,12 +202,12 @@ export function Dialog({
               </DialogPrimitive.Close>
             </div>
           )}
-          {description && (
+          {content.description && (
             <DialogPrimitive.Description id={descriptionId} className="muted">
-              {description}
+              {content.description}
             </DialogPrimitive.Description>
           )}
-          {children}
+          {content.children}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
@@ -185,6 +245,7 @@ export function Menu({
   icon,
   align = "end",
   triggerClassName = "",
+  size,
 }: {
   label: string;
   children: ReactNode;
@@ -192,13 +253,15 @@ export function Menu({
   icon?: ReactNode;
   align?: "start" | "center" | "end";
   triggerClassName?: string;
+  size?: "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
 }) {
   return (
     <MenuPrimitive.Root>
       <MenuPrimitive.Trigger asChild>
         <Button
           variant="ghost"
-          className={`menu-trigger ${iconOnly ? "icon-button" : ""} ${triggerClassName}`}
+          size={size ?? (iconOnly ? "icon" : "default")}
+          className={`menu-trigger ${triggerClassName}`}
           aria-label={label}
           title={iconOnly ? label : undefined}
         >
@@ -218,6 +281,44 @@ export function Menu({
           align={align}
           sideOffset={6}
           collisionPadding={8}
+        >
+          {children}
+        </MenuPrimitive.Content>
+      </MenuPrimitive.Portal>
+    </MenuPrimitive.Root>
+  );
+}
+export function ContextMenu({
+  open,
+  position,
+  onOpenChange,
+  onCloseAutoFocus,
+  children,
+}: {
+  open: boolean;
+  position: { x: number; y: number };
+  onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  children: ReactNode;
+}) {
+  return (
+    <MenuPrimitive.Root open={open} onOpenChange={onOpenChange} modal={false}>
+      <MenuPrimitive.Trigger asChild>
+        <button
+          className="context-menu-anchor"
+          type="button"
+          tabIndex={-1}
+          aria-hidden="true"
+          style={{ left: position.x, top: position.y }}
+        />
+      </MenuPrimitive.Trigger>
+      <MenuPrimitive.Portal>
+        <MenuPrimitive.Content
+          className="menu-content"
+          align="start"
+          sideOffset={0}
+          collisionPadding={8}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           {children}
         </MenuPrimitive.Content>

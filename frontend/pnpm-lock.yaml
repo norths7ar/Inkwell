@@ -253,6 +253,9 @@ importers:
       lucide-react:
         specifier: 1.79.0
         version: 1.79.0(@types/react@19.3.1)(react@19.3.1)
+      lxgw-wenkai-lite-webfont:
+        specifier: ^1.7.0
+        version: 1.7.0
       react:
         specifier: 19.3.1
         version: 19.3.1
@@ -1713,6 +1716,9 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
+
+  lxgw-wenkai-lite-webfont@1.7.0:
+    resolution: {integrity: sha512-VcQYNRpdXAxaZsJ18rfT1mmAreGqkIFNZ/9pdVLbT2Tkb+2lLWJDXq4zYxMEk9AcecSnxO31R2LHh5ieLlxjRg==}
 
   lz-string@1.5.0:
     resolution: {integrity: sha512-h5bgJWpxJNswbU7qCrV0tIKQCaS3blPDrqKWx+QxzuzL1zGUzij9XCWLrSLsJPu5t+eWA/ycetzYAO5IOMcWAQ==}
@@ -3502,6 +3508,8 @@ snapshots:
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.1
+
+  lxgw-wenkai-lite-webfont@1.7.0: {}
 
   lz-string@1.5.0: {}
 

@@ -34,11 +34,14 @@ function inlineParts(state: EditorState, node: SyntaxNode): InlinePart[] {
       parts.push({ tag, parts: inlineParts(state, child) });
     } else if (["EmphasisMark", "StrikethroughMark", "CodeMark"].includes(child.name)) {
       // Delimiters remain in the source document, not in the rendered cell.
-    } else if (child.name === "HTMLTag" && raw === "<u>") {
+    } else if (child.name === "HTMLTag" && raw.toLowerCase() === "<u>") {
       let closing = child.nextSibling;
       while (
         closing &&
-        !(closing.name === "HTMLTag" && state.doc.sliceString(closing.from, closing.to) === "</u>")
+        !(
+          closing.name === "HTMLTag" &&
+          state.doc.sliceString(closing.from, closing.to).toLowerCase() === "</u>"
+        )
       ) {
         closing = closing.nextSibling;
       }
@@ -49,7 +52,7 @@ function inlineParts(state: EditorState, node: SyntaxNode): InlinePart[] {
       } else {
         parts.push(raw);
       }
-    } else if (child.name === "HTMLTag" && raw === "</u>" && stack.length > 1) {
+    } else if (child.name === "HTMLTag" && raw.toLowerCase() === "</u>" && stack.length > 1) {
       stack.pop();
     } else if (child.name === "Escape") {
       parts.push(raw.slice(1));
@@ -156,15 +159,23 @@ class TableWidget extends WidgetType {
   }
 }
 
-function tableDecorations(state: EditorState, focused: boolean): DecorationSet {
+function buildTableDecorations(
+  state: EditorState,
+  focused: boolean,
+): { decorations: DecorationSet; tables: { from: number; to: number }[]; activeKey: string } {
   const ranges: Range<Decoration>[] = [];
+  const tables: { from: number; to: number }[] = [];
+  const activeIndices: number[] = [];
   syntaxTree(state).iterate({
     enter(node) {
       if (node.name !== "Table") return;
+      const tableIndex = tables.length;
+      tables.push({ from: node.from, to: node.to });
       if (
         focused &&
         state.selection.ranges.some((range) => range.from <= node.to && range.to >= node.from)
       ) {
+        activeIndices.push(tableIndex);
         return false;
       }
       const rows = [
@@ -202,18 +213,43 @@ function tableDecorations(state: EditorState, focused: boolean): DecorationSet {
       return false;
     },
   });
-  return Decoration.set(ranges, true);
+  return { decorations: Decoration.set(ranges, true), tables, activeKey: activeIndices.join(",") };
+}
+
+function activeTablesKey(
+  state: EditorState,
+  tables: readonly { from: number; to: number }[],
+  focused: boolean,
+): string {
+  if (!focused || tables.length === 0) return "";
+  const active: number[] = [];
+  for (let index = 0; index < tables.length; index++) {
+    const table = tables[index]!;
+    if (state.selection.ranges.some((range) => range.from <= table.to && range.to >= table.from)) {
+      active.push(index);
+    }
+  }
+  return active.join(",");
 }
 
 interface TablePreviewState {
   focused: boolean;
   composing: boolean;
+  tables: readonly { from: number; to: number }[];
+  activeKey: string;
   decorations: DecorationSet;
 }
 
 export const tablePreviewState = StateField.define<TablePreviewState>({
   create(state) {
-    return { focused: false, composing: false, decorations: tableDecorations(state, false) };
+    const built = buildTableDecorations(state, false);
+    return {
+      focused: false,
+      composing: false,
+      tables: built.tables,
+      activeKey: built.activeKey,
+      decorations: built.decorations,
+    };
   },
   update(previous, transaction) {
     let { focused, composing } = previous;
@@ -221,20 +257,32 @@ export const tablePreviewState = StateField.define<TablePreviewState>({
       if (effect.is(tableFocus)) focused = effect.value;
       if (effect.is(tableComposition)) composing = effect.value;
     }
-    const changed =
+    if (composing) {
+      return {
+        ...previous,
+        focused,
+        composing,
+        decorations: previous.decorations.map(transaction.changes),
+      };
+    }
+    const treeChanged =
       transaction.docChanged ||
-      transaction.selection ||
-      focused !== previous.focused ||
       composing !== previous.composing ||
       syntaxTree(transaction.startState) !== syntaxTree(transaction.state);
+    if (!treeChanged) {
+      if (!transaction.selection && focused === previous.focused) return previous;
+      const nextActiveKey = activeTablesKey(transaction.state, previous.tables, focused);
+      if (nextActiveKey === previous.activeKey) {
+        return focused === previous.focused ? previous : { ...previous, focused };
+      }
+    }
+    const built = buildTableDecorations(transaction.state, focused);
     return {
       focused,
       composing,
-      decorations: composing
-        ? previous.decorations.map(transaction.changes)
-        : changed
-          ? tableDecorations(transaction.state, focused)
-          : previous.decorations,
+      tables: built.tables,
+      activeKey: built.activeKey,
+      decorations: built.decorations,
     };
   },
   provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
@@ -283,19 +331,22 @@ export const markdownTablePreview = [
   EditorView.focusChangeEffect.of((_state, focused) => tableFocus.of(focused)),
   EditorView.baseTheme({
     ".cm-md-table-preview": { overflowX: "auto", padding: "8px 0", outline: "none" },
-    ".cm-md-table-preview:focus-visible": { outline: "1px solid #a1a1aa", outlineOffset: "2px" },
+    ".cm-md-table-preview:focus-visible": {
+      outline: "1px solid var(--ink-3)",
+      outlineOffset: "2px",
+    },
     ".cm-md-table-preview table": { width: "100%", borderCollapse: "collapse", fontSize: "0.95em" },
     ".cm-md-table-preview th, .cm-md-table-preview td": {
-      border: "1px solid #d4d4d8",
+      border: "1px solid var(--line-strong)",
       padding: "6px 10px",
       minWidth: "3em",
       cursor: "text",
     },
-    ".cm-md-table-preview th": { fontWeight: "600", background: "#f4f4f5" },
+    ".cm-md-table-preview th": { fontWeight: "600", background: "var(--bg-subtle)" },
     ".cm-md-table-preview code": {
       fontFamily: "ui-monospace, monospace",
       fontSize: "0.9em",
-      background: "#f4f4f5",
+      background: "var(--bg-subtle)",
     },
   }),
 ];

@@ -6,6 +6,7 @@ const EDITOR_PREFS_KEY = "inkwell:editor-prefs";
 const editorPrefsSchema = z.object({
   mode: z.enum(["live", "source"]).default("live"),
   fontFamily: z.enum(["serif", "sans"]).default("serif"),
+  customFont: z.string().default(""),
   fontSize: z.number().min(13).max(24).default(16),
   lineHeight: z.number().min(1.5).max(2.6).default(2.1),
   maxWidth: z.enum(["narrow", "medium", "wide"]).default("medium"),
@@ -17,6 +18,7 @@ export type EditorMode = EditorPrefs["mode"];
 export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   mode: "live",
   fontFamily: "serif",
+  customFont: "",
   fontSize: 16,
   lineHeight: 2.1,
   maxWidth: "medium",
@@ -93,12 +95,12 @@ export function saveEditorPrefs(prefs: EditorPrefs): void {
 export function applyEditorPrefs(prefs: EditorPrefs): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement.style;
-  root.setProperty(
-    "--editor-font-family",
+  const baseFont =
     prefs.fontFamily === "serif"
-      ? 'Georgia, "Noto Serif SC", "Microsoft YaHei", serif'
-      : 'var(--font-sans, "Inter", "Segoe UI", "Microsoft YaHei", sans-serif)',
-  );
+      ? '"LXGW WenKai Lite", "LXGW WenKai", "Noto Serif SC", Georgia, "Microsoft YaHei", serif'
+      : 'var(--font-sans, "Inter", "Segoe UI", "Microsoft YaHei", sans-serif)';
+  const custom = prefs.customFont.trim().replace(/["'\\;]/g, "");
+  root.setProperty("--editor-font-family", custom ? `"${custom}", ${baseFont}` : baseFont);
   root.setProperty("--editor-font-size", `${prefs.fontSize}px`);
   root.setProperty("--editor-line-height", String(prefs.lineHeight));
   root.setProperty("--editor-max-width", WIDTH_MAP[prefs.maxWidth]);

@@ -98,6 +98,15 @@ describe("Markdown 实时预览的原文契约", () => {
     });
     expect(
       hiddenSource(state, markdownDecorations(state, [{ from: 0, to: source.length }], false)),
+    ).toEqual(["`", "`", "```", "```"]);
+    const editingCode = state.update({
+      selection: { anchor: source.indexOf("~~字~~") + 2 },
+    }).state;
+    expect(
+      hiddenSource(
+        editingCode,
+        markdownDecorations(editingCode, [{ from: 0, to: source.length }], true),
+      ),
     ).toEqual(["`", "`"]);
     expect(state.doc.toString()).toBe(source);
   });

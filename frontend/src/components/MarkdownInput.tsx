@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type MouseEvent, type RefObject } from "react";
 import {
   Annotation,
   Compartment,
@@ -43,6 +43,7 @@ interface MarkdownInputProps {
   onViewStateChange: (state: EditorViewState) => void;
   onSelectionChange: (selected: boolean) => void;
   onQuoteSelection?: (quote: SelectionQuote) => void;
+  onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void;
 }
 
 export function MarkdownInput(props: MarkdownInputProps) {
@@ -177,7 +178,9 @@ export function MarkdownInput(props: MarkdownInputProps) {
     });
   }, [editorRef, value]);
 
-  return <div ref={host} className="manuscript markdown-input" />;
+  return (
+    <div ref={host} className="manuscript markdown-input" onContextMenu={props.onContextMenu} />
+  );
 }
 
 // External reloads must not feed back into the draft's onChange callback.
