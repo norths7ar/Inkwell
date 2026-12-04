@@ -1,8 +1,9 @@
 import { flushCreativeDocuments } from "../lib/documentSaving";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   AtSign,
   BookOpen,
@@ -26,6 +27,7 @@ import {
   Plus,
   RotateCcw,
   SearchCheck,
+  Settings,
   Sparkles,
   Square,
   SquarePen,
@@ -48,7 +50,7 @@ import {
   Textarea,
 } from "../components/ui";
 import { Markdown } from "../components/Markdown";
-import { errorText, remove, request } from "../lib/api";
+import { ApiError, errorText, remove, request } from "../lib/api";
 import { useConnection, useEvents } from "../lib/events";
 import {
   blockSchema,
@@ -56,6 +58,9 @@ import {
   messageSchema,
   modelSchema,
   providerSchema,
+  pendingSchema,
+  referenceSchema,
+  steerResponseSchema,
   modeSchema,
   rollbackSchema,
   runSchema,
@@ -71,6 +76,24 @@ import {
   type Session,
 } from "../lib/schema";
 import { modelLabel } from "../lib/modelLabels";
+import {
+  alterSubmissions,
+  chatDraftKey,
+  chatUuid,
+  finishChatDraft,
+  getChatDraft,
+  reserveSubmission,
+  restoreRollback,
+  restoreSubmissionDraft,
+  reconcileSubmissions,
+  serializeReferences,
+  setChatDraft,
+  transferChatDraft,
+  useChatDraft,
+  type Draft,
+  type DraftReference as EntityReferenceItem,
+  type Submission,
+} from "./chatDrafts";
 import "./chat.css";
 type ChatModel = Model & { optionLabel: string };
 
@@ -257,24 +280,7 @@ function parseBlocks(message: Message) {
   }
 }
 
-function readDraft(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function writeDraft(key: string, value: string) {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch {
-    /* Optional preference. */
-  }
-}
-
-export type FocusTarget = {
+export type ChatDocument = {
   targetType: "chapter" | "entry";
   targetId: string;
   title: string;
@@ -288,17 +294,6 @@ export type ExcerptReferenceInput = {
   title: string;
   label: string;
   selectedText: string;
-  startLine?: number;
-  endLine?: number;
-};
-
-type EntityReferenceItem = {
-  key: string;
-  targetType: "chapter" | "entry";
-  targetId: string;
-  title: string;
-  label: string;
-  selectedText?: string;
   startLine?: number;
   endLine?: number;
 };
@@ -326,6 +321,8 @@ type DisplayTurn =
       lastMessageId: string;
       text: string;
       malformed?: boolean;
+      references: EntityReferenceItem[];
+      runId: string | null;
     }
   | {
       kind: "assistant";
@@ -335,6 +332,7 @@ type DisplayTurn =
       steps: ProcessStep[];
       finalText: string;
       reasoningDurationMs: number;
+      runId: string | null;
       malformed?: boolean;
     };
 
@@ -344,6 +342,7 @@ function groupMessagesIntoTurns(messages: Message[]): DisplayTurn[] {
     id: string;
     firstMessageId: string;
     lastMessageId: string;
+    runId: string | null;
     segments: {
       id: string;
       hasToolCalls: boolean;
@@ -396,6 +395,7 @@ function groupMessagesIntoTurns(messages: Message[]): DisplayTurn[] {
       steps,
       finalText,
       reasoningDurationMs,
+      runId: current.runId,
       malformed: hasMalformed,
     });
     current = null;
@@ -423,7 +423,13 @@ function groupMessagesIntoTurns(messages: Message[]): DisplayTurn[] {
         firstMessageId: message.id,
         lastMessageId: message.id,
         text: userText,
+        runId: message.run_id,
         malformed: blocks === null,
+        references: (blocks ?? []).flatMap((block, index) =>
+          block.type === "reference"
+            ? [fromHistoricalReference(block, message.id + ":" + index)]
+            : [],
+        ),
       });
       continue;
     }
@@ -433,6 +439,7 @@ function groupMessagesIntoTurns(messages: Message[]): DisplayTurn[] {
         id: message.id,
         firstMessageId: message.id,
         lastMessageId: message.id,
+        runId: message.run_id,
         segments: [],
         toolById: new Map(),
       };
@@ -694,6 +701,50 @@ function CopyButton({ content }: { content: string }) {
   );
 }
 
+function fromHistoricalReference(
+  ref: z.infer<typeof referenceSchema>,
+  key: string,
+): EntityReferenceItem {
+  return {
+    key,
+    targetType: ref.target_type,
+    targetId: ref.target_id,
+    title: ref.title,
+    label: ref.target_type === "chapter" ? "章节" : "设定",
+    selectedText: ref.selected_text,
+    startLine: ref.start_line,
+    endLine: ref.end_line,
+  };
+}
+
+function referenceRange(ref: EntityReferenceItem) {
+  if (ref.startLine !== undefined) {
+    return ref.endLine !== undefined && ref.endLine !== ref.startLine
+      ? " L" + ref.startLine + "-" + ref.endLine
+      : " L" + ref.startLine;
+  }
+  return ref.selectedText !== undefined ? "（片段）" : "";
+}
+
+function HistoricalReferences({ references }: { references: EntityReferenceItem[] }) {
+  if (!references.length) return null;
+  return (
+    <div className="message-refs" aria-label="消息引用">
+      {references.map((ref) => {
+        const label = ref.label + " · " + ref.title + referenceRange(ref);
+        return ref.selectedText === undefined ? (
+          <Badge key={ref.key}>{label}</Badge>
+        ) : (
+          <details className="message-excerpt" key={ref.key}>
+            <summary>{label}</summary>
+            <div className="message-user-text">{ref.selectedText}</div>
+          </details>
+        );
+      })}
+    </div>
+  );
+}
+
 function TurnView({
   turn,
   locked,
@@ -712,7 +763,10 @@ function TurnView({
           {turn.malformed ? (
             <Alert>这条历史消息格式无法识别。</Alert>
           ) : (
-            <div className="message-user-text">{turn.text}</div>
+            <>
+              <div className="message-user-text">{turn.text}</div>
+              <HistoricalReferences references={turn.references} />
+            </>
           )}
         </div>
         {!turn.malformed && (
@@ -791,6 +845,7 @@ function buildReferenceCandidates(
   chapters: Chapter[],
   entries: Entry[],
   visibilityScope: Session["visibility_scope"],
+  currentDocument?: ChatDocument | null,
 ): EntityReferenceItem[] {
   const chapterRefs: EntityReferenceItem[] = chapters.map((chapter) => ({
     key: `chapter:${chapter.id}`,
@@ -815,10 +870,16 @@ function buildReferenceCandidates(
               ? "提纲"
               : "笔记",
     }));
-  return [...chapterRefs, ...entryRefs];
+  const all = [...chapterRefs, ...entryRefs];
+  if (!currentDocument || (currentDocument.visibility === "global" && visibilityScope === "local"))
+    return all;
+  const { targetType, targetId, title, label } = currentDocument;
+  const key = targetType + ":" + targetId;
+  return [{ key, targetType, targetId, title, label }, ...all.filter((ref) => ref.key !== key)];
 }
 
 function ComposerArea({
+  draftKey,
   text,
   onTextChange,
   mode,
@@ -828,14 +889,8 @@ function ComposerArea({
   models,
   reasoningEffort,
   onReasoningEffortChange,
-  visibilityScope,
-  onVisibilityChange,
-  visibilityPermanent,
-  visibilityHint,
   references,
-  onReferencesChange,
-  currentFocus,
-  onDismissFocus,
+  onDraftChange,
   candidates,
   running,
   waiting,
@@ -844,11 +899,13 @@ function ComposerArea({
   availableModel,
   inputRef,
   onSend,
-  onSteer,
+  retryLabel,
+  onSettings,
   runStatusText,
   canCancel,
   onCancel,
 }: {
+  draftKey: string;
   text: string;
   onTextChange: (value: string) => void;
   mode: Session["mode"];
@@ -858,14 +915,8 @@ function ComposerArea({
   models: ChatModel[];
   reasoningEffort: string;
   onReasoningEffortChange: (value: string) => void;
-  visibilityScope: Session["visibility_scope"];
-  onVisibilityChange: (next: Session["visibility_scope"]) => void;
-  visibilityPermanent: boolean;
-  visibilityHint?: string;
   references: EntityReferenceItem[];
-  onReferencesChange: (refs: EntityReferenceItem[]) => void;
-  currentFocus?: FocusTarget | null;
-  onDismissFocus?: () => void;
+  onDraftChange: (next: Pick<Draft, "text" | "references">) => void;
   candidates: EntityReferenceItem[];
   running: boolean;
   waiting: boolean;
@@ -874,67 +925,88 @@ function ComposerArea({
   availableModel: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSend: () => void;
-  onSteer?: () => void;
+  retryLabel?: string;
+  onSettings?: () => void;
   runStatusText?: string;
   canCancel?: boolean;
   onCancel?: () => void;
 }) {
-  const [mentionOpen, setMentionOpen] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState("");
+  const menuId = useId();
+  const [trigger, setMention] = useState<{
+    key: string;
+    value: string;
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const mention = trigger?.key === draftKey && trigger.value === text ? trigger : null;
   const [mentionIndex, setMentionIndex] = useState(0);
+  const composing = useRef(false);
 
   const filteredCandidates = useMemo(() => {
-    if (!mentionOpen) return [];
-    const q = mentionQuery.trim().toLowerCase();
+    if (!mention) return [];
+    const q = mention.query.toLowerCase();
     return candidates
       .filter(
         (item) =>
-          !references.some(
-            (ref) =>
-              !ref.selectedText &&
-              ref.targetType === item.targetType &&
-              ref.targetId === item.targetId,
-          ) &&
+          !references.some((ref) => ref.selectedText === undefined && ref.key === item.key) &&
           (!q || item.title.toLowerCase().includes(q) || item.label.includes(q)),
       )
       .slice(0, 8);
-  }, [mentionOpen, mentionQuery, candidates, references]);
+  }, [mention, candidates, references]);
 
-  function handleTextChange(next: string) {
-    onTextChange(next);
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(next);
-    if (match && candidates.length > 0) {
-      setMentionOpen(true);
-      setMentionQuery(match[1] ?? "");
-      setMentionIndex(0);
-    } else {
-      setMentionOpen(false);
+  function updateMention(value: string, start: number, end: number) {
+    const at = value.lastIndexOf("@", start - 1);
+    if (
+      start !== end ||
+      start === 0 ||
+      at < 0 ||
+      /[a-z0-9._%+-]/i.test(value[at - 1] ?? "") ||
+      /[\s@，。！？、；：]/u.test(value.slice(at + 1, start))
+    ) {
+      setMention(null);
+      return;
     }
+    setMention({ key: draftKey, value, start: at, end: start, query: value.slice(at + 1, start) });
+    setMentionIndex(0);
+  }
+
+  function restoreCaret(caret: number) {
+    window.setTimeout(() => {
+      inputRef?.current?.focus();
+      inputRef?.current?.setSelectionRange(caret, caret);
+    }, 0);
   }
 
   function pickCandidate(item: EntityReferenceItem) {
-    const cleaned = text.replace(/(?:^|\s)@([^\s@]*)$/, (full, _q, offset: number) =>
-      offset === 0 ? "" : full.startsWith(" ") ? " " : "",
-    );
-    onTextChange(cleaned);
-    onReferencesChange([...references, item]);
-    setMentionOpen(false);
-    window.setTimeout(() => inputRef?.current?.focus(), 0);
+    if (!mention) return;
+    const { start, end } = mention;
+    onDraftChange({
+      text: text.slice(0, start) + text.slice(end),
+      references: [...references, item],
+    });
+    setMention(null);
+    restoreCaret(start);
   }
 
   function insertAtTrigger() {
-    if (candidates.length === 0) return;
-    if (mentionOpen) {
-      setMentionOpen(false);
+    if (mention) {
+      setMention(null);
       return;
     }
-    const next = text && !text.endsWith(" ") && !text.endsWith("\n") ? `${text} @` : `${text}@`;
+    const start = inputRef?.current?.selectionStart ?? text.length;
+    const end = inputRef?.current?.selectionEnd ?? start;
+    const next = text.slice(0, start) + "@" + text.slice(end);
     onTextChange(next);
-    setMentionOpen(true);
-    setMentionQuery("");
+    setMention({ key: draftKey, value: next, start, end: start + 1, query: "" });
     setMentionIndex(0);
-    window.setTimeout(() => inputRef?.current?.focus(), 0);
+    restoreCaret(start + 1);
   }
+
+  const actionLabel = retryLabel ?? (waiting ? "继续对话" : running ? "插话" : "发送");
+  const submitDisabled =
+    busy || !text.trim() || (!retryLabel && !running && !waiting && !availableModel);
+  const showMention = Boolean(mention && filteredCandidates.length);
 
   return (
     <div className="chat-composer-area">
@@ -949,13 +1021,16 @@ function ComposerArea({
           )}
         </div>
       )}
-      {mentionOpen && filteredCandidates.length > 0 && (
-        <div className="mention-popover" role="listbox" aria-label="引用章节或设定">
+      {showMention && (
+        <div className="mention-popover" id={menuId} role="listbox" aria-label="引用章节或设定">
           {filteredCandidates.map((item, idx) => (
             <button
               key={item.key}
               type="button"
               role="option"
+              id={menuId + "-" + idx}
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
               aria-selected={idx === mentionIndex}
               className={`mention-option ${idx === mentionIndex ? "is-active" : ""}`}
               onClick={() => pickCandidate(item)}
@@ -967,41 +1042,10 @@ function ComposerArea({
         </div>
       )}
       <div className="chat-composer">
-        {(currentFocus || references.length > 0) && (
+        {references.length > 0 && (
           <div className="composer-refs" aria-label="本轮已引用资料">
-            {currentFocus && (
-              <span
-                className="composer-ref-chip is-focus"
-                title={`当前正在查看：${currentFocus.label} · ${currentFocus.title}（仅提供位置锚点，不整篇注入）`}
-              >
-                {currentFocus.targetType === "chapter" ? (
-                  <BookOpen size={11} />
-                ) : (
-                  <NotebookPen size={11} />
-                )}
-                <span>
-                  当前：{currentFocus.label} · {currentFocus.title}
-                </span>
-                {onDismissFocus && (
-                  <button
-                    type="button"
-                    aria-label={`移除当前焦点 ${currentFocus.title}`}
-                    onClick={onDismissFocus}
-                  >
-                    <X size={11} />
-                  </button>
-                )}
-              </span>
-            )}
             {references.map((ref) => {
-              const rangeText =
-                ref.startLine !== undefined
-                  ? ref.endLine !== undefined && ref.endLine !== ref.startLine
-                    ? ` L${ref.startLine}-${ref.endLine}`
-                    : ` L${ref.startLine}`
-                  : ref.selectedText
-                    ? "（片段）"
-                    : "";
+              const rangeText = referenceRange(ref);
               return (
                 <span
                   className={`composer-ref-chip ${ref.selectedText ? "is-excerpt" : ""}`}
@@ -1025,7 +1069,10 @@ function ComposerArea({
                     type="button"
                     aria-label={`移除引用 ${ref.title}`}
                     onClick={() =>
-                      onReferencesChange(references.filter((item) => item.key !== ref.key))
+                      onDraftChange({
+                        text,
+                        references: references.filter((item) => item.key !== ref.key),
+                      })
                     }
                   >
                     <X size={11} />
@@ -1039,49 +1086,81 @@ function ComposerArea({
           baseline="composer"
           ref={inputRef}
           aria-label={running ? "中途补充要求" : "输入消息"}
+          aria-controls={showMention ? menuId : undefined}
+          aria-activedescendant={
+            showMention
+              ? menuId + "-" + Math.min(mentionIndex, filteredCandidates.length - 1)
+              : undefined
+          }
           placeholder={
-            running
-              ? "补充一句…"
-              : candidates.length > 0
-                ? "输入想法，或输入 @ 引用章节与设定…"
-                : "输入想法或写作要求…"
+            waiting
+              ? "输入你的想法以继续…"
+              : running
+                ? "补充一句…"
+                : candidates.length > 0
+                  ? "输入想法，或输入 @ 引用章节与设定…"
+                  : "输入想法或写作要求…"
           }
           value={text}
-          onChange={(event) => handleTextChange(event.target.value)}
-          disabled={waiting}
           rows={3}
+          onChange={(event) => {
+            const { value, selectionStart, selectionEnd } = event.currentTarget;
+            onTextChange(value);
+            if (!composing.current) updateMention(value, selectionStart, selectionEnd);
+          }}
+          onClick={(event) => {
+            const { value, selectionStart, selectionEnd } = event.currentTarget;
+            updateMention(value, selectionStart, selectionEnd);
+          }}
+          onBlur={() => setMention(null)}
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composing.current = false;
+            const { value, selectionStart, selectionEnd } = event.currentTarget;
+            updateMention(value, selectionStart, selectionEnd);
+          }}
+          onKeyUp={(event) => {
+            if (
+              !composing.current &&
+              ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
+            ) {
+              const { value, selectionStart, selectionEnd } = event.currentTarget;
+              updateMention(value, selectionStart, selectionEnd);
+            }
+          }}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (mentionOpen && filteredCandidates.length > 0) {
-              if (event.key === "ArrowDown") {
+            if (
+              composing.current ||
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              event.preventDefault();
+              if (!submitDisabled) onSend();
+              return;
+            }
+            if (mention && event.key === "Escape") {
+              event.preventDefault();
+              setMention(null);
+              return;
+            }
+            if (showMention) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
-                setMentionIndex((idx) => (idx + 1) % filteredCandidates.length);
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
+                const offset = event.key === "ArrowDown" ? 1 : -1;
                 setMentionIndex(
-                  (idx) => (idx - 1 + filteredCandidates.length) % filteredCandidates.length,
+                  (idx) => (idx + filteredCandidates.length + offset) % filteredCandidates.length,
                 );
-                return;
-              }
-              if (event.key === "Enter" || event.key === "Tab") {
+              } else if (event.key === "Enter" || event.key === "Tab") {
                 const picked = filteredCandidates[mentionIndex] ?? filteredCandidates[0];
                 if (picked) {
                   event.preventDefault();
                   pickCandidate(picked);
-                  return;
                 }
               }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setMentionOpen(false);
-                return;
-              }
-            }
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !running) {
-              event.preventDefault();
-              onSend();
             }
           }}
         />
@@ -1132,177 +1211,235 @@ function ComposerArea({
             />
           </div>
           <div className="composer-actions">
-            {candidates.length > 0 && !running && (
-              <button
-                type="button"
-                className="composer-visibility-pill"
-                disabled={locked}
+            {candidates.length > 0 && (
+              <Button
+                variant="ghost"
+                size="small-icon"
                 title="引用章节或设定（@）"
                 aria-label="引用资料"
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={insertAtTrigger}
               >
-                <AtSign size={12} />
-              </button>
-            )}
-            {visibilityPermanent && visibilityScope === "global" ? (
-              <button
-                type="button"
-                className="composer-visibility-pill is-global"
-                disabled
-                title="已开启全局资料，本对话中不可退回仅公开"
-              >
-                <Globe size={12} />
-                <span>全局</span>
-                <Lock size={10} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`composer-visibility-pill ${visibilityScope === "global" ? "is-global" : ""}`}
-                disabled={locked}
-                title={
-                  visibilityScope === "global"
-                    ? "点击切回仅公开资料"
-                    : "当前仅读取公开资料；点击开启全局资料（开启后本对话不可退回）"
-                }
-                onClick={() =>
-                  onVisibilityChange(visibilityScope === "global" ? "local" : "global")
-                }
-              >
-                {visibilityScope === "global" ? <Globe size={12} /> : <BookOpen size={12} />}
-                <span>{visibilityScope === "global" ? "全局" : "仅公开"}</span>
-              </button>
-            )}
-            {running && onSteer ? (
-              <Button
-                variant="send"
-                aria-label="插话"
-                title="插话"
-                disabled={busy || !text.trim()}
-                onClick={onSteer}
-              >
-                <ArrowUp size={16} />
-              </Button>
-            ) : (
-              <Button
-                variant="send"
-                aria-label="发送"
-                title="发送 · Ctrl+Enter"
-                disabled={locked || !text.trim() || !availableModel}
-                onClick={onSend}
-              >
-                <ArrowUp size={16} />
+                <AtSign size={14} />
               </Button>
             )}
+            <Button
+              variant="send"
+              aria-label={actionLabel}
+              title={actionLabel + " · Ctrl+Enter"}
+              disabled={submitDisabled}
+              onClick={onSend}
+            >
+              <ArrowUp size={16} />
+            </Button>
           </div>
         </div>
       </div>
-      {visibilityHint && <p className="chat-model-warning">{visibilityHint}</p>}
-      {!availableModel && !waiting && <p className="chat-model-warning">尚未配置可用模型</p>}
+      {!availableModel && !waiting && !running && (
+        <div className="chat-model-warning">
+          <span>尚未配置可用模型</span>
+          {onSettings && (
+            <Button variant="ghost" size="compact" onClick={onSettings}>
+              <Settings size={13} /> 打开设置
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
-function serializeReferences(references: EntityReferenceItem[]) {
-  return references.map((ref) => ({
-    target_type: ref.targetType,
-    target_id: ref.targetId,
-    ...(ref.selectedText !== undefined
-      ? {
-          selected_text: ref.selectedText,
-          ...(ref.startLine !== undefined ? { start_line: ref.startLine } : {}),
-          ...(ref.endLine !== undefined ? { end_line: ref.endLine } : {}),
-        }
-      : {}),
-  }));
+type RunActivity = { running?: string; waiting?: string; loading: boolean };
+const pendingLinkSchema = pendingSchema.pick({ id: true, title: true, run_id: true, status: true });
+type PendingChange = z.infer<typeof pendingLinkSchema>;
+
+function LiveStream({
+  turn,
+  duration,
+  running,
+}: {
+  turn: LiveTurn;
+  duration: number;
+  running: boolean;
+}) {
+  const steps: ProcessStep[] = [];
+  if (turn.reasoning) steps.push({ kind: "reasoning", id: "live-reasoning", text: turn.reasoning });
+  for (const tool of turn.tools) {
+    if (tool.status === "running") {
+      steps.push({
+        kind: "tool",
+        callId: tool.id,
+        name: tool.name,
+        args: "",
+        result: "",
+        isError: false,
+        done: false,
+      });
+    }
+  }
+  if (!turn.text && !steps.length) return null;
+  return (
+    <article className="message message-assistant stream" aria-label="正在生成">
+      <ProcessDisclosure
+        steps={steps}
+        durationMs={duration}
+        streaming={running && !turn.text}
+        defaultOpen={!turn.text}
+      />
+      {turn.text && <Markdown content={turn.text} className="message-markdown" />}
+    </article>
+  );
 }
 
-function SessionChat({
+function PendingLinks({
+  changes,
+  onPending,
+}: {
+  changes: PendingChange[];
+  onPending: (id: string) => void;
+}) {
+  if (!changes.length) return null;
+  return (
+    <div className="chat-review-links" aria-label="变更建议">
+      {changes.map((item) => {
+        const title = item.title || "变更建议";
+        return item.status === "pending" ? (
+          <Button key={item.id} size="compact" onClick={() => onPending(item.id)}>
+            {title} · 去审阅
+          </Button>
+        ) : (
+          <Badge key={item.id} tone={item.status === "applied" ? "success" : undefined}>
+            {title} · {item.status === "applied" ? "已应用" : "已拒绝"}
+          </Badge>
+        );
+      })}
+    </div>
+  );
+}
+
+function SteeringBubble({
+  item,
+  onRestore,
+}: {
+  item: Submission;
+  onRestore: (item: Submission) => void;
+}) {
+  const failed = item.status === "failed" || item.status === "unprocessed";
+  const status =
+    item.status === "sending"
+      ? "正在发送插话…"
+      : item.status === "accepted"
+        ? "等待接入对话"
+        : item.status === "consumed"
+          ? "已接入对话"
+          : item.status === "failed"
+            ? "插话未能确认：" + (item.error || "发送失败")
+            : "这条插话未被处理";
+  return (
+    <article className="message message-user-wrap">
+      <div className="message-user">
+        <div className="message-user-text">{item.text}</div>
+        <HistoricalReferences references={item.references} />
+        <p className="chat-steer-status" role="status">
+          {status}
+        </p>
+      </div>
+      {failed && (
+        <Button variant="ghost" size="compact" onClick={() => onRestore(item)}>
+          放回草稿
+        </Button>
+      )}
+    </article>
+  );
+}
+
+function FailedSubmission({
+  item,
+  onRestore,
+}: {
+  item: Submission;
+  onRestore: (item: Submission) => void;
+}) {
+  return (
+    <article className="chat-failed-submission">
+      <p className="message-user-text">{item.text}</p>
+      <HistoricalReferences references={item.references} />
+      <p className="chat-steer-status" role="status">
+        {item.error ?? "这条消息的发送结果尚未确认"}
+      </p>
+      <Button variant="ghost" size="compact" onClick={() => onRestore(item)}>
+        放回草稿
+      </Button>
+    </article>
+  );
+}
+
+function SessionHistory({
   session,
-  models,
-  defaultModelId,
-  modelId,
-  onModelChange,
-  reasoningEffort,
-  onReasoningEffortChange,
-  chapters,
-  entries,
-  references,
-  onReferencesChange,
-  currentFocus,
-  onDismissFocus,
   initialRuns,
-  initialText,
+  postedRun,
   onRunsChange,
+  onActivity,
   onCompactionsChange,
-  onUpdated,
   onForked,
   onPending,
+  onAnswerOption,
+  onRestoreSteering,
+  submitting,
   inputRef,
 }: {
   session: Session;
-  models: ChatModel[];
-  defaultModelId: string | null;
-  modelId: string;
-  onModelChange: (value: string) => void;
-  reasoningEffort: string;
-  onReasoningEffortChange: (value: string) => void;
-  chapters: Chapter[];
-  entries: Entry[];
-  references: EntityReferenceItem[];
-  onReferencesChange: (refs: EntityReferenceItem[]) => void;
-  currentFocus: FocusTarget | null;
-  onDismissFocus: () => void;
   initialRuns?: Run[];
-  initialText?: string;
-  onRunsChange: (runs: Run[]) => void;
-  onCompactionsChange: (compactions: Compaction[]) => void;
-  onUpdated: (session: Session) => void;
+  postedRun?: Run;
+  onRunsChange: (id: string, runs: Run[]) => void;
+  onActivity: (id: string, activity: RunActivity) => void;
+  onCompactionsChange: (id: string, compactions: Compaction[]) => void;
   onForked: (session: Session) => void;
   onPending: (id: string) => void;
+  onAnswerOption: (option: string) => void;
+  onRestoreSteering: (item: Submission) => void;
+  submitting: boolean;
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
-  const draftKey = `inkwell:chat-draft:s:${session.id}`;
+  const { id: sessionId } = session;
+  const draftKey = chatDraftKey("s", sessionId);
+  const { draft, submissions, recovery } = useChatDraft(draftKey);
   const [messages, setMessages] = useState<Message[]>([]);
   const [runs, setRuns] = useState<Run[]>(initialRuns ?? []);
   const [live, setLive] = useState<LiveTurn>(emptyTurn);
   const [liveElapsedMs, setLiveElapsedMs] = useState(0);
-  const [text, setText] = useState(() => initialText ?? readDraft(draftKey));
-  const [pendingGlobal, setPendingGlobal] = useState(false);
-  const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [pending, setPending] = useState<{ id: string; title: string }[]>([]);
+  const [pending, setPending] = useState<PendingChange[]>([]);
+  const [pendingError, setPendingError] = useState("");
+  const pendingSequence = useRef(0);
+  const [rollback, setRollback] = useState<{ messageId: string; revision: string } | null>(null);
+  const [bridges, setBridges] = useState<{ messageId: string; turn: LiveTurn }[]>([]);
+  const consumedSteers = useRef(new Set<string>());
+  const liveRef = useRef(live);
+  function updateLive(change: (old: LiveTurn) => LiveTurn) {
+    const next = change(liveRef.current);
+    liveRef.current = next;
+    setLive(next);
+  }
   const mounted = useRef(true);
   const fetchSequence = useRef(0);
   const eventVersion = useRef(0);
-  const [eventRunning, setEventRunning] = useState(false);
+  const [eventRunning, setEventRunning] = useState("");
   const [liveQuestion, setLiveQuestion] = useState<LiveQuestion | null>(null);
   const [finishedIds, setFinishedIds] = useState<string[]>([]);
   const historyElement = useRef<HTMLDivElement>(null);
   const followOutput = useRef(true);
-  const onRunsChangeRef = useRef(onRunsChange);
-  onRunsChangeRef.current = onRunsChange;
-  const onCompactionsChangeRef = useRef(onCompactionsChange);
-  onCompactionsChangeRef.current = onCompactionsChange;
-
-  const currentInput = useRef({ text, references });
-  currentInput.current = { text, references };
-  const updateText = useCallback(
-    (next: string) => {
-      currentInput.current.text = next;
-      setText(next);
-      writeDraft(draftKey, next);
-    },
-    [draftKey],
-  );
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
 
   useEffect(() => {
     const element = historyElement.current;
     if (element && followOutput.current) element.scrollTop = element.scrollHeight;
-  }, [messages, live, pending, notice]);
+  }, [messages, live, pending, notice, submissions]);
 
   useEffect(() => {
     if (!live.reasoningStartedAt || live.reasoningDurationMs > 0) {
@@ -1318,31 +1455,52 @@ function SessionChat({
     const sequence = ++fetchSequence.current;
     const version = eventVersion.current;
     try {
-      const [history, records] = await Promise.all([
-        request(`/sessions/${session.id}/messages`, z.array(messageSchema)),
-        request(`/sessions/${session.id}/runs`, z.array(runSchema)),
-      ]);
+      const records = await request("/sessions/" + sessionId + "/runs", z.array(runSchema));
+      const history = await request("/sessions/" + sessionId + "/messages", z.array(messageSchema));
       if (!mounted.current || sequence !== fetchSequence.current) return;
       setMessages(history);
       setRuns(records);
-      onRunsChangeRef.current(records);
+      onRunsChange(sessionId, records);
+      const committed = new Set(history.map((message) => message.id));
+      setBridges((old) => old.filter((bridge) => !committed.has(bridge.messageId)));
+      reconcileSubmissions(draftKey, committed, (item) => {
+        const run = records.find((record) => record.id === item.runId);
+        if (
+          item.kind === "steer" &&
+          version === eventVersion.current &&
+          run &&
+          run.status !== "running" &&
+          (item.status === "accepted" || (item.status === "sending" && !submittingRef.current))
+        ) {
+          return { ...item, status: "unprocessed" };
+        }
+        return item;
+      });
       if (records.some((run) => run.input_tokens > 0)) {
-        void request(`/sessions/${session.id}/compactions`, z.array(compactionSchema))
+        void request(`/sessions/${sessionId}/compactions`, z.array(compactionSchema))
           .then((anchors) => {
             if (mounted.current && sequence === fetchSequence.current)
-              onCompactionsChangeRef.current(anchors);
+              onCompactionsChange(sessionId, anchors);
           })
           .catch(() => {
             /* Optional compaction status. */
           });
       } else {
-        onCompactionsChangeRef.current([]);
+        onCompactionsChange(sessionId, []);
       }
-      setLive((old) =>
-        records.some((run) => run.id === old.runId && run.status !== "running") ? emptyTurn() : old,
-      );
-      if (version === eventVersion.current)
-        setEventRunning(records.some((run) => run.status === "running"));
+      if (version === eventVersion.current) {
+        updateLive((old) =>
+          records.some((run) => run.id === old.runId && run.status !== "running")
+            ? emptyTurn()
+            : old,
+        );
+        setEventRunning(records.find((run) => run.status === "running")?.id ?? "");
+        setLiveQuestion((old) =>
+          records.some((run) => run.id === old?.runId && run.status !== "waiting_user")
+            ? null
+            : old,
+        );
+      }
       setLoading(false);
     } catch (reason) {
       if (mounted.current && sequence === fetchSequence.current) {
@@ -1350,41 +1508,79 @@ function SessionChat({
         setLoading(false);
       }
     }
-  }, [session.id]);
+  }, [draftKey, onCompactionsChange, onRunsChange, sessionId]);
+
+  const refreshPending = useCallback(async () => {
+    const current = ++pendingSequence.current;
+    try {
+      const items = await request(
+        "/sessions/" + sessionId + "/pending-changes",
+        z.array(pendingLinkSchema),
+      );
+      if (mounted.current && current === pendingSequence.current) {
+        setPending(items);
+        setPendingError("");
+      }
+    } catch (reason) {
+      if (mounted.current && current === pendingSequence.current)
+        setPendingError(errorText(reason));
+    }
+  }, [sessionId]);
 
   useEffect(() => {
     mounted.current = true;
     void refresh();
+    void refreshPending();
     return () => {
       mounted.current = false;
       fetchSequence.current += 1;
+      pendingSequence.current += 1;
     };
-  }, [refresh]);
+  }, [refresh, refreshPending]);
+
+  useEffect(() => {
+    if (!postedRun) return;
+    if (postedRun.status === "running") setLiveQuestion(null);
+    else if (postedRun.status !== "waiting_user") {
+      setLiveQuestion(null);
+      setEventRunning("");
+      setFinishedIds((old) => [...old.filter((id) => id !== postedRun.id), postedRun.id]);
+    }
+    setRuns((old) => [postedRun, ...old.filter((record) => record.id !== postedRun.id)]);
+    void refresh();
+  }, [postedRun, refresh]);
 
   const receive = useCallback(
     (event: ServerEvent) => {
       if (event.type === "resync_required") {
-        setLive(emptyTurn());
+        updateLive(emptyTurn);
+        setBridges([]);
         setLiveQuestion(null);
         setNotice("");
         void refresh();
+        void refreshPending();
         return;
       }
       if (event.type === "content_changed") {
-        if (event.resource !== "session_deleted" && event.session_id === session.id) void refresh();
+        if (event.session_id === sessionId && event.resource === "session_history") {
+          void refresh();
+          void refreshPending();
+        } else if (event.session_id === sessionId && event.resource === "pending_change") {
+          void refreshPending();
+        }
         return;
       }
-      if (event.session_id !== session.id) return;
+      if (event.session_id !== sessionId) return;
       eventVersion.current += 1;
       if (event.type === "run_started") {
-        setEventRunning(true);
+        setEventRunning(event.run_id);
         setLiveQuestion(null);
         setNotice("");
-        setLive({ ...emptyTurn(), runId: event.run_id });
+        updateLive(() => ({ ...emptyTurn(), runId: event.run_id }));
         void refresh();
       } else if (event.type === "text_delta" || event.type === "reasoning_delta") {
-        setEventRunning(true);
-        setLive((old) => {
+        setEventRunning(event.run_id);
+        updateLive((old) => {
           const next = old.runId === event.run_id ? old : { ...emptyTurn(), runId: event.run_id };
           if (event.type === "text_delta") {
             return { ...next, text: next.text + event.delta };
@@ -1396,16 +1592,16 @@ function SessionChat({
           };
         });
       } else if (event.type === "reasoning_completed") {
-        setLive((old) =>
+        updateLive((old) =>
           old.runId === event.run_id
             ? { ...old, reasoningDurationMs: old.reasoningDurationMs + event.duration_ms }
             : old,
         );
       } else if (event.type === "attempt_reset") {
-        setLive({ ...emptyTurn(), runId: event.run_id });
+        updateLive(() => ({ ...emptyTurn(), runId: event.run_id }));
         setNotice(`第 ${event.attempt} 次重试：${event.reason}`);
       } else if (event.type === "tool_start") {
-        setLive((old) => ({
+        updateLive((old) => ({
           ...emptyTurn(),
           runId: event.run_id,
           tools: [
@@ -1415,7 +1611,7 @@ function SessionChat({
         }));
         void refresh();
       } else if (event.type === "tool_result") {
-        setLive((old) => ({
+        updateLive((old) => ({
           ...old,
           tools: old.tools.map((tool) =>
             tool.id === event.call_id
@@ -1423,16 +1619,28 @@ function SessionChat({
               : tool,
           ),
         }));
-      } else if (
-        event.type === "pending_change_created" ||
-        event.type === "pending_change_updated"
-      ) {
-        setPending((old) => [
-          ...old.filter((item) => item.id !== event.change.id),
-          { id: event.change.id, title: event.change.title || "待审建议" },
+      } else if (event.type === "steer_consumed") {
+        if (consumedSteers.current.has(event.message_id)) return;
+        consumedSteers.current.add(event.message_id);
+        const previous = liveRef.current;
+        setBridges((old) => [
+          ...old,
+          {
+            messageId: event.message_id,
+            turn: previous.runId === event.run_id ? previous : emptyTurn(),
+          },
         ]);
+        updateLive(() => ({ ...emptyTurn(), runId: event.run_id }));
+        alterSubmissions(draftKey, (item) =>
+          item.id === event.message_id ? { ...item, status: "consumed" } : item,
+        );
+        void refresh();
+      } else if (event.type === "steer_discarded") {
+        alterSubmissions(draftKey, (item) =>
+          item.id === event.message_id ? { ...item, status: "unprocessed" } : item,
+        );
       } else if (event.type === "waiting_user" || event.type === "run_done") {
-        setEventRunning(false);
+        setEventRunning("");
         if (event.type === "waiting_user") {
           setLiveQuestion({
             runId: event.run_id,
@@ -1447,7 +1655,7 @@ function SessionChat({
         void refresh();
       }
     },
-    [refresh, session.id],
+    [draftKey, refresh, refreshPending, sessionId],
   );
   useEvents(receive);
 
@@ -1458,8 +1666,13 @@ function SessionChat({
   const latest = runs[0];
   const persistedWaiting = active?.status === "waiting_user" ? active : undefined;
   const waiting = liveQuestion?.runId || persistedWaiting?.id;
-  const running = !waiting && (eventRunning || active?.status === "running");
-  const locked = Boolean(active) || Boolean(waiting) || eventRunning || busy;
+  const running = waiting
+    ? undefined
+    : eventRunning || (active?.status === "running" ? active.id : undefined);
+  const locked = Boolean(active || waiting || running || busy || submitting || loading);
+  useEffect(() => {
+    onActivity(sessionId, { running, waiting, loading: busy || loading });
+  }, [busy, loading, onActivity, running, sessionId, waiting]);
   let question: z.infer<typeof questionSchema> | null = liveQuestion;
   if (!question && persistedWaiting?.pending_question_json) {
     try {
@@ -1469,36 +1682,18 @@ function SessionChat({
       /* Malformed question falls back to generic prompt. */
     }
   }
-  const effectiveModel = modelId === "default" ? defaultModelId : modelId;
-  const availableModel = models.some((model) => model.id === effectiveModel && model.enabled);
-
-  const effectiveVisibility =
-    session.visibility_scope === "global" || pendingGlobal ? "global" : "local";
-
-  const candidates = useMemo(
-    () => buildReferenceCandidates(chapters, entries, effectiveVisibility),
-    [chapters, entries, effectiveVisibility],
-  );
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
-  const liveSteps: ProcessStep[] = [];
-  if (live.reasoning) {
-    liveSteps.push({ kind: "reasoning", id: "live-reasoning", text: live.reasoning });
+  const recordedIds = new Set(messages.map((message) => message.id));
+  const outgoing = submissions.filter((item) => item.kind === "steer" && !recordedIds.has(item.id));
+  const hasLiveStream = Boolean(
+    live.text || live.reasoning || live.tools.some((tool) => tool.status === "running"),
+  );
+  const changesByRun = new Map<string, PendingChange[]>();
+  const unmatchedChanges: PendingChange[] = [];
+  for (const item of pending) {
+    if (!item.run_id) unmatchedChanges.push(item);
+    else changesByRun.set(item.run_id, [...(changesByRun.get(item.run_id) ?? []), item]);
   }
-  for (const tool of live.tools) {
-    if (tool.status === "running") {
-      liveSteps.push({
-        kind: "tool",
-        callId: tool.id,
-        name: tool.name,
-        args: "",
-        result: "",
-        isError: false,
-        done: false,
-      });
-    }
-  }
-  const showLiveStream = Boolean(live.text) || liveSteps.length > 0;
-  const liveDuration = live.reasoningDurationMs > 0 ? live.reasoningDurationMs : liveElapsedMs;
 
   async function perform(action: () => Promise<void>) {
     setBusy(true);
@@ -1512,86 +1707,30 @@ function SessionChat({
     }
   }
 
-  async function send() {
-    if (!text.trim() || locked) return;
-    const sent = text;
-    const sentRefs = serializeReferences(references);
-    await perform(async () => {
-      await flushCreativeDocuments(session.book_id);
-      if (pendingGlobal && session.visibility_scope !== "global") {
-        onUpdated(
-          await request(`/sessions/${session.id}`, sessionSchema, {
-            method: "PATCH",
-            body: { visibility_scope: "global" },
-          }),
-        );
-        setPendingGlobal(false);
-      }
-      const run = await request(`/sessions/${session.id}/runs`, runSchema, {
-        method: "POST",
-        body: {
-          text: sent,
-          model_id: modelId === "default" ? null : modelId,
-          ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
-          ...(sentRefs.length > 0 ? { references: sentRefs } : {}),
-          ...(currentFocus
-            ? {
-                current_focus: {
-                  target_type: currentFocus.targetType,
-                  target_id: currentFocus.targetId,
-                },
-              }
-            : {}),
-        },
-      });
-      if (!mounted.current) return;
-      if (currentInput.current.text === sent) {
-        updateText("");
-        if (currentInput.current.references === references) onReferencesChange([]);
-      }
-      setRuns((old) => {
-        const next = [run, ...old.filter((item) => item.id !== run.id)];
-        onRunsChangeRef.current(next);
-        return next;
-      });
-      await refresh();
-    });
-  }
-
-  async function reply() {
-    if (!waiting || !answer.trim()) return;
-    const sent = answer;
-    await perform(async () => {
-      await flushCreativeDocuments(session.book_id);
-      const run = await request(`/runs/${waiting}/answer`, runSchema, {
-        method: "POST",
-        body: {
-          text: sent,
-          ...(modelId === "default" ? {} : { model_id: modelId }),
-          ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
-        },
-      });
-      if (!mounted.current) return;
-      setLiveQuestion(null);
-      setAnswer((current) => (current === sent ? "" : current));
-      setRuns((old) => {
-        const next = [run, ...old.filter((item) => item.id !== waiting && item.id !== run.id)];
-        onRunsChangeRef.current(next);
-        return next;
-      });
-      await refresh();
-    });
-  }
-
-  function handleRollback(messageId: string) {
+  function handleRollback() {
+    if (!rollback || locked) return;
+    // A different tab might have edited the draft while confirmation was open.
+    if (getChatDraft(draftKey).revision !== rollback.revision) {
+      setRollback(null);
+      setError("草稿已修改。请检查当前草稿，再确认回滚。");
+      return;
+    }
+    setRollback(null);
     void perform(async () => {
-      const result = await request(`/sessions/${session.id}/rollback`, rollbackSchema, {
+      const result = await request("/sessions/" + sessionId + "/rollback", rollbackSchema, {
         method: "POST",
-        body: { message_id: messageId },
+        body: { message_id: rollback.messageId },
       });
+      const restored = {
+        text: result.user_text ?? "",
+        references: result.references.map((ref, index) =>
+          fromHistoricalReference(ref, rollback.messageId + ":" + index),
+        ),
+      };
+      restoreRollback(draftKey, restored, rollback.revision);
       if (!mounted.current) return;
-      if (result.user_text) updateText(result.user_text);
       await refresh();
+      void refreshPending();
       window.setTimeout(() => inputRef.current?.focus(), 0);
     });
   }
@@ -1621,162 +1760,154 @@ function SessionChat({
           重新载入对话
         </Button>
       )}
-      <div
-        className="chat-history"
-        aria-label="对话历史"
-        ref={historyElement}
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          followOutput.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight < 80;
-        }}
-      >
-        {loading ? (
-          <p className="muted">正在载入对话…</p>
-        ) : (
-          turns.length === 0 && !showLiveStream && <EmptyState title="暂无消息" />
-        )}
-        {turns.map((turn) => (
-          <TurnView
-            key={turn.id}
-            turn={turn}
-            locked={locked}
-            onRollback={handleRollback}
-            onFork={handleFork}
-          />
-        ))}
-        {showLiveStream && (
-          <article className="message message-assistant stream" aria-label="正在生成">
-            <ProcessDisclosure
-              steps={liveSteps}
-              durationMs={liveDuration}
-              streaming={running && !live.text}
-              defaultOpen={!live.text}
-            />
-            {live.text && <Markdown content={live.text} className="message-markdown" />}
-          </article>
-        )}
-        {pending.length > 0 && (
-          <div className="stack">
-            <span className="section-title">待审建议</span>
-            {pending.map((item) => (
-              <Button key={item.id} onClick={() => onPending(item.id)}>
-                {item.title} · 去审阅
-              </Button>
-            ))}
-          </div>
-        )}
-        {notice && !(latest?.status === "failed" && latest.error) && (
-          <p className="chat-notice" role="status">
-            {notice}
-          </p>
-        )}
-        {latest?.status === "failed" && latest.error && <Alert>{latest.error.message}</Alert>}
-        {waiting && (
-          <section className="question-card stack" aria-label="等待你的决定">
-            <Badge tone="warning">需要你的决定</Badge>
-            <Markdown content={question?.question || "请选择或输入你的想法以继续。"} />
-            {question && question.options.length > 0 && (
-              <div className="row">
-                {question.options.map((option, index) => (
-                  <Button key={index} onClick={() => setAnswer(option)}>
-                    {option}
-                  </Button>
-                ))}
+      <div className="chat-history-frame">
+        <div
+          className="chat-history"
+          aria-label="对话历史"
+          ref={historyElement}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            followOutput.current =
+              element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+            setAwayFromBottom(!followOutput.current);
+          }}
+        >
+          {loading ? (
+            <p className="muted">正在载入对话…</p>
+          ) : (
+            turns.length === 0 &&
+            !hasLiveStream &&
+            outgoing.length === 0 && <EmptyState title="暂无消息" />
+          )}
+          {turns.map((turn, index) => (
+            <div key={turn.id} className="chat-history-item">
+              <TurnView
+                turn={turn}
+                locked={locked}
+                onRollback={(messageId) =>
+                  setRollback({ messageId, revision: getChatDraft(draftKey).revision })
+                }
+                onFork={handleFork}
+              />
+              {turn.runId && turns[index + 1]?.runId !== turn.runId && (
+                <PendingLinks changes={changesByRun.get(turn.runId) ?? []} onPending={onPending} />
+              )}
+            </div>
+          ))}
+          {bridges
+            .filter((bridge) => !recordedIds.has(bridge.messageId))
+            .map((bridge) => (
+              <div key={bridge.messageId}>
+                <LiveStream
+                  turn={bridge.turn}
+                  duration={bridge.turn.reasoningDurationMs}
+                  running={false}
+                />
+                {outgoing
+                  .filter((item) => item.id === bridge.messageId)
+                  .map((item) => (
+                    <SteeringBubble key={item.id} item={item} onRestore={onRestoreSteering} />
+                  ))}
               </div>
-            )}
-            <Textarea
-              label="你的想法"
-              value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
-              rows={3}
-            />
-            <Button
-              variant="primary"
-              disabled={busy || !answer.trim()}
-              onClick={() => {
-                void reply();
-              }}
-            >
-              继续对话
-            </Button>
-          </section>
+            ))}
+          <LiveStream
+            turn={live}
+            duration={live.reasoningDurationMs || liveElapsedMs}
+            running={Boolean(running)}
+          />
+          {outgoing
+            .filter((item) => !bridges.some((bridge) => bridge.messageId === item.id))
+            .map((item) => (
+              <SteeringBubble key={item.id} item={item} onRestore={onRestoreSteering} />
+            ))}
+          <PendingLinks
+            changes={[
+              ...unmatchedChanges,
+              ...[...changesByRun.entries()]
+                .filter(([id]) => !turns.some((turn) => turn.runId === id))
+                .flatMap(([, changes]) => changes),
+            ]}
+            onPending={onPending}
+          />
+          {pendingError && <Alert>无法载入待审建议：{pendingError}</Alert>}
+          {recovery && (
+            <section className="question-card stack" aria-label="已回滚的提问">
+              <Alert>回滚已完成。草稿刚刚被修改，下方保留了回滚的内容。</Alert>
+              <p className="message-user-text">{recovery.text}</p>
+              <HistoricalReferences references={recovery.references} />
+              <CopyButton content={recovery.text} />
+              <Button
+                variant="secondary"
+                size="compact"
+                onClick={() => {
+                  restoreRollback(draftKey, recovery, draft.revision);
+                  window.setTimeout(() => inputRef.current?.focus(), 0);
+                }}
+              >
+                {draft.text || draft.references.length ? "用回滚内容替换当前草稿" : "恢复为草稿"}
+              </Button>
+            </section>
+          )}
+          {notice && !(latest?.status === "failed" && latest.error) && (
+            <p className="chat-notice" role="status">
+              {notice}
+            </p>
+          )}
+          {latest?.status === "failed" && latest.error && <Alert>{latest.error.message}</Alert>}
+          {waiting && (
+            <section className="question-card stack" aria-label="等待你的决定">
+              <Badge tone="warning">需要你的决定</Badge>
+              <Markdown content={question?.question || "请选择或输入你的想法以继续。"} />
+              {question && question.options.length > 0 && (
+                <div className="row">
+                  {question.options.map((option, index) => (
+                    <Button
+                      key={index}
+                      disabled={submitting}
+                      onClick={() => onAnswerOption(option)}
+                    >
+                      {option}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+        {awayFromBottom && (
+          <Button
+            variant="secondary"
+            size="small-icon"
+            className="chat-back-to-bottom"
+            title="回到底部"
+            aria-label="回到底部"
+            onClick={() => {
+              const element = historyElement.current;
+              if (element) element.scrollTop = element.scrollHeight;
+              followOutput.current = true;
+              setAwayFromBottom(false);
+            }}
+          >
+            <ArrowDown size={15} />
+          </Button>
         )}
       </div>
-      <ComposerArea
-        text={text}
-        onTextChange={updateText}
-        mode={session.mode}
-        onModeChange={(nextMode) => {
-          void perform(async () =>
-            onUpdated(
-              await request(`/sessions/${session.id}`, sessionSchema, {
-                method: "PATCH",
-                body: { mode: nextMode },
-              }),
-            ),
-          );
+      <Dialog
+        title="回滚提问"
+        open={rollback !== null}
+        onOpenChange={(open) => {
+          if (!open) setRollback(null);
         }}
-        modelId={modelId}
-        onModelChange={onModelChange}
-        models={models}
-        reasoningEffort={reasoningEffort}
-        onReasoningEffortChange={onReasoningEffortChange}
-        visibilityScope={effectiveVisibility}
-        onVisibilityChange={(nextScope) => {
-          if (session.visibility_scope === "global") return;
-          setPendingGlobal(nextScope === "global");
-        }}
-        visibilityPermanent={session.visibility_scope === "global"}
-        visibilityHint={
-          pendingGlobal && session.visibility_scope !== "global"
-            ? "发送下条消息后将永久切换为全局资料范围（不可退回），发送前可点击切回仅公开"
-            : undefined
-        }
-        references={references}
-        onReferencesChange={onReferencesChange}
-        currentFocus={currentFocus}
-        onDismissFocus={onDismissFocus}
-        candidates={candidates}
-        running={running}
-        waiting={Boolean(waiting)}
-        locked={locked}
-        busy={busy}
-        availableModel={availableModel}
-        inputRef={inputRef}
-        onSend={() => void send()}
-        onSteer={() => {
-          const id = active?.id || live.runId;
-          if (!id) return;
-          const sent = text;
-          void perform(async () => {
-            await flushCreativeDocuments(session.book_id);
-            await request(
-              `/runs/${id}/steer`,
-              z.object({ run_id: z.string(), status: z.string() }),
-              {
-                method: "POST",
-                body: { text: sent },
-              },
-            );
-            if (mounted.current && currentInput.current.text === sent) updateText("");
-          });
-        }}
-        runStatusText={waiting ? "等待你的决定" : running ? "正在生成…" : undefined}
-        canCancel={Boolean(active || eventRunning || waiting)}
-        onCancel={() => {
-          const id = waiting || active?.id || live.runId;
-          if (!id) return;
-          void perform(async () => {
-            await request(`/runs/${id}/cancel`, runSchema, { method: "POST" });
-            setEventRunning(false);
-            setLiveQuestion(null);
-            setFinishedIds((old) => [...old.filter((item) => item !== id), id]);
-            setLive(emptyTurn());
-            await refresh();
-          });
-        }}
-      />
+      >
+        <p>此操作会删除这条提问及之后的消息，并把提问和引用放回输入区。</p>
+        {(draft.text || draft.references.length > 0) && <p>当前还未发送的草稿也会被替换。</p>}
+        <div className="dialog-actions">
+          <Button onClick={() => setRollback(null)}>取消</Button>
+          <Button variant="danger" disabled={locked} onClick={handleRollback}>
+            确认回滚
+          </Button>
+        </div>
+      </Dialog>
     </>
   );
 }
@@ -1785,9 +1916,11 @@ type ChatPanelProps = {
   bookId: string;
   chapters?: Chapter[];
   entries?: Entry[];
-  currentFocus?: FocusTarget | null;
-  pendingExcerpt?: { seq: number; item: ExcerptReferenceInput } | null;
+  currentDocument?: ChatDocument | null;
+  pendingExcerpt?: { bookId: string; seq: number; item: ExcerptReferenceInput } | null;
+  onExcerptConsumed?: (seq: number) => void;
   onPending: (id: string) => void;
+  onSettings?: () => void;
   expanded?: boolean;
   toolbarStart?: ReactNode;
   sidebarTarget?: HTMLElement | null;
@@ -1797,22 +1930,23 @@ function BookChat({
   bookId,
   chapters = [],
   entries = [],
-  currentFocus = null,
+  currentDocument = null,
   pendingExcerpt = null,
+  onExcerptConsumed,
   onPending,
+  onSettings,
   expanded = false,
   toolbarStart,
   sidebarTarget,
 }: ChatPanelProps) {
-  const draftKey = `inkwell:chat-draft:b:${bookId}`;
+  const bookDraftKey = chatDraftKey("b", bookId);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState("");
   const [sortBy, setSortBy] = useState<"updated" | "title">("updated");
   const [sessionFilter, setSessionFilter] = useState("");
   const [drafting, setDrafting] = useState(false);
-  const [draftText, setDraftText] = useState(() => readDraft(draftKey));
   const [draftMode, setDraftMode] = useState<Session["mode"]>("discuss");
-  const [draftModelId, setDraftModelId] = useState("default");
+  const [modelId, setModelId] = useState("default");
   const [reasoningEffort, setReasoningEffort] = useState(() => {
     try {
       return localStorage.getItem(REASONING_EFFORT_KEY) ?? "default";
@@ -1821,9 +1955,24 @@ function BookChat({
     }
   });
   const [draftVisibility, setDraftVisibility] = useState<Session["visibility_scope"]>("local");
-  const [draftRefs, setDraftRefs] = useState<EntityReferenceItem[]>([]);
-  const [refsBySession, setRefsBySession] = useState<Record<string, EntityReferenceItem[]>>({});
-  const [dismissedFocusKey, setDismissedFocusKey] = useState("");
+  const [pendingGlobal, setPendingGlobal] = useState<Record<string, boolean>>({});
+  const [pickerFilter, setPickerFilter] = useState("");
+  const focusPickerSearch = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return;
+    const timer = window.setTimeout(() => input.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const [activity, setActivity] = useState<Record<string, RunActivity>>({});
+  const [postedRuns, setPostedRuns] = useState<Record<string, Run>>({});
+  const [sendErrors, setSendErrors] = useState<Record<string, string>>({});
+  const [sending, setSending] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
+  const ownedDrafts = useRef(new Map<string, string>());
+  const actionGeneration = useRef(0);
+  const [restoration, setRestoration] = useState<{ item: Submission; revision: string } | null>(
+    null,
+  );
+  const [acting, setActing] = useState(false);
   const lastExcerptSeq = useRef(0);
   const [runsBySession, setRunsBySession] = useState<Record<string, Run[]>>({});
   const [compactionsBySession, setCompactionsBySession] = useState<Record<string, Compaction[]>>(
@@ -1853,21 +2002,6 @@ function BookChat({
       /* Optional preference. */
     }
   }, []);
-
-  const draftInput = useRef({ text: draftText, references: draftRefs });
-  draftInput.current = { text: draftText, references: draftRefs };
-  const [createdDraft, setCreatedDraft] = useState<{ id: string; text: string } | null>(null);
-  useEffect(() => {
-    if (createdDraft && sessionId !== createdDraft.id) setCreatedDraft(null);
-  }, [createdDraft, sessionId]);
-  const updateDraftText = useCallback(
-    (value: string) => {
-      draftInput.current.text = value;
-      setDraftText(value);
-      writeDraft(draftKey, value);
-    },
-    [draftKey],
-  );
 
   const focusComposer = useCallback(() => {
     window.setTimeout(() => composerInputRef.current?.focus(), 0);
@@ -1948,70 +2082,88 @@ function BookChat({
 
   const selected = sessions.find((session) => session.id === sessionId);
   const editingSession = sessions.find((session) => session.id === editingId);
+  const draftKey = selected ? chatDraftKey("s", selected.id) : bookDraftKey;
+  const { draft, submissions, problem: draftProblem } = useChatDraft(draftKey);
+  const retry = submissions.find(
+    (item) => item.kind !== "steer" && item.dispatched && item.revision === draft.revision,
+  );
+  const superseded = submissions.filter(
+    (item) =>
+      item.kind !== "steer" &&
+      item.revision !== draft.revision &&
+      (item.status === "failed" || (item.status === "sending" && !sending.has(draftKey))),
+  );
+  const submissionError = submissions.find(
+    (item) => item.kind !== "steer" && item.status === "failed" && item.revision === draft.revision,
+  )?.error;
+  const selectedActivity = selected ? activity[selected.id] : undefined;
   const selectedRuns = selected ? runsBySession[selected.id] : undefined;
   const selectedCompactions = selected ? compactionsBySession[selected.id] : undefined;
-  const selectedRefs = selected ? (refsBySession[selected.id] ?? []) : [];
-
-  const currentFocusKey = currentFocus ? `${currentFocus.targetType}:${currentFocus.targetId}` : "";
-  useEffect(() => {
-    setDismissedFocusKey("");
-  }, [currentFocusKey, sessionId]);
-
-  useEffect(() => {
-    if (!pendingExcerpt || pendingExcerpt.seq <= lastExcerptSeq.current) return;
-    lastExcerptSeq.current = pendingExcerpt.seq;
-    const item = pendingExcerpt.item;
-    const entryItem: EntityReferenceItem = {
-      key: `excerpt:${item.targetType}:${item.targetId}:${pendingExcerpt.seq}`,
-      targetType: item.targetType,
-      targetId: item.targetId,
-      title: item.title,
-      label: item.label,
-      selectedText: item.selectedText,
-      startLine: item.startLine,
-      endLine: item.endLine,
-    };
-    if (selected) {
-      setRefsBySession((old) => ({
-        ...old,
-        [selected.id]: [...(old[selected.id] ?? []), entryItem],
-      }));
-    } else {
-      setDraftRefs((old) => [...old, entryItem]);
-    }
-    focusComposer();
-  }, [pendingExcerpt, selected, focusComposer]);
-
-  function resolveVisibleFocus(
-    scope: Session["visibility_scope"],
-    refs: EntityReferenceItem[],
-  ): FocusTarget | null {
-    if (!currentFocus || currentFocusKey === dismissedFocusKey) return null;
-    if (scope === "local" && currentFocus.visibility === "global") return null;
-    if (
-      refs.some(
-        (ref) =>
-          !ref.selectedText &&
-          ref.targetType === currentFocus.targetType &&
-          ref.targetId === currentFocus.targetId,
-      )
-    ) {
-      return null;
-    }
-    return currentFocus;
-  }
-
-  const activeSessionFocus = selected
-    ? resolveVisibleFocus(selected.visibility_scope, selectedRefs)
-    : null;
-  const draftFocus = !selected ? resolveVisibleFocus(draftVisibility, draftRefs) : null;
-
-  const draftCandidates = useMemo(
-    () => buildReferenceCandidates(chapters, entries, draftVisibility),
-    [chapters, entries, draftVisibility],
+  const running = selectedActivity?.running;
+  const waiting = selectedActivity?.waiting;
+  const submitting = sending.has(draftKey);
+  const historyBusy = Boolean(selected && (!selectedActivity || selectedActivity.loading));
+  const optionsLocked = busy || submitting || historyBusy || acting || Boolean(running || waiting);
+  const effectiveVisibility = selected
+    ? selected.visibility_scope === "global" || pendingGlobal[selected.id]
+      ? "global"
+      : "local"
+    : draftVisibility;
+  const candidates = useMemo(
+    () => buildReferenceCandidates(chapters, entries, effectiveVisibility, currentDocument),
+    [chapters, entries, effectiveVisibility, currentDocument],
   );
 
+  const updateRuns = useCallback((id: string, runs: Run[]) => {
+    setRunsBySession((old) => ({ ...old, [id]: runs }));
+  }, []);
+  const updateActivity = useCallback((id: string, next: RunActivity) => {
+    setActivity((old) => ({ ...old, [id]: next }));
+  }, []);
+  const updateCompactions = useCallback((id: string, compactions: Compaction[]) => {
+    setCompactionsBySession((old) => ({ ...old, [id]: compactions }));
+  }, []);
+
+  function updateDraft(next: Pick<Draft, "text" | "references">) {
+    if (setChatDraft(draftKey, next, draft.revision)) {
+      ownedDrafts.current.set(draftKey, getChatDraft(draftKey).revision);
+    }
+  }
+
+  function updateText(text: string) {
+    updateDraft({ ...draft, text });
+  }
+
+  useEffect(() => {
+    if (
+      !loaded ||
+      !pendingExcerpt ||
+      pendingExcerpt.bookId !== bookId ||
+      pendingExcerpt.seq <= lastExcerptSeq.current
+    )
+      return;
+    const item = pendingExcerpt.item;
+    const current = getChatDraft(draftKey);
+    if (
+      setChatDraft(
+        draftKey,
+        {
+          ...current,
+          references: [...current.references, { ...item, key: chatUuid() }],
+        },
+        current.revision,
+      )
+    ) {
+      lastExcerptSeq.current = pendingExcerpt.seq;
+      ownedDrafts.current.set(draftKey, getChatDraft(draftKey).revision);
+      onExcerptConsumed?.(pendingExcerpt.seq);
+      focusComposer();
+    }
+  }, [pendingExcerpt, draftKey, focusComposer, bookId, onExcerptConsumed, loaded]);
+
   function openNewBlankChat() {
+    actionGeneration.current += 1;
+    setRestoration(null);
     setError("");
     setDrafting(true);
     setSessionId("");
@@ -2019,6 +2171,8 @@ function BookChat({
   }
 
   function selectExistingSession(id: string) {
+    actionGeneration.current += 1;
+    setRestoration(null);
     setError("");
     setDrafting(false);
     setSessionId(id);
@@ -2081,85 +2235,205 @@ function BookChat({
     }
   }
 
-  async function sendBlankDraft() {
-    if (!draftText.trim() || busy) return;
-    const sent = draftText;
-    const sentRefs = serializeReferences(draftRefs);
-    const sentFocus = draftFocus;
-    setBusy(true);
-    setError("");
-    let createdSession: Session | null = null;
+  function changeSending(key: string, active: boolean) {
+    if (active) inFlight.current.add(key);
+    else inFlight.current.delete(key);
+    if (mounted.current) setSending(new Set(inFlight.current));
+  }
+
+  function showSendError(key: string, message: string) {
+    if (mounted.current) setSendErrors((old) => ({ ...old, [key]: message }));
+  }
+
+  function addSession(session: Session) {
+    // Ignore responses from list fetches that predate this new session.
+    sequence.current += 1;
+    setSessions((old) => [session, ...old.filter((item) => item.id !== session.id)]);
+  }
+
+  function markPosted(run: Run) {
+    setPostedRuns((old) => ({ ...old, [run.session_id]: run }));
+    setRunsBySession((old) => ({
+      ...old,
+      [run.session_id]: [run, ...(old[run.session_id] ?? []).filter((item) => item.id !== run.id)],
+    }));
+  }
+
+  async function send() {
+    if (inFlight.current.has(draftKey) || acting || busy || historyBusy) return;
+    const snapshot = getChatDraft(draftKey);
+    if (!snapshot.text.trim() || (!retry && !running && !waiting && !availableModel)) return;
+    if (snapshot.revision !== draft.revision) {
+      showSendError(draftKey, "草稿已在另一处修改，请检查最新内容后再发送。");
+      return;
+    }
+
+    const generation = actionGeneration.current;
+    let session = selected;
+    let destination = draftKey;
+    // Only a command that reached the wire can pin a retry to its original route.
+    const kind = retry?.kind ?? (running ? "steer" : waiting ? "answer" : "start");
+    const runId = retry ? retry.runId : running || waiting;
+    let submission =
+      kind === "steer" ? reserveSubmission(destination, snapshot, kind, runId) : undefined;
+    let dispatched = false;
+    changeSending(draftKey, true);
+    showSendError(draftKey, "");
+    let stage = "同步正文";
     try {
       await flushCreativeDocuments(bookId);
-      createdSession = await request(`/books/${bookId}/sessions`, sessionSchema, {
-        method: "POST",
-        body: {
-          title: "",
-          mode: draftMode,
-          visibility_scope: draftVisibility,
-        },
-      });
-      const run = await request(`/sessions/${createdSession.id}/runs`, runSchema, {
-        method: "POST",
-        body: {
-          text: sent,
-          model_id: draftModelId === "default" ? null : draftModelId,
-          ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
-          ...(sentRefs.length > 0 ? { references: sentRefs } : {}),
-          ...(sentFocus
-            ? {
-                current_focus: {
-                  target_type: sentFocus.targetType,
-                  target_id: sentFocus.targetId,
-                },
-              }
-            : {}),
-        },
-      });
-      if (!mounted.current) return;
-      const remainingDraft = draftInput.current.text;
-      if (remainingDraft !== sent)
-        writeDraft(`inkwell:chat-draft:s:${createdSession.id}`, remainingDraft);
-      setCreatedDraft({
-        id: createdSession.id,
-        text: remainingDraft === sent ? "" : remainingDraft,
-      });
-      if (remainingDraft !== sent || draftInput.current.references !== draftRefs) {
-        setRefsBySession((old) => ({
-          ...old,
-          [createdSession!.id]: draftInput.current.references,
-        }));
-      }
-      updateDraftText("");
-      setDraftRefs([]);
-      setDrafting(false);
-      setRunsBySession((old) => ({ ...old, [createdSession!.id]: [run] }));
-      setSessions((old) => [createdSession!, ...old]);
-      setSessionId(createdSession.id);
-      await refresh();
-    } catch (reason) {
-      if (mounted.current) {
-        if (createdSession) {
-          const failedSessionId = createdSession.id;
-          const unsentText = draftInput.current.text;
-          writeDraft(`inkwell:chat-draft:s:${failedSessionId}`, unsentText);
-          setCreatedDraft({ id: failedSessionId, text: unsentText });
-          setRefsBySession((old) => ({ ...old, [failedSessionId]: draftInput.current.references }));
-          setSessions((old) => [
-            createdSession!,
-            ...old.filter((item) => item.id !== failedSessionId),
-          ]);
-          updateDraftText("");
-          setDraftRefs([]);
-          setDrafting(false);
-          setSessionId(createdSession.id);
-          await refresh();
+      if (!session) {
+        stage = "创建对话";
+        session = await request("/books/" + bookId + "/sessions", sessionSchema, {
+          method: "POST",
+          body: { title: "", mode: draftMode, visibility_scope: draftVisibility },
+        });
+        destination = chatDraftKey("s", session.id);
+        const stayedOnDraft = mounted.current && actionGeneration.current === generation;
+        // A newly activated conversation inherits the currently visible draft. If
+        // the user has navigated away, only move the submitted snapshot.
+        const latest = getChatDraft(draftKey);
+        const migrating =
+          stayedOnDraft && ownedDrafts.current.get(draftKey) === latest.revision
+            ? latest
+            : snapshot;
+        transferChatDraft(draftKey, destination, migrating);
+        changeSending(destination, true);
+        if (mounted.current) {
+          addSession(session);
+          if (stayedOnDraft) {
+            draftingRef.current = false;
+            setDrafting(false);
+            setSessionId(session.id);
+          }
         }
-        setError(errorText(reason));
+      } else if (
+        kind === "start" &&
+        session.visibility_scope !== "global" &&
+        pendingGlobal[session.id]
+      ) {
+        stage = "开启全局资料";
+        const updated = await request("/sessions/" + session.id, sessionSchema, {
+          method: "PATCH",
+          body: { visibility_scope: "global" },
+        });
+        if (mounted.current) {
+          setSessions((old) => old.map((item) => (item.id === updated.id ? updated : item)));
+          setPendingGlobal((old) => ({ ...old, [updated.id]: false }));
+        }
       }
+      submission = reserveSubmission(destination, snapshot, kind, runId, true);
+      dispatched = true;
+      const { id: messageId } = submission;
+      stage = kind === "steer" ? "插话" : kind === "answer" ? "继续对话" : "发送";
+      const body = {
+        text: snapshot.text,
+        message_id: messageId,
+        references: serializeReferences(snapshot.references),
+      };
+      if (kind === "steer") {
+        const accepted = await request("/runs/" + runId + "/steer", steerResponseSchema, {
+          method: "POST",
+          body,
+        });
+        alterSubmissions(destination, (item) =>
+          item.id === accepted.message_id && item.status === "sending"
+            ? { ...item, status: accepted.status }
+            : item,
+        );
+        finishChatDraft(destination, snapshot);
+      } else {
+        const run = await request(
+          kind === "answer" ? "/runs/" + runId + "/answer" : "/sessions/" + session.id + "/runs",
+          runSchema,
+          {
+            method: "POST",
+            body: {
+              ...body,
+              ...(kind === "answer" && modelId === "default"
+                ? {}
+                : { model_id: modelId === "default" ? null : modelId }),
+              ...(reasoningEffort === "default" ? {} : { reasoning_effort: reasoningEffort }),
+            },
+          },
+        );
+        reconcileSubmissions(destination, new Set([messageId]));
+        if (mounted.current) markPosted(run);
+      }
+    } catch (reason) {
+      const detail = stage + "失败：" + errorText(reason);
+      const failed = submission ?? reserveSubmission(destination, snapshot, kind, runId);
+      // A definitive rejection can be submitted under the current run state next time.
+      const notAccepted =
+        dispatched &&
+        reason instanceof ApiError &&
+        reason.status >= 400 &&
+        reason.status < 500 &&
+        reason.status !== 408;
+      alterSubmissions(destination, (item) =>
+        item.id === failed.id && item.status === "sending"
+          ? {
+              ...item,
+              status: "failed",
+              dispatched: item.dispatched && !notAccepted,
+              error: detail,
+            }
+          : item,
+      );
     } finally {
-      if (mounted.current) setBusy(false);
+      changeSending(draftKey, false);
+      if (destination !== draftKey) changeSending(destination, false);
     }
+  }
+
+  async function runAction(action: () => Promise<void>) {
+    if (acting || submitting) return;
+    setActing(true);
+    showSendError(draftKey, "");
+    try {
+      await action();
+    } catch (reason) {
+      showSendError(draftKey, errorText(reason));
+    } finally {
+      if (mounted.current) setActing(false);
+    }
+  }
+
+  function cancel() {
+    const id = waiting || running;
+    if (!id) return;
+    void runAction(async () => {
+      const run = await request("/runs/" + id + "/cancel", runSchema, { method: "POST" });
+      if (mounted.current) markPosted(run);
+    });
+  }
+
+  function changeMode(mode: Session["mode"]) {
+    if (!selected) {
+      setDraftMode(mode);
+      return;
+    }
+    void runAction(async () => {
+      const updated = await request("/sessions/" + selected.id, sessionSchema, {
+        method: "PATCH",
+        body: { mode },
+      });
+      if (mounted.current)
+        setSessions((old) => old.map((item) => (item.id === updated.id ? updated : item)));
+    });
+  }
+
+  function restoreToDraft(item: Submission, revision: string) {
+    if (restoreSubmissionDraft(draftKey, item, revision)) {
+      ownedDrafts.current.set(draftKey, item.revision);
+      focusComposer();
+    }
+    setRestoration(null);
+  }
+
+  function offerRestore(item: Submission) {
+    if (draft.text || draft.references.length) setRestoration({ item, revision: draft.revision });
+    else restoreToDraft(item, draft.revision);
   }
 
   async function compactSession() {
@@ -2182,10 +2456,16 @@ function BookChat({
     }
   }
 
-  const effectiveDraftModel = draftModelId === "default" ? defaultModelId : draftModelId;
-  const availableDraftModel = models.some(
-    (model) => model.id === effectiveDraftModel && model.enabled,
-  );
+  const effectiveModel = modelId === "default" ? defaultModelId : modelId;
+  const availableModel = models.some((model) => model.id === effectiveModel && model.enabled);
+  const pickerQuery = pickerFilter.trim().toLowerCase();
+  const pickerSessions = pickerQuery
+    ? sortedSessions.filter((item) =>
+        ((item.title || "新对话") + " " + modeLabels[item.mode])
+          .toLowerCase()
+          .includes(pickerQuery),
+      )
+    : sortedSessions;
 
   const hasUsageData = Boolean(
     selected &&
@@ -2395,16 +2675,54 @@ function BookChat({
             <div className="chat-title-menu">
               {sortedSessions.length > 0 ? (
                 <Menu label={selected ? selected.title || "新对话" : "新对话"} align="start">
-                  {sortedSessions.map((session) => (
-                    <MenuItem key={session.id} onSelect={() => selectExistingSession(session.id)}>
-                      <Check
-                        size={14}
-                        className={session.id === sessionId ? "opacity-100" : "opacity-0"}
-                      />
-                      {session.pinned && <Pin size={12} />}
-                      {session.title || "新对话"}
-                    </MenuItem>
-                  ))}
+                  <div className="chat-picker-search">
+                    <Input
+                      ref={focusPickerSearch}
+                      aria-label="搜索对话"
+                      placeholder="搜索对话…"
+                      value={pickerFilter}
+                      onChange={(event) => setPickerFilter(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) {
+                          event.stopPropagation();
+                          return;
+                        }
+                        if (event.key === "ArrowDown" || event.key === "Enter") {
+                          const first = event.currentTarget
+                            .closest('[role="menu"]')
+                            ?.querySelector<HTMLElement>(".chat-picker-options [role=menuitem]");
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (event.key === "ArrowDown") first?.focus();
+                          else first?.click();
+                        } else if (event.key !== "Escape" && event.key !== "Tab") {
+                          event.stopPropagation();
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="chat-picker-options">
+                    {pickerSessions.map((session) => (
+                      <MenuItem key={session.id} onSelect={() => selectExistingSession(session.id)}>
+                        <Check
+                          size={14}
+                          className={session.id === sessionId ? "opacity-100" : "opacity-0"}
+                        />
+                        {session.pinned && <Pin size={12} />}
+                        <span className="chat-picker-option">
+                          <span>{session.title || "新对话"}</span>
+                          <span className="chat-session-meta">
+                            {formatRelativeTime(session.updated_at || session.created_at) || "刚才"}{" "}
+                            · {modeLabels[session.mode]}
+                            {session.visibility_scope === "global" && <Globe size={11} />}
+                          </span>
+                        </span>
+                      </MenuItem>
+                    ))}
+                    {pickerSessions.length === 0 && (
+                      <p className="directory-empty">没有匹配的对话</p>
+                    )}
+                  </div>
                   {selected && (
                     <>
                       <MenuSeparator />
@@ -2427,6 +2745,29 @@ function BookChat({
                 <span className="chat-empty-title">新对话</span>
               )}
             </div>
+            <button
+              type="button"
+              className={"chat-scope-pill" + (effectiveVisibility === "global" ? " is-global" : "")}
+              disabled={optionsLocked || selected?.visibility_scope === "global"}
+              title={
+                selected?.visibility_scope === "global"
+                  ? "本对话已开启全局资料，不可退回仅公开"
+                  : effectiveVisibility === "global"
+                    ? "发送下一条消息时开启全局资料；点击切回仅公开"
+                    : "当前仅可读取公开资料；点击开启全局资料"
+              }
+              aria-label={effectiveVisibility === "global" ? "全局资料" : "仅公开资料"}
+              onClick={() => {
+                const next = effectiveVisibility === "global" ? "local" : "global";
+                if (selected)
+                  setPendingGlobal((old) => ({ ...old, [selected.id]: next === "global" }));
+                else setDraftVisibility(next);
+              }}
+            >
+              {effectiveVisibility === "global" ? <Globe size={13} /> : <BookOpen size={13} />}
+              <span>{effectiveVisibility === "global" ? "全局" : "仅公开"}</span>
+              {selected?.visibility_scope === "global" && <Lock size={10} />}
+            </button>
             {highContextAlert}
             {usageInfo}
             {canShowCompact && (
@@ -2463,84 +2804,109 @@ function BookChat({
         )}
         <Alert>{error}</Alert>
         {selected ? (
-          <SessionChat
+          <SessionHistory
             key={selected.id}
             session={selected}
-            models={models}
-            defaultModelId={defaultModelId}
-            modelId={draftModelId}
-            onModelChange={setDraftModelId}
-            reasoningEffort={reasoningEffort}
-            onReasoningEffortChange={updateReasoningEffort}
-            chapters={chapters}
-            entries={entries}
-            references={selectedRefs}
-            onReferencesChange={(refs) =>
-              setRefsBySession((old) => ({ ...old, [selected.id]: refs }))
-            }
-            currentFocus={activeSessionFocus}
-            onDismissFocus={() => setDismissedFocusKey(currentFocusKey)}
             initialRuns={runsBySession[selected.id]}
-            initialText={createdDraft?.id === selected.id ? createdDraft.text : undefined}
-            onRunsChange={(records) =>
-              setRunsBySession((old) => ({ ...old, [selected.id]: records }))
-            }
-            onCompactionsChange={(anchors) =>
-              setCompactionsBySession((old) => ({ ...old, [selected.id]: anchors }))
-            }
-            onUpdated={(updated) =>
-              setSessions((old) => old.map((item) => (item.id === updated.id ? updated : item)))
-            }
+            postedRun={postedRuns[selected.id]}
+            onRunsChange={updateRuns}
+            onActivity={updateActivity}
+            onCompactionsChange={updateCompactions}
             onForked={(branch) => {
-              setSessions((old) => [branch, ...old]);
-              setDrafting(false);
-              setSessionId(branch.id);
+              addSession(branch);
+              selectExistingSession(branch.id);
               void refresh();
             }}
             onPending={onPending}
+            onAnswerOption={(option) => {
+              const previous = draft.text.trim();
+              if (!previous) updateText(option);
+              else if (!draft.text.split("\n").includes(option))
+                updateText(draft.text + "\n" + option);
+              focusComposer();
+            }}
+            onRestoreSteering={offerRestore}
+            submitting={submitting || acting}
             inputRef={composerInputRef}
           />
         ) : (
-          <>
-            <div className="chat-history" aria-label="空白对话">
-              {!loaded ? (
-                <EmptyState title="正在载入对话…" />
-              ) : (
-                <EmptyState title="开始一段新对话">
-                  <p className="muted">输入想法即可直接开始，对话标题会自动生成。</p>
-                </EmptyState>
-              )}
-            </div>
-            {loaded && (
-              <ComposerArea
-                text={draftText}
-                onTextChange={updateDraftText}
-                mode={draftMode}
-                onModeChange={setDraftMode}
-                modelId={draftModelId}
-                onModelChange={setDraftModelId}
-                models={models}
-                reasoningEffort={reasoningEffort}
-                onReasoningEffortChange={updateReasoningEffort}
-                visibilityScope={draftVisibility}
-                onVisibilityChange={setDraftVisibility}
-                visibilityPermanent={false}
-                references={draftRefs}
-                onReferencesChange={setDraftRefs}
-                currentFocus={draftFocus}
-                onDismissFocus={() => setDismissedFocusKey(currentFocusKey)}
-                candidates={draftCandidates}
-                running={false}
-                waiting={false}
-                locked={busy || !loaded}
-                busy={busy}
-                availableModel={availableDraftModel}
-                inputRef={composerInputRef}
-                onSend={() => void sendBlankDraft()}
-              />
+          <div className="chat-history" aria-label="空白对话">
+            {!loaded ? (
+              <EmptyState title="正在载入对话…" />
+            ) : (
+              <EmptyState title="开始一段新对话">
+                <p className="muted">输入想法即可直接开始，对话标题会自动生成。</p>
+              </EmptyState>
             )}
+          </div>
+        )}
+        {loaded && (
+          <>
+            {superseded.length > 0 && (
+              <div className="chat-failed-submissions" aria-label="待恢复的消息">
+                {superseded.map((item) => (
+                  <FailedSubmission key={item.id} item={item} onRestore={offerRestore} />
+                ))}
+              </div>
+            )}
+            {draftProblem && <Alert>{draftProblem}</Alert>}
+            <Alert>{sendErrors[draftKey] || submissionError}</Alert>
+            {effectiveVisibility === "global" && selected?.visibility_scope !== "global" && (
+              <p className="chat-scope-warning">发送下一条消息后，本对话将永久开启全局资料。</p>
+            )}
+            <ComposerArea
+              draftKey={draftKey}
+              text={draft.text}
+              onTextChange={updateText}
+              mode={selected?.mode ?? draftMode}
+              onModeChange={changeMode}
+              modelId={modelId}
+              onModelChange={setModelId}
+              models={models}
+              reasoningEffort={reasoningEffort}
+              onReasoningEffortChange={updateReasoningEffort}
+              references={draft.references}
+              onDraftChange={updateDraft}
+              candidates={candidates}
+              running={Boolean(running)}
+              waiting={Boolean(waiting)}
+              locked={optionsLocked}
+              busy={submitting || busy || acting || historyBusy}
+              availableModel={availableModel}
+              inputRef={composerInputRef}
+              onSend={() => void send()}
+              retryLabel={
+                !submitting && retry
+                  ? retry.kind === "answer"
+                    ? "重试回答"
+                    : "重试发送"
+                  : undefined
+              }
+              onSettings={onSettings}
+              runStatusText={waiting ? "等待你的决定" : running ? "正在生成…" : undefined}
+              canCancel={Boolean(running || waiting)}
+              onCancel={cancel}
+            />
           </>
         )}
+        <Dialog
+          title={restoration?.item.kind === "steer" ? "恢复插话内容" : "恢复未发送消息"}
+          open={restoration !== null}
+          onOpenChange={(open) => {
+            if (!open) setRestoration(null);
+          }}
+        >
+          <p>恢复消息及引用会替换当前未发送的草稿。</p>
+          <div className="dialog-actions">
+            <Button onClick={() => setRestoration(null)}>取消</Button>
+            <Button
+              variant="primary"
+              onClick={() => restoration && restoreToDraft(restoration.item, restoration.revision)}
+            >
+              替换草稿
+            </Button>
+          </div>
+        </Dialog>
         <Dialog
           title={
             editing === "clear_all"

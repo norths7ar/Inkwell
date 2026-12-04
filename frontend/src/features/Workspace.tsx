@@ -91,7 +91,7 @@ import {
 } from "../lib/schema";
 import { Editor, type DocumentValue, type EditorHandle } from "./Editor";
 import { PendingPanel } from "./PendingPanel";
-import { ChatPanel, type ExcerptReferenceInput, type FocusTarget } from "./ChatPanel";
+import { ChatPanel, type ExcerptReferenceInput, type ChatDocument } from "./ChatPanel";
 import { RevisionDialog } from "./RevisionDialog";
 import { DocumentTabMenu, type TabCloseAction } from "./DocumentTabMenu";
 import "./workspace.css";
@@ -377,6 +377,7 @@ export function Workspace({
   const [focusPending, setFocusPending] = useState<string | null>(null);
   const excerptSeqRef = useRef(0);
   const [pendingExcerpt, setPendingExcerpt] = useState<{
+    bookId: string;
     seq: number;
     item: ExcerptReferenceInput;
   } | null>(null);
@@ -1749,7 +1750,7 @@ export function Workspace({
     [data.changes, selected],
   );
 
-  const currentFocus: FocusTarget | null = useMemo(() => {
+  const currentDocument: ChatDocument | null = useMemo(() => {
     if (!editing || !selected) return null;
     if (selected.kind === "chapter") {
       const ch = data.chapters.find((item) => item.id === selected.id);
@@ -2852,8 +2853,10 @@ export function Workspace({
                       setSidebarCollapsed(false);
                     }}
                     onQuoteSelection={({ selectedText, startLine, endLine }) => {
+                      if (!bookId) return;
                       setCompanionOpen(true);
                       setPendingExcerpt({
+                        bookId,
                         seq: ++excerptSeqRef.current,
                         item: {
                           targetType: selected.kind,
@@ -3082,8 +3085,12 @@ export function Workspace({
               bookId={bookId}
               chapters={data.chapters}
               entries={data.entries}
-              currentFocus={currentFocus}
+              currentDocument={currentDocument}
+              onSettings={onSettings}
               pendingExcerpt={pendingExcerpt}
+              onExcerptConsumed={(seq) => {
+                setPendingExcerpt((pending) => (pending?.seq === seq ? null : pending));
+              }}
               expanded={route === "discussion"}
               toolbarStart={sidebarToggle}
               sidebarTarget={sessionSidebar}
