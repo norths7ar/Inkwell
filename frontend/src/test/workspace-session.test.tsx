@@ -1,5 +1,6 @@
 import { useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { writeDocumentDraft } from "../lib/documentDrafts";
@@ -35,7 +36,12 @@ vi.mock("../features/Editor", () => ({
   }) => {
     const [initialView] = useState(viewState);
     const [dirty, setDirty] = useState(false);
-    useImperativeHandle(ref, () => ({ dirty, stash: () => true, save: async () => true }));
+    useImperativeHandle(ref, () => ({
+      dirty,
+      stash: () => true,
+      save: async () => true,
+      flush: async () => {},
+    }));
     return (
       <>
         {tabsBar}
@@ -52,7 +58,37 @@ const first = { kind: "chapter", id: "chapter-1" } satisfies { kind: "chapter"; 
 const second = { kind: "chapter", id: "chapter-2" } satisfies { kind: "chapter"; id: string };
 
 describe("工作区会话", () => {
-  it("已关闭文档的草稿仍阻止待审覆盖，清除草稿后可正常应用", async () => {
+  it("书架导出前的正文保存失败会显示原因", async () => {
+    const user = userEvent.setup();
+    const book = {
+      id: "book-1",
+      title: "作品",
+      description: "",
+      rules_markdown: "",
+      default_visibility: "local",
+      updated_at: "",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, options) => {
+        if (String(input) === "/api/books") return Response.json([book]);
+        if (options?.method === "PUT")
+          return Response.json({ detail: "正文保存冲突" }, { status: 409 });
+        return Response.json([]);
+      }),
+    );
+    writeDocumentDraft("book-1:chapter:chapter-1", {
+      title: "第一章",
+      content: "草稿",
+      base: { title: "第一章", content: "旧稿" },
+    });
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "导出 作品" }));
+    await user.click(screen.getByRole("menuitem", { name: "Markdown 正文" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("正文保存冲突");
+  });
+
+  it("应用待审前尝试保存已关闭文档，保存冲突时阻止覆盖", async () => {
     const book = {
       id: "book-1",
       title: "作品",
@@ -79,6 +115,8 @@ describe("工作区会话", () => {
       if (url === "/api/books") return Response.json([book]);
       if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
       if (url.includes("pending-changes?")) return Response.json([change]);
+      if (url.endsWith("/document") && options?.method === "PUT")
+        return Response.json({ detail: "本地草稿与当前正文冲突" }, { status: 409 });
       if (url.endsWith("/apply") && options?.method === "POST")
         return Response.json({ ...change, status: "applied" });
       return Response.json([]);
@@ -101,7 +139,7 @@ describe("工作区会话", () => {
     render(<App />);
     const apply = await screen.findByRole("button", { name: "应用变更" });
     fireEvent.click(apply);
-    expect(await screen.findByRole("alert")).toHaveTextContent("未保存草稿");
+    expect(await screen.findByRole("alert")).toHaveTextContent("正文基线已变化");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
     act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
     fireEvent.click(apply);
@@ -219,18 +257,12 @@ describe("工作区会话", () => {
     await waitFor(() => expect(readWorkspaceLocation().document).toEqual(first));
     fireEvent.click(screen.getByRole("button", { name: "修改正文" }));
     act(() => window.history.back());
-    await screen.findByRole("dialog", { name: "还有未保存的改动" });
-    await waitFor(() => expect(readWorkspaceLocation().document).toEqual(first));
-    fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
-    act(() => window.history.back());
-    await screen.findByRole("dialog", { name: "还有未保存的改动" });
-    await waitFor(() => expect(readWorkspaceLocation().document).toEqual(first));
-    fireEvent.click(screen.getByRole("button", { name: "暂存本地并切换" }));
     await waitFor(() =>
       expect(screen.getByLabelText("编辑器状态")).toHaveTextContent(
         JSON.stringify({ title: "第2章", ...view }),
       ),
     );
+    expect(screen.queryByRole("dialog", { name: "还有未保存的改动" })).not.toBeInTheDocument();
     fireEvent.contextMenu(screen.getByRole("tab", { name: "第2章" }), {
       clientX: 100,
       clientY: 40,

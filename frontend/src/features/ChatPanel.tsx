@@ -1,3 +1,4 @@
+import { flushCreativeDocuments } from "../lib/documentSaving";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -1516,6 +1517,7 @@ function SessionChat({
     const sent = text;
     const sentRefs = serializeReferences(references);
     await perform(async () => {
+      await flushCreativeDocuments(session.book_id);
       if (pendingGlobal && session.visibility_scope !== "global") {
         onUpdated(
           await request(`/sessions/${session.id}`, sessionSchema, {
@@ -1560,6 +1562,7 @@ function SessionChat({
     if (!waiting || !answer.trim()) return;
     const sent = answer;
     await perform(async () => {
+      await flushCreativeDocuments(session.book_id);
       const run = await request(`/runs/${waiting}/answer`, runSchema, {
         method: "POST",
         body: {
@@ -1747,6 +1750,7 @@ function SessionChat({
           if (!id) return;
           const sent = text;
           void perform(async () => {
+            await flushCreativeDocuments(session.book_id);
             await request(
               `/runs/${id}/steer`,
               z.object({ run_id: z.string(), status: z.string() }),
@@ -2086,6 +2090,7 @@ function BookChat({
     setError("");
     let createdSession: Session | null = null;
     try {
+      await flushCreativeDocuments(bookId);
       createdSession = await request(`/books/${bookId}/sessions`, sessionSchema, {
         method: "POST",
         body: {

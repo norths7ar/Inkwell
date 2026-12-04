@@ -102,7 +102,7 @@ function EventConsumer() {
 }
 
 describe("日常写作核心闭环", () => {
-  it("仅显式保存写入后端，暂存草稿可恢复并支持 Ctrl+S", async () => {
+  it("自动保存前可从本地恢复草稿，也可立即手动保存", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn<typeof fetch>(async (_url, options) => {
       if (options?.method !== "PATCH" || typeof options.body !== "string") {
@@ -134,7 +134,12 @@ describe("日常写作核心闭环", () => {
     replaceBody("未保存草稿，继续写作");
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "保存" })).toHaveAttribute(
+        "title",
+        expect.stringContaining("已保存"),
+      ),
+    );
     expect(bodyEditor().state.sliceDoc()).toBe("未保存草稿，继续写作");
   });
 
@@ -167,7 +172,10 @@ describe("日常写作核心闭环", () => {
     });
     expect(editor.state.selection.main.from).toBe(start);
     expect(editor.state.sliceDoc()).toBe(content);
-    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "保存" })).toHaveAttribute(
+      "title",
+      expect.stringContaining("已保存"),
+    );
     act(() => toggleMarkdownFormat(editor, "~~"));
     await user.keyboard("{Control>}e{/Control}");
     expect(loadEditorPrefs().mode).toBe("live");

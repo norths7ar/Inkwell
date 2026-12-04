@@ -894,10 +894,6 @@
   color: var(--ink-3);
 }
 
-.navigation-confirm-actions {
-  flex-wrap: wrap;
-}
-
 .doc-tabs-bar {
   display: flex;
   align-items: center;

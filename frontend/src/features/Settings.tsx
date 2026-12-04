@@ -1,3 +1,4 @@
+import { flushCreativeDocuments } from "../lib/documentSaving";
 import {
   useCallback,
   useEffect,
@@ -2467,6 +2468,7 @@ function DataServicePanel({
     setError("");
     setMessage("");
     try {
+      await flushCreativeDocuments();
       const record = await request("/backups", backupRecordSchema, { method: "POST" });
       setMessage(`已创建备份：${record.name}`);
       await reload();
@@ -2511,10 +2513,14 @@ function DataServicePanel({
   }
 
   function downloadBook(bookId: string, format: "zip" | "md" | "txt") {
-    const link = document.createElement("a");
-    link.href = `/api/books/${bookId}/export?format=${format}`;
-    link.download = "";
-    link.click();
+    void flushCreativeDocuments(bookId)
+      .then(() => {
+        const link = document.createElement("a");
+        link.href = `/api/books/${bookId}/export?format=${format}`;
+        link.download = "";
+        link.click();
+      })
+      .catch((failure: unknown) => setError(errorText(failure)));
   }
 
   function downloadBackup(name: string) {

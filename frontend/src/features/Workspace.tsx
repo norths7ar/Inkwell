@@ -50,7 +50,13 @@ import {
   MenuSeparator,
   MenuSub,
 } from "../components/ui";
-import { ApiError, errorText, remove, request, upload } from "../lib/api";
+import { errorText, remove, request, upload } from "../lib/api";
+import {
+  flushCreativeDocuments,
+  saveCreativeDocument,
+  subscribeToCreativeDocumentSaves,
+  type DocumentSaveMode,
+} from "../lib/documentSaving";
 import { useEvents } from "../lib/events";
 import { hasDirtyDocumentDraft, useDirtyDocumentDrafts } from "../lib/documentDrafts";
 import {
@@ -330,7 +336,7 @@ export function Workspace({
   const openTabKeys = useRef(new Set<string>());
   const lastWorkspaceUrl = useRef<string | null>(null);
   const historyIndex = useRef(workspaceHistoryIndex(window.history.state) ?? 0);
-  const revertingHistory = useRef(false);
+  const revertingHistory = useRef<(() => void) | null>(null);
   const approvedHistory = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -403,12 +409,36 @@ export function Workspace({
       | { kind: "folder"; id: string; entryKind: EntryKind };
   } | null>(null);
   const editor = useRef<EditorHandle>(null);
+  const flushCurrentEditor = useCallback(async () => {
+    await editor.current?.flush();
+  }, []);
+  useEffect(
+    () =>
+      subscribeToCreativeDocumentSaves((event) => {
+        if (event.document.book_id !== bookId) return;
+        setData((current) =>
+          event.kind === "chapter"
+            ? {
+                ...current,
+                chapters: current.chapters.map((item) =>
+                  item.id === event.document.id ? event.document : item,
+                ),
+              }
+            : {
+                ...current,
+                entries: current.entries.map((item) =>
+                  item.id === event.document.id ? event.document : item,
+                ),
+              },
+        );
+      }),
+    [bookId],
+  );
   const [editorDirty, setEditorDirty] = useState(false);
   const dirtyDrafts = useDirtyDocumentDrafts(
     openTabs.map((tab) => `${bookId}:${tab.kind}:${tab.id}`),
   );
-  const [navigationBusy, setNavigationBusy] = useState(false);
-  const [pendingNavigation, setPendingNavigation] = useState<(() => void) | null>(null);
+  const navigationBusy = useRef(false);
 
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<z.infer<typeof searchSchema>[]>([]);
@@ -604,7 +634,9 @@ export function Workspace({
   useEffect(() => {
     function restoreHistoryLocation(event: PopStateEvent) {
       if (revertingHistory.current) {
-        revertingHistory.current = false;
+        const resume = revertingHistory.current;
+        revertingHistory.current = null;
+        resume();
         return;
       }
       const location = readWorkspaceLocation();
@@ -612,12 +644,15 @@ export function Workspace({
       const targetIndex = workspaceHistoryIndex(event.state);
       const delta = targetIndex === null ? 0 : targetIndex - historyIndex.current;
       if (editor.current?.dirty && !approvedHistory.current && delta !== 0) {
-        revertingHistory.current = true;
+        revertingHistory.current = () => {
+          void flushCurrentEditor()
+            .then(() => {
+              approvedHistory.current = true;
+              window.history.go(delta);
+            })
+            .catch((failure: unknown) => setError(errorText(failure)));
+        };
         window.history.go(-delta);
-        setPendingNavigation(() => () => {
-          approvedHistory.current = true;
-          window.history.go(delta);
-        });
         return;
       }
       // Entries not created by this workspace have no replay index. Keep the draft
@@ -649,11 +684,22 @@ export function Workspace({
         // A history traversal must not create another entry.
         lastWorkspaceUrl.current = null;
       };
-      apply();
+      void flushCurrentEditor()
+        .then(apply)
+        .catch((failure: unknown) => setError(errorText(failure)));
     }
     window.addEventListener("popstate", restoreHistoryLocation);
     return () => window.removeEventListener("popstate", restoreHistoryLocation);
-  }, [bookId, books, data.chapters, data.entries, onOpenBook, onRouteChange, onSearchOpenChange]);
+  }, [
+    bookId,
+    books,
+    data.chapters,
+    data.entries,
+    onOpenBook,
+    onRouteChange,
+    onSearchOpenChange,
+    flushCurrentEditor,
+  ]);
 
   useEffect(() => {
     if (bookId && selected?.kind === "chapter") {
@@ -685,7 +731,15 @@ export function Workspace({
     }
     setSearching(true);
     const timer = setTimeout(() => {
-      void request(`/books/${bookId}/search?q=${encodeURIComponent(query)}`, z.array(searchSchema))
+      void flushCreativeDocuments(bookId)
+        .then(() =>
+          current
+            ? request(
+                `/books/${bookId}/search?q=${encodeURIComponent(query)}`,
+                z.array(searchSchema),
+              )
+            : [],
+        )
         .then((results) => {
           if (current) {
             setHits(results);
@@ -706,8 +760,14 @@ export function Workspace({
   }, [query, bookId, searchOpen]);
 
   function navigate(action: () => void) {
-    if (editor.current?.dirty) setPendingNavigation(() => action);
-    else action();
+    if (navigationBusy.current) return;
+    navigationBusy.current = true;
+    void flushCurrentEditor()
+      .then(action)
+      .catch((failure: unknown) => setError(errorText(failure)))
+      .finally(() => {
+        navigationBusy.current = false;
+      });
   }
 
   function targetRouteFor(selection: Selection): BookRoute {
@@ -761,15 +821,19 @@ export function Workspace({
         if (next) onRouteChange(targetRouteFor(next));
       }
     };
-    if (closesSelected) navigate(apply);
-    else apply();
+    navigate(apply);
   }
 
   function downloadBook(id: string, format: "zip" | "md" | "txt") {
-    const link = document.createElement("a");
-    link.href = `/api/books/${id}/export?format=${format}`;
-    link.download = "";
-    link.click();
+    setError("");
+    void flushCreativeDocuments(id)
+      .then(() => {
+        const link = document.createElement("a");
+        link.href = `/api/books/${id}/export?format=${format}`;
+        link.download = "";
+        link.click();
+      })
+      .catch((failure: unknown) => setError(errorText(failure)));
   }
 
   async function importZipBook(file: File | undefined) {
@@ -870,6 +934,7 @@ export function Workspace({
             method: "POST",
             body: { title: "新章节", volume_id: volumeId, sort_order: sortOrder },
           });
+          await flushCurrentEditor();
           if (volumeId) {
             setCollapsedGroups((cur) => ({ ...cur, [`volume:${volumeId}`]: false }));
           }
@@ -927,6 +992,7 @@ export function Workspace({
               sort_order: sortOrder,
             },
           });
+          await flushCurrentEditor();
           if (cleanCat) {
             setCollapsedGroups((cur) => ({ ...cur, [`folder:${kind}:${cleanCat}`]: false }));
           }
@@ -993,16 +1059,27 @@ export function Workspace({
     if (!renameForm || !renameForm.title.trim()) return;
     const snapshot = renameForm;
     const ok = await mutate(async () => {
+      await flushCreativeDocuments(bookId ?? undefined, [
+        `${bookId}:${snapshot.target}:${snapshot.id}`,
+      ]);
       if (snapshot.target === "chapter") {
-        await request(`/chapters/${snapshot.id}`, chapterSchema, {
+        const renamed = await request(`/chapters/${snapshot.id}`, chapterSchema, {
           method: "PATCH",
           body: { title: snapshot.title.trim() },
         });
+        setData((current) => ({
+          ...current,
+          chapters: current.chapters.map((item) => (item.id === renamed.id ? renamed : item)),
+        }));
       } else {
-        await request(`/entries/${snapshot.id}`, entrySchema, {
+        const renamed = await request(`/entries/${snapshot.id}`, entrySchema, {
           method: "PATCH",
           body: { title: snapshot.title.trim() },
         });
+        setData((current) => ({
+          ...current,
+          entries: current.entries.map((item) => (item.id === renamed.id ? renamed : item)),
+        }));
       }
     });
     if (ok) setRenameForm(null);
@@ -1183,28 +1260,30 @@ export function Workspace({
     selected?.kind === "entry" ? data.entries.find((item) => item.id === selected.id) : undefined;
   const documentValue = chapter ?? entry ?? null;
 
-  async function save(value: DocumentValue, baseline: DocumentValue) {
-    if (!selected) return;
+  async function save(value: DocumentValue, baseline: DocumentValue, mode: DocumentSaveMode) {
+    if (!selected || !bookId) return;
     if (selected.kind === "chapter") {
-      const latest = await request(`/chapters/${selected.id}`, chapterSchema);
-      if (latest.content !== baseline.content || latest.title !== baseline.title)
-        throw new ApiError(409, "章节已在别处更新，未保存的修改已暂存，请对照后再重新载入。");
-      const updated = await request(`/chapters/${selected.id}`, chapterSchema, {
-        method: "PATCH",
-        body: value,
-      });
+      const updated = await saveCreativeDocument(
+        bookId,
+        "chapter",
+        selected.id,
+        value,
+        baseline,
+        mode,
+      );
       setData((cur) => ({
         ...cur,
         chapters: cur.chapters.map((item) => (item.id === updated.id ? updated : item)),
       }));
     } else {
-      const latest = await request(`/entries/${selected.id}`, entrySchema);
-      if (latest.content !== baseline.content || latest.title !== baseline.title)
-        throw new ApiError(409, "设定已在别处更新，未保存的修改已暂存，请对照后再重新载入。");
-      const updated = await request(`/entries/${selected.id}`, entrySchema, {
-        method: "PATCH",
-        body: value,
-      });
+      const updated = await saveCreativeDocument(
+        bookId,
+        "entry",
+        selected.id,
+        value,
+        baseline,
+        mode,
+      );
       setData((cur) => ({
         ...cur,
         entries: cur.entries.map((item) => (item.id === updated.id ? updated : item)),
@@ -2543,7 +2622,7 @@ export function Workspace({
           className={`workspace-document ${route === "discussion" ? "is-collapsed" : ""}`}
           aria-hidden={route === "discussion"}
         >
-          <Alert>{route === "shelf" ? booksError : error}</Alert>
+          <Alert>{route === "shelf" ? booksError || error : error}</Alert>
 
           {route === "shelf" && (
             <div className="shelf-scroll">
@@ -2595,11 +2674,11 @@ export function Workspace({
                           role="button"
                           tabIndex={0}
                           aria-label={`打开作品 ${item.title}`}
-                          onClick={() => onOpenBook(item)}
+                          onClick={() => navigate(() => onOpenBook(item))}
                           onKeyDown={(event) => {
                             if (event.key === "Enter" || event.key === " ") {
                               event.preventDefault();
-                              onOpenBook(item);
+                              navigate(() => onOpenBook(item));
                             }
                           }}
                         >
@@ -2764,12 +2843,12 @@ export function Workspace({
                       selected.kind === "chapter" ? "章节" : entryKindLabel(entry?.kind ?? "note")
                     }
                     onSave={save}
-                    onHistory={() => setHistoryOpen(true)}
+                    onHistory={() => navigate(() => setHistoryOpen(true))}
                     pendingCount={currentDocPending.length}
                     onOpenPending={() => {
                       const first = currentDocPending[0];
                       if (first) setFocusPending(first.id);
-                      onRouteChange("pending");
+                      navigate(() => onRouteChange("pending"));
                       setSidebarCollapsed(false);
                     }}
                     onQuoteSelection={({ selectedText, startLine, endLine }) => {
@@ -2806,7 +2885,24 @@ export function Workspace({
                     targetId={selected.id}
                     currentTitle={documentValue.title}
                     currentContent={documentValue.content}
-                    onRestored={refresh}
+                    onRestored={(restored) => {
+                      setData((current) =>
+                        "volume_id" in restored
+                          ? {
+                              ...current,
+                              chapters: current.chapters.map((item) =>
+                                item.id === restored.id ? restored : item,
+                              ),
+                            }
+                          : {
+                              ...current,
+                              entries: current.entries.map((item) =>
+                                item.id === restored.id ? restored : item,
+                              ),
+                            },
+                      );
+                      refresh();
+                    }}
                   />
                 </>
               ) : (
@@ -2854,25 +2950,40 @@ export function Workspace({
                 totalCount={data.changes.length}
                 onChanged={refresh}
                 focusedId={currentPending?.id ?? null}
-                beforeApply={(change) =>
-                  !(
-                    editor.current?.dirty &&
-                    change.target_type === selected?.kind &&
-                    change.target_id === selected?.id
-                  ) && !hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`)
-                }
-                beforeApplyAll={() =>
-                  !(
-                    editor.current?.dirty &&
-                    data.changes.some(
-                      (change) =>
-                        change.target_type === selected?.kind && change.target_id === selected?.id,
+                beforeApply={async (change) => {
+                  await flushCreativeDocuments(bookId ?? undefined, [
+                    `${bookId}:${change.target_type}:${change.target_id}`,
+                  ]);
+                  return (
+                    !(
+                      editor.current?.dirty &&
+                      change.target_type === selected?.kind &&
+                      change.target_id === selected?.id
+                    ) &&
+                    !hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`)
+                  );
+                }}
+                beforeApplyAll={async () => {
+                  await flushCreativeDocuments(
+                    bookId ?? undefined,
+                    data.changes.map(
+                      (change) => `${bookId}:${change.target_type}:${change.target_id}`,
+                    ),
+                  );
+                  return (
+                    !(
+                      editor.current?.dirty &&
+                      data.changes.some(
+                        (change) =>
+                          change.target_type === selected?.kind &&
+                          change.target_id === selected?.id,
+                      )
+                    ) &&
+                    !data.changes.some((change) =>
+                      hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`),
                     )
-                  ) &&
-                  !data.changes.some((change) =>
-                    hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`),
-                  )
-                }
+                  );
+                }}
               />
             </div>
           )}
@@ -2978,7 +3089,7 @@ export function Workspace({
               sidebarTarget={sessionSidebar}
               onPending={(id) => {
                 setFocusPending(id);
-                onRouteChange("pending");
+                navigate(() => onRouteChange("pending"));
                 setSidebarCollapsed(false);
               }}
             />
@@ -3212,8 +3323,11 @@ export function Workspace({
               const item = deletion;
               if (item)
                 void mutate(async () => {
-                  if (editor.current?.dirty && selected?.id === item.id && !editor.current.stash())
-                    throw new Error("请先保存草稿。");
+                  if (item.kind === "chapter" || item.kind === "entry") {
+                    await flushCreativeDocuments(bookId ?? undefined, [
+                      `${bookId}:${item.kind}:${item.id}`,
+                    ]);
+                  }
                   await remove(item.path);
                   if (item.kind === "chapter" || item.kind === "entry") {
                     setOpenTabs((prev) =>
@@ -3253,58 +3367,6 @@ export function Workspace({
         </div>
       </Dialog>
 
-      <Dialog
-        open={pendingNavigation !== null}
-        onOpenChange={(open) => {
-          if (!open && !navigationBusy) setPendingNavigation(null);
-        }}
-        title="还有未保存的改动"
-        description="可以保存到作品，或保留本地草稿后切换。"
-      >
-        <div className="dialog-actions navigation-confirm-actions">
-          <Button
-            disabled={navigationBusy}
-            variant="primary"
-            onClick={() => {
-              const currentEditor = editor.current;
-              if (!currentEditor) {
-                setPendingNavigation(null);
-                return;
-              }
-              setNavigationBusy(true);
-              void currentEditor
-                ?.save()
-                .then((ok) => {
-                  if (ok) {
-                    pendingNavigation?.();
-                    setPendingNavigation(null);
-                  }
-                })
-                .finally(() => setNavigationBusy(false));
-            }}
-          >
-            保存并切换
-          </Button>
-          <Button
-            disabled={navigationBusy}
-            onClick={() => {
-              if (editor.current?.stash()) {
-                pendingNavigation?.();
-                setPendingNavigation(null);
-              }
-            }}
-          >
-            暂存本地并切换
-          </Button>
-          <Button
-            disabled={navigationBusy}
-            variant="ghost"
-            onClick={() => setPendingNavigation(null)}
-          >
-            继续编辑
-          </Button>
-        </div>
-      </Dialog>
       <Dialog
         open={bookRulesOpen}
         onOpenChange={(open) => {

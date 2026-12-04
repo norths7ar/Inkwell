@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChatPanel } from "../features/ChatPanel";
+import { registerCreativeEditor } from "../lib/documentSaving";
 import { chapterSchema, modelSchema, runSchema, sessionSchema } from "../lib/schema";
 
 const session = sessionSchema.parse({
@@ -68,6 +69,73 @@ function mockChat(newSession: boolean) {
 }
 
 describe("聊天输入保留", () => {
+  it("正文保存完成后才发起 AI 请求，保存失败则保留输入", async () => {
+    const { fetchMock } = mockChat(false);
+    const flush = vi.fn(async () => {
+      throw new Error("正文保存冲突");
+    });
+    const registration = registerCreativeEditor(
+      "book-1:chapter:chapter-1",
+      flush,
+      () => false,
+      () => {},
+    );
+    await registration.ready;
+    try {
+      render(<ChatPanel bookId="book-1" onPending={() => {}} />);
+      const input = await screen.findByRole("textbox", { name: "输入消息" });
+      fireEvent.change(input, { target: { value: "看看刚写的内容" } });
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      expect(await screen.findByRole("alert")).toHaveTextContent("正文保存冲突");
+      expect(flush).toHaveBeenCalledOnce();
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) => String(url).endsWith("/runs") && init?.method === "POST",
+        ),
+      ).toBe(false);
+      expect(input).toHaveValue("看看刚写的内容");
+    } finally {
+      registration.release();
+    }
+  });
+
+  it("创建新对话前等待正文同步", async () => {
+    const { fetchMock, complete } = mockChat(true);
+    let finishSave!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    const flush = vi.fn(() => saving);
+    const registration = registerCreativeEditor(
+      "book-1:chapter:chapter-1",
+      flush,
+      () => false,
+      () => {},
+    );
+    await registration.ready;
+    try {
+      render(<ChatPanel bookId="book-1" onPending={() => {}} />);
+      const input = await screen.findByRole("textbox", { name: "输入消息" });
+      fireEvent.change(input, { target: { value: "看看刚写的内容" } });
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+      await act(async () => {
+        finishSave();
+      });
+      await waitFor(() =>
+        expect(
+          fetchMock.mock.calls.some(
+            ([url, init]) => String(url).endsWith("/runs") && init?.method === "POST",
+          ),
+        ).toBe(true),
+      );
+      await act(async () => complete(Response.json(run)));
+    } finally {
+      registration.release();
+    }
+  });
+
   it.each([false, true])("发送等待期间新输入不会丢失（新会话：%s）", async (newSession) => {
     const { fetchMock, complete } = mockChat(newSession);
     render(<ChatPanel bookId="book-1" onPending={() => {}} />);

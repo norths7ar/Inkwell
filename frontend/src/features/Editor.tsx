@@ -2,12 +2,26 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type Ref,
   type ReactNode,
 } from "react";
-import { readDocumentDraft, writeDocumentDraft } from "../lib/documentDrafts";
+import {
+  equalDocument,
+  equalDocumentDraft,
+  readDocumentDraft,
+  replaceDocumentDraft,
+  type DocumentDraft,
+  type DocumentValue,
+} from "../lib/documentDrafts";
+import {
+  queueDocumentSave,
+  registerCreativeEditor,
+  saveWasRejected,
+  type DocumentSaveMode,
+} from "../lib/documentSaving";
 import {
   Bold,
   ClipboardPaste,
@@ -43,18 +57,47 @@ import { DEFAULT_EDITOR_VIEW_STATE, type EditorViewState } from "../lib/workspac
 import { errorText } from "../lib/api";
 import { saveEditorPrefs, useEditorModeShortcut, useEditorPrefs } from "../lib/editorPrefs";
 
-export interface DocumentValue {
-  title: string;
-  content: string;
-}
+export type { DocumentValue } from "../lib/documentDrafts";
 export interface EditorHandle {
   dirty: boolean;
-  save: () => Promise<boolean>;
+  save: (mode?: DocumentSaveMode) => Promise<boolean>;
+  flush: () => Promise<void>;
   stash: () => boolean;
 }
-function equal(a: DocumentValue, b: DocumentValue) {
-  return a.title === b.title && a.content === b.content;
+
+type SaveAttempt = { value: DocumentValue; mode: DocumentSaveMode };
+type EditorDocument = {
+  form: DocumentValue;
+  baseline: DocumentValue;
+  pending: SaveAttempt | null;
+};
+
+function dirtyDocument({ form, baseline, pending }: EditorDocument) {
+  return (
+    !equalDocument(form, baseline) || (pending !== null && !equalDocument(pending.value, baseline))
+  );
 }
+
+function restoredDocumentDraft(key: string) {
+  const restored = readDocumentDraft(key);
+  return restored?.success ? restored.data : null;
+}
+
+function initializeDocument(value: DocumentValue, draft: DocumentDraft | null): EditorDocument {
+  const { title, content } = draft ?? value;
+  const form = { title, content };
+  return {
+    form,
+    baseline: draft?.base ?? form,
+    pending: draft?.pending
+      ? { value: draft.pending.value ?? form, mode: draft.pending.mode }
+      : null,
+  };
+}
+
+const AUTOSAVE_INTERVAL = 60_000;
+const LOCAL_DRAFT_ERROR = "无法暂存本地草稿，请先保存到作品后再离开。";
+
 export function Editor({
   documentKey,
   value,
@@ -77,7 +120,7 @@ export function Editor({
   documentKey: string;
   value: DocumentValue;
   kind: string;
-  onSave: (value: DocumentValue, baseline: DocumentValue) => Promise<void>;
+  onSave: (value: DocumentValue, baseline: DocumentValue, mode: DocumentSaveMode) => Promise<void>;
   onHistory?: () => void;
   onQuoteSelection?: (payload: {
     selectedText: string;
@@ -96,14 +139,22 @@ export function Editor({
   viewState?: EditorViewState;
   onViewStateChange?: (state: EditorViewState) => void;
 }) {
-  const [initial] = useState(() => readDocumentDraft(documentKey));
-  const [form, setForm] = useState<DocumentValue>(
-    initial?.success
-      ? { title: initial.data.title, content: initial.data.content }
-      : { title: value.title, content: value.content },
-  );
-  const [baseline, setBaseline] = useState(initial?.success ? initial.data.base : value);
-  const [savedLocal, setSavedLocal] = useState(Boolean(initial?.success));
+  const [initial] = useState(() => restoredDocumentDraft(documentKey));
+  const [editorDocument, setEditorDocument] = useState(() => initializeDocument(value, initial));
+  const { form, baseline } = editorDocument;
+  const current = useRef(editorDocument);
+  const stored = useRef(initial);
+  const acceptedValue = useRef(value);
+  const saveCallback = useRef(onSave);
+  const editorReady = useRef(Promise.resolve());
+  const canEdit = useRef(false);
+  const lastSave = useRef<Promise<boolean> | null>(null);
+  const saveError = useRef<unknown>(null);
+  const [available, setAvailable] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [restoredDraft, setRestoredDraft] = useState(Boolean(initial));
+  const [savedLocal, setSavedLocal] = useState(Boolean(initial));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
@@ -119,8 +170,20 @@ export function Editor({
   );
   const [hasSelection, setHasSelection] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const dirty = !equal(form, baseline);
-  const current = useRef({ form, baseline, dirty });
+  const dirty = dirtyDocument(editorDocument);
+  const updateDocument = useCallback((next: EditorDocument) => {
+    current.current = next;
+    setEditorDocument(next);
+  }, []);
+  const edit = useCallback(
+    (change: Partial<DocumentValue>) => {
+      if (!canEdit.current) return;
+      const snapshot = current.current;
+      updateDocument({ ...snapshot, form: { ...snapshot.form, ...change } });
+      setSavedLocal(false);
+    },
+    [updateDocument],
+  );
   const titleInputRef = useRef<HTMLInputElement>(null);
   const bodyEditor = useRef<EditorView | null>(null);
   useEffect(() => {
@@ -132,88 +195,188 @@ export function Editor({
     return () => window.clearTimeout(id);
   }, [autoFocusTitle]);
   useEffect(() => {
-    current.current = { form, baseline, dirty };
     onDirtyChange?.(dirty);
-  }, [form, baseline, dirty, onDirtyChange]);
+  }, [dirty, onDirtyChange]);
   useEffect(() => {
     return () => onDirtyChange?.(false);
   }, [onDirtyChange]);
-  const stash = useCallback(() => {
-    try {
-      if (dirty) writeDocumentDraft(documentKey, { ...form, base: baseline });
-      else writeDocumentDraft(documentKey, null);
-      setSavedLocal(dirty);
-      return true;
-    } catch {
-      setError("无法暂存本地草稿，请先保存到作品后再离开。");
-      return false;
-    }
-  }, [documentKey, dirty, form, baseline]);
+  const stash = useCallback(
+    (showError = true) => {
+      if (!canEdit.current) return true;
+      const snapshot = current.current;
+      const { form, baseline, pending } = snapshot;
+      const draft: DocumentDraft | null = dirtyDocument(snapshot)
+        ? { ...form, base: baseline }
+        : null;
+      if (draft && pending) {
+        draft.pending = equalDocument(form, pending.value)
+          ? { mode: pending.mode }
+          : { mode: pending.mode, value: pending.value };
+      }
+      try {
+        if (replaceDocumentDraft(documentKey, stored.current, draft)) {
+          stored.current = draft;
+        } else if (draft) {
+          throw new Error("本地草稿已在其他标签页更新。");
+        }
+        if (showError) {
+          setSavedLocal(Boolean(draft));
+          setError((previous) => (previous === LOCAL_DRAFT_ERROR ? "" : previous));
+        }
+        return true;
+      } catch {
+        if (showError) {
+          setSavedLocal(false);
+          setError(LOCAL_DRAFT_ERROR);
+        }
+        return false;
+      }
+    },
+    [documentKey],
+  );
   useEffect(() => {
-    const timer = setTimeout(stash, 500);
+    const timer = setTimeout(() => stash(), 500);
     return () => clearTimeout(timer);
-  }, [stash]);
-  useEffect(() => {
-    if (!dirty && !busy && !equal(value, baseline)) {
-      setForm(value);
-      setBaseline(value);
-    }
-  }, [value, baseline, dirty, busy]);
-  useEffect(() => {
+  }, [stash, editorDocument]);
+  useLayoutEffect(() => {
+    const snapshot = current.current;
+    if (snapshot.pending || dirtyDocument(snapshot) || equalDocument(value, acceptedValue.current))
+      return;
+    acceptedValue.current = value;
+    const next = { title: value.title, content: value.content };
+    updateDocument({ form: next, baseline: next, pending: null });
+  }, [editorDocument, updateDocument, value]);
+  useLayoutEffect(() => {
+    saveCallback.current = onSave;
+  }, [onSave]);
+  useLayoutEffect(() => {
+    if (!dirty || !available) return;
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (current.current.dirty) {
-        try {
-          writeDocumentDraft(documentKey, {
-            ...current.current.form,
-            base: current.current.baseline,
-          });
-        } catch {
-          /* Browser warns below even if local storage is unavailable. */
-        }
-        event.preventDefault();
-      }
+      if (!dirtyDocument(current.current)) return;
+      stash(false);
+      event.preventDefault();
+      event.returnValue = true;
     };
-    const pageHide = () => {
-      if (current.current.dirty) {
-        try {
-          writeDocumentDraft(documentKey, {
-            ...current.current.form,
-            base: current.current.baseline,
-          });
-        } catch {
-          /* No UI can be shown during unload. */
-        }
-      }
-    };
+    const pageHide = () => stash(false);
     window.addEventListener("beforeunload", beforeUnload);
     window.addEventListener("pagehide", pageHide);
     return () => {
       window.removeEventListener("beforeunload", beforeUnload);
       window.removeEventListener("pagehide", pageHide);
     };
-  }, [documentKey]);
-  const save = useCallback(async () => {
-    if (busy) return false;
-    if (!dirty) return true;
-    setBusy(true);
-    setError("");
-    try {
-      await onSave(
-        { title: form.title, content: form.content },
-        { title: baseline.title, content: baseline.content },
-      );
-      writeDocumentDraft(documentKey, null);
-      setBaseline(form);
-      setSavedLocal(false);
-      return true;
-    } catch (error) {
-      setError(errorText(error));
-      return false;
-    } finally {
-      setBusy(false);
+  }, [available, dirty, stash]);
+  const save = useCallback(
+    (mode: DocumentSaveMode = "manual") => {
+      const ready = editorReady.current;
+      const result = queueDocumentSave(documentKey, async () => {
+        try {
+          await ready;
+        } catch (error) {
+          saveError.current = error;
+          return false;
+        }
+        const retry = current.current.pending;
+        if (mode === "auto" && !retry && !dirtyDocument(current.current)) return true;
+        const write = async (pending: SaveAttempt) => {
+          const snapshot = current.current;
+          updateDocument({ ...snapshot, pending });
+          stash();
+          try {
+            await saveCallback.current(pending.value, snapshot.baseline, pending.mode);
+          } catch (error) {
+            if (saveWasRejected(error)) updateDocument({ ...current.current, pending: null });
+            stash();
+            throw error;
+          }
+          updateDocument({ ...current.current, baseline: pending.value, pending: null });
+          stash();
+        };
+
+        setBusy(true);
+        setError("");
+        try {
+          if (retry) await write(retry);
+          const { form, baseline } = current.current;
+          if (!equalDocument(form, baseline) || (mode === "manual" && retry?.mode !== "manual")) {
+            await write({ value: form, mode });
+          }
+          return true;
+        } catch (error) {
+          saveError.current = error;
+          setError(errorText(error));
+          return false;
+        } finally {
+          setBusy(false);
+        }
+      });
+      lastSave.current = result;
+      void result.then(() => {
+        if (lastSave.current === result) lastSave.current = null;
+      });
+      return result;
+    },
+    [documentKey, stash, updateDocument],
+  );
+  const flush = useCallback(async () => {
+    await editorReady.current;
+    while (lastSave.current || dirtyDocument(current.current)) {
+      if (!(await (lastSave.current ?? save("auto")))) throw saveError.current;
     }
-  }, [busy, dirty, onSave, form, baseline, documentKey]);
-  useImperativeHandle(ref, () => ({ dirty, save, stash }), [dirty, save, stash]);
+  }, [save]);
+  const flushBeforeLeaving = useCallback(async () => {
+    try {
+      await editorReady.current;
+    } catch {
+      // Initialization failed before this view could accept edits. Recovery is untouched.
+      return;
+    }
+    await flush();
+  }, [flush]);
+  useLayoutEffect(() => {
+    const registration = registerCreativeEditor(
+      documentKey,
+      flush,
+      () =>
+        loadAttempt > 0 || !equalDocumentDraft(stored.current, restoredDocumentDraft(documentKey)),
+      (fresh) => {
+        if (fresh) {
+          const recovered = restoredDocumentDraft(documentKey);
+          stored.current = recovered;
+          updateDocument(initializeDocument(fresh, recovered));
+          setRestoredDraft(Boolean(recovered));
+          setSavedLocal(Boolean(recovered));
+        }
+        canEdit.current = true;
+        setAvailable(true);
+      },
+    );
+    editorReady.current = registration.ready;
+    let mounted = true;
+    void registration.ready.catch((error) => {
+      if (mounted) {
+        setLoadFailed(true);
+        setError(`无法载入最新正文，请重新载入或关闭后再打开。${errorText(error)}`);
+      }
+    });
+    return () => {
+      mounted = false;
+      stash(false);
+      canEdit.current = false;
+      registration.release();
+    };
+  }, [documentKey, flush, loadAttempt, stash, updateDocument]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (canEdit.current && !lastSave.current && dirtyDocument(current.current)) void save("auto");
+    }, AUTOSAVE_INTERVAL);
+    return () => window.clearInterval(timer);
+  }, [save]);
+  useImperativeHandle(ref, () => ({ dirty, save, flush: flushBeforeLeaving, stash }), [
+    dirty,
+    save,
+    flushBeforeLeaving,
+    stash,
+  ]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!active || document.querySelector('[role="dialog"]')) return;
@@ -221,7 +384,7 @@ export function Editor({
       const keyName = event.key.toLowerCase();
       if (keyName === "s") {
         event.preventDefault();
-        void save();
+        if (canEdit.current) void save();
       }
     };
     window.addEventListener("keydown", shortcut);
@@ -246,7 +409,7 @@ export function Editor({
 
   const cutSelection = useCallback(() => {
     const view = bodyEditor.current;
-    if (!view || busy) return;
+    if (!view || !canEdit.current) return;
     const { from, to } = view.state.selection.main;
     if (to <= from) return;
     const originalDoc = view.state.doc;
@@ -261,11 +424,11 @@ export function Editor({
       .catch(() => {
         setError("无法写入剪贴板，请使用 Ctrl+X 剪切。");
       });
-  }, [busy]);
+  }, []);
 
   const pasteFromClipboard = useCallback(() => {
     const view = bodyEditor.current;
-    if (!view || busy) return;
+    if (!view || !canEdit.current) return;
     void navigator.clipboard
       .readText()
       .then((text) => {
@@ -280,7 +443,7 @@ export function Editor({
       .catch(() => {
         setError("无法读取剪贴板，请使用 Ctrl+V 粘贴。");
       });
-  }, [busy]);
+  }, []);
 
   const selectAllContent = useCallback(() => {
     const view = bodyEditor.current;
@@ -289,15 +452,11 @@ export function Editor({
     view.focus();
   }, []);
 
-  const formatSelection = useCallback(
-    (prefix: string, suffix = prefix) => {
-      const view = bodyEditor.current;
-      if (!view || busy) return;
-      toggleMarkdownFormat(view, prefix, suffix);
-    },
-    [busy],
-  );
-  const changedElsewhere = dirty && !equal(value, baseline);
+  const formatSelection = useCallback((prefix: string, suffix = prefix) => {
+    const view = bodyEditor.current;
+    if (view && canEdit.current) toggleMarkdownFormat(view, prefix, suffix);
+  }, []);
+  const changedElsewhere = dirty && !busy && !equalDocument(value, baseline);
   return (
     <section className="editor-panel">
       <div className="panel-toolbar">
@@ -363,7 +522,7 @@ export function Editor({
               size="icon"
               aria-label="修订历史"
               title="修订历史"
-              disabled={busy}
+              disabled={busy || !available}
               onClick={onHistory}
             >
               <History size={15} />
@@ -373,9 +532,17 @@ export function Editor({
             variant="ghost"
             size="icon"
             aria-label="重新载入"
-            title="放弃草稿并重新载入"
-            disabled={busy || !dirty}
-            onClick={() => setReloadOpen(true)}
+            title={loadFailed ? "重试载入最新正文" : "放弃草稿并重新载入"}
+            disabled={!loadFailed && (busy || !dirty || !available)}
+            onClick={() => {
+              if (!loadFailed) {
+                setReloadOpen(true);
+                return;
+              }
+              setLoadFailed(false);
+              setError("");
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
           >
             <RotateCcw size={15} />
           </Button>
@@ -385,15 +552,17 @@ export function Editor({
             className={`editor-save-icon ${dirty ? "is-dirty" : ""}`}
             aria-label="保存"
             title={
-              busy
-                ? "保存中…"
-                : dirty
-                  ? savedLocal
-                    ? "未保存（已暂存本地） · Ctrl+S 保存"
-                    : "未保存 · Ctrl+S 保存"
-                  : "已保存"
+              !available
+                ? "正文尚未载入"
+                : busy
+                  ? "保存中…"
+                  : dirty
+                    ? savedLocal
+                      ? "未保存（已暂存本地） · Ctrl+S 保存"
+                      : "未保存 · Ctrl+S 保存"
+                    : "已保存 · Ctrl+S 保留手动版本"
             }
-            disabled={busy || !dirty}
+            disabled={!available}
             onClick={() => void save()}
           >
             <Save size={15} />
@@ -407,7 +576,7 @@ export function Editor({
         </div>
       </div>
       <Alert>{error}</Alert>
-      {initial?.success && dirty && <div className="draft-restored">已恢复本地草稿</div>}
+      {restoredDraft && dirty && <div className="draft-restored">已恢复本地草稿</div>}
       {changedElsewhere && (
         <div className="notice">
           内容已在别处更新，当前未保存的修改已暂存。如需覆盖，请先复制保留后再重新载入。
@@ -419,16 +588,13 @@ export function Editor({
           ref={titleInputRef}
           label="标题"
           value={form.title}
-          disabled={busy || kind === "单书规则"}
-          onChange={(event) => {
-            setForm({ ...form, title: event.target.value });
-            setSavedLocal(false);
-          }}
+          disabled={!available || kind === "单书规则"}
+          onChange={(event) => edit({ title: event.target.value })}
         />
         <MarkdownInput
           value={form.content}
           label={kind === "单书规则" ? "写作规则 · Markdown" : "正文 · Markdown"}
-          disabled={busy}
+          disabled={!available}
           mode={prefs.mode}
           editorRef={bodyEditor}
           viewState={editorViewState}
@@ -440,10 +606,7 @@ export function Editor({
             event.preventDefault();
             setContextMenu({ x: event.clientX, y: event.clientY });
           }}
-          onChange={(content) => {
-            setForm((previous) => ({ ...previous, content }));
-            setSavedLocal(false);
-          }}
+          onChange={(content) => edit({ content })}
         />
       </div>
       <ContextMenu
@@ -463,7 +626,7 @@ export function Editor({
             引用选中内容到对话
           </MenuItem>
         )}
-        {hasSelection && !busy && (
+        {hasSelection && available && (
           <MenuSub label="格式" icon={<Bold size={14} />}>
             <MenuItem onSelect={() => formatSelection("**")}>
               <Bold size={14} />
@@ -483,8 +646,8 @@ export function Editor({
             </MenuItem>
           </MenuSub>
         )}
-        {hasSelection && (onQuoteSelection || !busy) && <MenuSeparator />}
-        <MenuItem disabled={!hasSelection || busy} onSelect={cutSelection}>
+        {hasSelection && <MenuSeparator />}
+        <MenuItem disabled={!hasSelection || !available} onSelect={cutSelection}>
           <Scissors size={14} />
           剪切
         </MenuItem>
@@ -492,7 +655,7 @@ export function Editor({
           <Copy size={14} />
           复制
         </MenuItem>
-        <MenuItem disabled={busy} onSelect={pasteFromClipboard}>
+        <MenuItem disabled={!available} onSelect={pasteFromClipboard}>
           <ClipboardPaste size={14} />
           粘贴
         </MenuItem>
@@ -510,7 +673,7 @@ export function Editor({
           {prefs.mode === "live" ? "切换到源码模式" : "切换到实时预览"}
         </MenuItem>
         {onHistory && (
-          <MenuItem disabled={busy} onSelect={onHistory}>
+          <MenuItem disabled={busy || !available} onSelect={onHistory}>
             <History size={14} />
             修订历史
           </MenuItem>
@@ -526,11 +689,17 @@ export function Editor({
           <Button onClick={() => setReloadOpen(false)}>继续编辑</Button>
           <Button
             variant="danger"
+            disabled={busy || !available}
             onClick={() => {
               try {
-                writeDocumentDraft(documentKey, null);
-                setForm({ title: value.title, content: value.content });
-                setBaseline(value);
+                if (!replaceDocumentDraft(documentKey, stored.current, null)) {
+                  throw new Error("本地草稿已在其他标签页更新。");
+                }
+                stored.current = null;
+                acceptedValue.current = value;
+                const next = { title: value.title, content: value.content };
+                updateDocument({ form: next, baseline: next, pending: null });
+                setError("");
                 setSavedLocal(false);
                 setReloadOpen(false);
               } catch {

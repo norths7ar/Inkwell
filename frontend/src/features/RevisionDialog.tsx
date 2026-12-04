@@ -4,10 +4,19 @@ import { RotateCcw } from "lucide-react";
 import { diffLines } from "diff";
 import { Alert, Badge, Button, Dialog, EmptyState } from "../components/ui";
 import { errorText, request } from "../lib/api";
-import { restoreResultSchema, revisionSchema, type Revision } from "../lib/schema";
+import { flushCreativeDocuments } from "../lib/documentSaving";
+import {
+  restoreResultSchema,
+  revisionSchema,
+  type Revision,
+  type Chapter,
+  type Entry,
+} from "../lib/schema";
 
 const sourceLabels: Readonly<Record<Revision["source"], string>> = {
   user: "手动保存",
+  autosave: "自动保存",
+  checkpoint: "操作前备份",
   pending_apply: "采用建议",
   restore: "版本恢复",
 };
@@ -63,13 +72,14 @@ export function RevisionDialog({
   targetId: string;
   currentTitle: string;
   currentContent: string;
-  onRestored: () => void;
+  onRestored: (target: Chapter | Entry) => void;
 }) {
   const [items, setItems] = useState<Revision[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [showAutosaves, setShowAutosaves] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -77,6 +87,7 @@ export function RevisionDialog({
     setLoading(true);
     setItems([]);
     setSelectedId("");
+    setShowAutosaves(false);
     setError("");
     void request(
       `/books/${bookId}/revisions?target_type=${targetType}&target_id=${targetId}`,
@@ -98,19 +109,24 @@ export function RevisionDialog({
     };
   }, [open, bookId, targetType, targetId]);
 
-  const selected = items.find((item) => item.id === selectedId) ?? items[0] ?? null;
+  const latestAutoId = items.find((item) => item.source === "autosave")?.id;
+  const visibleItems = items.filter(
+    (item) => showAutosaves || item.source !== "autosave" || item.id === latestAutoId,
+  );
+  const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0] ?? null;
 
   async function restore() {
     if (!selected) return;
     setBusy(true);
     setError("");
     try {
+      await flushCreativeDocuments(bookId, [`${bookId}:${targetType}:${targetId}`]);
       const prefix = targetType === "chapter" ? "chapters" : "entries";
-      await request(`/${prefix}/${targetId}/restore`, restoreResultSchema, {
+      const result = await request(`/${prefix}/${targetId}/restore`, restoreResultSchema, {
         method: "POST",
         body: { revision_id: selected.id },
       });
-      onRestored();
+      onRestored(result.target);
       onOpenChange(false);
     } catch (failure) {
       setError(errorText(failure));
@@ -130,6 +146,16 @@ export function RevisionDialog({
       className="revision-dialog"
     >
       <Alert>{error}</Alert>
+      {items.some((item) => item.source === "autosave") && (
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={showAutosaves}
+            onChange={(event) => setShowAutosaves(event.target.checked)}
+          />
+          显示所有自动保存
+        </label>
+      )}
       {loading ? (
         <p className="muted">正在读取修订历史…</p>
       ) : items.length === 0 ? (
@@ -137,7 +163,7 @@ export function RevisionDialog({
       ) : (
         <div className="revision-split">
           <div className="revision-list" role="listbox" aria-label="修订列表">
-            {items.map((item) => (
+            {visibleItems.map((item) => (
               <button
                 key={item.id}
                 type="button"

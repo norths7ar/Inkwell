@@ -161,8 +161,8 @@ export function PendingPanel({
   changes: PendingChange[];
   totalCount?: number;
   onChanged: () => void;
-  beforeApply: (change: PendingChange) => boolean;
-  beforeApplyAll?: () => boolean;
+  beforeApply: (change: PendingChange) => boolean | Promise<boolean>;
+  beforeApplyAll?: () => boolean | Promise<boolean>;
   focusedId: string | null;
   showHeading?: boolean;
   toolbarStart?: ReactNode;
@@ -172,13 +172,13 @@ export function PendingPanel({
   const badgeCount = totalCount ?? changes.length;
 
   async function resolve(change: PendingChange, action: "apply" | "reject") {
-    if (action === "apply" && !beforeApply(change)) {
-      setError("请先保存或处理编辑区的未保存草稿，再应用此变更。");
-      return;
-    }
     setBusy(change.id);
     setError("");
     try {
+      if (action === "apply" && !(await beforeApply(change))) {
+        setError("本地修改尚未保存，请处理保存失败后再应用此变更。");
+        return;
+      }
       await request(`/pending-changes/${change.id}/${action}`, pendingSchema, { method: "POST" });
       onChanged();
     } catch (failure) {
@@ -194,13 +194,13 @@ export function PendingPanel({
 
   async function resolveAll(action: "apply" | "reject") {
     if (!bookId) return;
-    if (action === "apply" && beforeApplyAll && !beforeApplyAll()) {
-      setError("请先保存或处理编辑区的未保存草稿，再批量应用变更。");
-      return;
-    }
     setBusy(`batch:${action}`);
     setError("");
     try {
+      if (action === "apply" && beforeApplyAll && !(await beforeApplyAll())) {
+        setError("本地修改尚未保存，请处理保存失败后再批量应用变更。");
+        return;
+      }
       await request(`/books/${bookId}/pending-changes/${action}`, batchChangesResultSchema, {
         method: "POST",
         body: {},
