@@ -8,7 +8,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from time import monotonic_ns
 
-from backend.agent.context import build_context
+from backend.agent.context import build_context, build_system_prompt
 from backend.agent.events import (
     AttemptResetEvent,
     EventSink,
@@ -482,6 +482,7 @@ class AgentRunner:
         session, book = self._load_session_and_book(session_id)
 
         with self.db.transaction() as conn:
+            system_prompt = build_system_prompt(conn, session=session, book=book)
             if user_text is not None:
                 append_message(
                     conn,
@@ -539,7 +540,7 @@ class AgentRunner:
                 await self._consume_steer_messages(pending_steer, run, sink)
 
                 with closing(self.db.connect()) as conn:
-                    messages = build_context(conn, session=session, book=book)
+                    messages = build_context(conn, session=session, system_prompt=system_prompt)
 
                 request = GenerateRequest(
                     model=model_id,

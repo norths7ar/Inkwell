@@ -28,6 +28,7 @@ const model = modelSchema.parse({
   protocol_override: null,
   context_window: null,
   max_output_tokens: null,
+  acknowledged_upstream: { protocol: null, context_window: null, max_output_tokens: null },
   capabilities_json: "{}",
   enabled: true,
 });

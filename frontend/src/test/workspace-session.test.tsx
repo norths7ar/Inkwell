@@ -83,8 +83,8 @@ describe("工作区会话", () => {
       base: { title: "第一章", content: "旧稿" },
     });
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "导出 作品" }));
-    await user.click(screen.getByRole("menuitem", { name: "Markdown 正文" }));
+    await user.click(await screen.findByRole("button", { name: "编辑 作品" }));
+    await user.click(screen.getByRole("button", { name: "导出" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("正文保存冲突");
   });
 

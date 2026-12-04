@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -36,11 +40,17 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class CoverInput(Input):
+    media_type: str
+    data: str
+
+
 class BookInput(Input):
     title: str = Field(default="未命名作品", min_length=1)
     description: str = ""
     rules_markdown: str = ""
     default_visibility: Visibility = Visibility.LOCAL
+    cover: CoverInput | None = None
 
 
 class VolumeInput(Input):
@@ -130,6 +140,32 @@ _COVER_MIME_TO_EXT: dict[str, str] = {
 }
 _COVER_EXT_TO_MIME: dict[str, str] = {ext: mime for mime, ext in _COVER_MIME_TO_EXT.items()}
 _MAX_COVER_BYTES = 5 * 1024 * 1024
+_MAX_ENCODED_COVER_LENGTH = 4 * ((_MAX_COVER_BYTES + 2) // 3)
+_logger = logging.getLogger(__name__)
+
+
+def cover_extension(media_type: str) -> str:
+    ext = _COVER_MIME_TO_EXT.get(media_type)
+    if ext is None:
+        raise HTTPException(415, "Cover must be JPEG, PNG, or WebP")
+    return ext
+
+
+def decode_cover(cover: CoverInput | None) -> tuple[str, bytes] | None:
+    if cover is None:
+        return None
+    ext = cover_extension(cover.media_type)
+    if len(cover.data) > _MAX_ENCODED_COVER_LENGTH:
+        raise HTTPException(413, "Cover file exceeds 5 MB")
+    try:
+        raw = base64.b64decode(cover.data, validate=True)
+    except ValueError as exc:
+        raise HTTPException(400, "Cover data is not valid base64") from exc
+    if len(raw) > _MAX_COVER_BYTES:
+        raise HTTPException(413, "Cover file exceeds 5 MB")
+    if not raw:
+        raise HTTPException(400, "Cover file is empty")
+    return ext, raw
 
 
 def create_router(runtime: ApiRuntime) -> APIRouter:
@@ -140,8 +176,27 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if not cover_path:
             return
         target = covers_dir / Path(cover_path).name
-        if target.is_file():
-            target.unlink()
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            _logger.warning("Could not remove unused cover %s", target, exc_info=True)
+
+    @contextmanager
+    def staged_cover(
+        book_id: str, replacement: tuple[str, bytes | bytearray] | None
+    ) -> Iterator[str]:
+        if replacement is None:
+            yield ""
+            return
+        ext, raw = replacement
+        covers_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"{book_id}-{new_id()}{ext}"
+        try:
+            (covers_dir / filename).write_bytes(raw)
+            yield filename
+        except BaseException:
+            remove_cover_file(filename)
+            raise
 
     def changed(book_id: str, resource: str, resource_id: str) -> None:
         runtime.events.publish(
@@ -191,13 +246,21 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.post("/books", status_code=201)
     async def add_book(body: BookInput) -> Book:
-        item = content.create_book(
+        book_id = new_id()
+        with (
+            staged_cover(book_id, decode_cover(body.cover)) as cover_path,
             runtime.conn,
-            title=body.title,
-            description=body.description,
-            rules_markdown=body.rules_markdown,
-            default_visibility=body.default_visibility,
-        )
+            ensure_transaction(runtime.conn),
+        ):
+            item = content.create_book(
+                runtime.conn,
+                book_id=book_id,
+                title=body.title,
+                description=body.description,
+                rules_markdown=body.rules_markdown,
+                default_visibility=body.default_visibility,
+                cover_path=cover_path,
+            )
         changed(item.id, "book", item.id)
         return item
 
@@ -207,14 +270,23 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.patch("/books/{book_id}")
     async def edit_book(book_id: str, body: BookInput) -> Book:
-        item = content.update_book(
+        existing = required(content.get_book(runtime.conn, book_id))
+        with (
+            staged_cover(book_id, decode_cover(body.cover)) as cover_path,
             runtime.conn,
-            book_id,
-            title=supplied(body, "title", body.title),
-            description=supplied(body, "description", body.description),
-            rules_markdown=supplied(body, "rules_markdown", body.rules_markdown),
-            default_visibility=supplied(body, "default_visibility", body.default_visibility),
-        )
+            ensure_transaction(runtime.conn),
+        ):
+            item = content.update_book(
+                runtime.conn,
+                book_id,
+                title=supplied(body, "title", body.title),
+                description=supplied(body, "description", body.description),
+                rules_markdown=supplied(body, "rules_markdown", body.rules_markdown),
+                default_visibility=supplied(body, "default_visibility", body.default_visibility),
+                cover_path=supplied(body, "cover", cover_path),
+            )
+        if item.cover_path != existing.cover_path:
+            remove_cover_file(existing.cover_path)
         changed(book_id, "book", book_id)
         return item
 
@@ -240,11 +312,9 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.put("/books/{book_id}/cover")
     async def upload_book_cover(book_id: str, request: Request) -> Book:
-        existing = required(content.get_book(runtime.conn, book_id))
+        required(content.get_book(runtime.conn, book_id))
         media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        ext = _COVER_MIME_TO_EXT.get(media_type)
-        if ext is None:
-            raise HTTPException(415, "Cover must be JPEG, PNG, or WebP")
+        ext = cover_extension(media_type)
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > _MAX_COVER_BYTES:
@@ -253,15 +323,12 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if not raw:
             raise HTTPException(400, "Cover file is empty")
         existing = required(content.get_book(runtime.conn, book_id))
-        covers_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"{book_id}-{new_id()}{ext}"
-        target = covers_dir / filename
-        try:
-            target.write_bytes(raw)
-            item = content.update_book(runtime.conn, book_id, cover_path=filename)
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
+        with (
+            staged_cover(book_id, (ext, raw)) as cover_path,
+            runtime.conn,
+            ensure_transaction(runtime.conn),
+        ):
+            item = content.update_book(runtime.conn, book_id, cover_path=cover_path)
         remove_cover_file(existing.cover_path)
         changed(book_id, "book", book_id)
         return item

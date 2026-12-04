@@ -201,6 +201,11 @@ export const modelSchema = z.object({
   upstream_context_window_source: upstreamSourceSchema.nullable().default(null),
   upstream_max_output_tokens: z.number().nullable().default(null),
   upstream_max_output_tokens_source: upstreamSourceSchema.nullable().default(null),
+  acknowledged_upstream: z.object({
+    protocol: protocolSchema.nullable(),
+    context_window: z.number().nullable(),
+    max_output_tokens: z.number().nullable(),
+  }),
   pending_changes: z.array(upstreamChangeSchema).default([]),
 });
 export const settingsSchema = z.object({

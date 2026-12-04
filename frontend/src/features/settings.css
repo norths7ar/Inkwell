@@ -46,6 +46,12 @@
   gap: 2px;
 }
 
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .settings-nav-group-label {
   padding: 14px 10px 4px;
   font-size: 11px;
@@ -54,7 +60,7 @@
   color: var(--ink-3);
 }
 
-.settings-nav-group-label:first-child {
+.settings-nav-group:first-child .settings-nav-group-label {
   padding-top: 2px;
 }
 
@@ -122,12 +128,6 @@
   color: var(--ink);
 }
 
-.settings-pane-header-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 16px;
-}
-
 .settings-scroll {
   flex: 1;
   min-width: 0;
@@ -138,7 +138,6 @@
 }
 
 .settings-measure {
-  max-width: 680px;
   display: flex;
   flex-direction: column;
 }
@@ -224,41 +223,6 @@
   background: var(--accent);
 }
 
-/* Frameless live typography preview inside Editor & Reading */
-.editor-live-preview {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-}
-
-.editor-live-preview-sample {
-  color: var(--ink);
-  font-family: var(--editor-font-family);
-  font-size: var(--editor-font-size, 16px);
-  line-height: var(--editor-line-height, 2.1);
-  transition:
-    font-size 160ms ease,
-    line-height 160ms ease;
-}
-
-.editor-live-preview-sample p {
-  margin: 0 0 0.8em;
-}
-
-.editor-live-preview-sample p:last-child {
-  margin-bottom: 0;
-}
-
-.font-control-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.font-select-wrap {
-  min-width: 170px;
-}
-
 /* Section heads directly on white canvas */
 .settings-sec-head {
   display: flex;
@@ -300,6 +264,32 @@
   line-height: 1.6;
 }
 
+.settings-writing > section + section {
+  margin-top: 24px;
+}
+
+.settings-writing .settings-prompt-actions {
+  margin-top: 12px;
+}
+
+.settings-model-actions {
+  position: sticky;
+  top: -6px;
+  z-index: 1;
+  background: var(--bg-canvas);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+
+.settings-model-actions > .row {
+  flex-wrap: wrap;
+}
+
+.settings-backup-list-title {
+  margin: 16px 0 4px;
+}
+
 /* De-containerized Provider + Model sections (ZERO card boxes!) */
 .provider-section {
   margin-top: 20px;
@@ -307,9 +297,8 @@
   border-top: 1px solid var(--line);
 }
 
-.provider-section.is-disabled .provider-name,
-.provider-section.is-disabled .provider-models-list {
-  opacity: 0.48;
+.provider-section.is-disabled .provider-name {
+  color: var(--ink-3);
 }
 
 .provider-head {
@@ -318,6 +307,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 2px 0 10px;
+  flex-wrap: wrap;
 }
 
 .provider-head-left {
@@ -346,7 +336,7 @@
   display: inline-flex;
   align-items: center;
   gap: 14px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .provider-models-list {
@@ -431,31 +421,9 @@
   flex-shrink: 0;
 }
 
-/* Smooth inline disclosure (replaces jagged instant pop + card boxes) */
-@keyframes ink-drawer-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .inline-drawer {
   margin: 6px 0 14px 26px;
-  padding: 12px 0 12px 16px;
-  border-left: 2px solid var(--accent-soft);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  animation: ink-drawer-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.inline-drawer.is-root {
-  margin-left: 0;
-  padding-left: 16px;
+  padding: 12px 0;
 }
 
 .settings-grid-2 {
@@ -669,13 +637,36 @@
 @media (max-width: 720px) {
   .settings-layout {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .settings-navigation {
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+  }
+  .settings-sidebar-title,
+  .settings-nav-group-label {
+    display: none;
+  }
+  .settings-sidebar-list,
+  .settings-nav-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .settings-nav-item {
+    width: auto;
+  }
+  .settings-pane-header {
+    padding-inline: 18px;
+  }
+  .settings-scroll {
+    padding-inline: 18px;
   }
   .settings-grid-2 {
     grid-template-columns: 1fr;
+  }
+  .settings-prompt-actions {
+    flex-wrap: wrap;
   }
 }
 
@@ -700,16 +691,6 @@
 .settings-actions-tight {
   gap: 4px;
 }
-.flat-row-start {
-  align-items: flex-start;
-}
-.flat-row-grow {
-  flex: 1;
-}
-.settings-book-select {
-  margin-top: 10px;
-  max-width: 260px;
-}
 .settings-notice {
   margin-top: 10px;
 }
@@ -726,9 +707,6 @@
 .discover-row.is-disabled {
   opacity: 0.55;
 }
-.font-custom-field {
-  width: 176px;
-}
 .api-key-inline > .field {
   flex: 1;
   min-width: 0;
@@ -737,14 +715,10 @@
   flex-shrink: 0;
 }
 @media (prefers-reduced-motion: reduce) {
-  .inline-drawer {
-    animation: none;
-  }
   .disclosure-chevron,
   .status-circle-btn,
   .segmented-tab,
-  .settings-nav-item,
-  .editor-live-preview-sample {
+  .settings-nav-item {
     transition: none;
   }
 }

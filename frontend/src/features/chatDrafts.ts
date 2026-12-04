@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { z } from "zod";
+import { clientId as chatUuid } from "../lib/clientId";
 
 const referenceSchema = z.object({
   key: z.string(),
@@ -43,20 +44,7 @@ const empty: Record = { version: 1, draft: emptyDraft, submissions: [] };
 const cache = new Map<string, Cached>();
 const listeners = new Map<string, Set<() => void>>();
 
-export function chatUuid() {
-  // getRandomValues also works when connecting to Inkwell over LAN HTTP.
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20),
-  ].join("-");
-}
+export { chatUuid };
 
 export const chatDraftKey = (scope: "s" | "b", id: string) => `inkwell:chat-draft:${scope}:${id}`;
 

@@ -15,13 +15,13 @@ from backend.storage.repos.sessions import list_messages
 GLOBAL_RULES_SETTING_KEY = "global_rules_markdown"
 
 
-def build_context(
+def build_system_prompt(
     conn: sqlite3.Connection,
     *,
     session: Session,
     book: Book,
-) -> tuple[LLMMessage, ...]:
-    """Build the ordered LLMMessage sequence for one agent iteration."""
+) -> str:
+    """Capture the author's applied writing configuration at the start of a run."""
     sections: list[str] = [resolve_mode_prompt(conn, session.mode)]
 
     global_rules = (get_setting(conn, GLOBAL_RULES_SETTING_KEY) or "").strip()
@@ -29,11 +29,20 @@ def build_context(
         sections.append(f"## 全局写作规则\n\n{global_rules}")
 
     book_lines = [f"## 当前作品：{book.title}"]
-    if book.description.strip():
-        book_lines.append(f"简介：{book.description.strip()}")
     if book.rules_markdown.strip():
         book_lines.append(f"### 本书规则\n\n{book.rules_markdown.strip()}")
     sections.append("\n\n".join(book_lines))
+    return "\n\n".join(sections)
+
+
+def build_context(
+    conn: sqlite3.Connection,
+    *,
+    session: Session,
+    system_prompt: str,
+) -> tuple[LLMMessage, ...]:
+    """Refresh conversation history while preserving this run's applied configuration."""
+    sections = [system_prompt]
 
     anchor = latest_compaction(conn, session.id)
     if anchor is not None:

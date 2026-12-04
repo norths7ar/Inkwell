@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
 from backend.agent.context import GLOBAL_RULES_SETTING_KEY
 from backend.agent.prompts import DEFAULT_MODE_PROMPTS, mode_prompt_setting_key, resolve_mode_prompt
@@ -156,6 +157,7 @@ class ModelView(Input):
     upstream_context_window_source: UpstreamSource | None
     upstream_max_output_tokens: int | None
     upstream_max_output_tokens_source: UpstreamSource | None
+    acknowledged_upstream: ParamSnapshot
     pending_changes: list[UpstreamChangeView]
 
 
@@ -191,6 +193,7 @@ def model_view(
         upstream_context_window_source=resolved.upstream_context_window_source,
         upstream_max_output_tokens=resolved.upstream_max_output_tokens,
         upstream_max_output_tokens_source=resolved.upstream_max_output_tokens_source,
+        acknowledged_upstream=parse_param_snapshot(model.acked_upstream_json),
         pending_changes=[
             UpstreamChangeView(
                 field=item.field,
@@ -207,6 +210,35 @@ class SettingsInput(Input):
     default_model_id: str | None = None
     background_model_id: str | None = None
     global_rules_markdown: str = ""
+
+
+class ProviderDraft(ProviderInput):
+    id: str = Field(min_length=1)
+
+
+class ProviderDiscoveryInput(ProviderInput):
+    id: str | None = None
+
+
+class ModelDraft(ModelInput):
+    id: str = Field(min_length=1)
+    provider_id: str = Field(min_length=1)
+    resolutions: list[ResolveChangeInput] = Field(default_factory=list)
+
+
+class ModelConfigurationInput(Input):
+    providers: list[ProviderDraft] = Field(default_factory=list)
+    models: list[ModelDraft] = Field(default_factory=list)
+    deleted_provider_ids: list[str] = Field(default_factory=list)
+    deleted_model_ids: list[str] = Field(default_factory=list)
+    default_model_id: str | None = None
+    background_model_id: str | None = None
+
+
+class ModelConfigurationView(Input):
+    providers: list[ProviderView]
+    models: list[ModelView]
+    settings: SettingsInput
 
 
 class PromptInput(Input):
@@ -270,12 +302,13 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def providers() -> list[ProviderView]:
         return [provider_view(item, runtime) for item in config.list_providers(runtime.conn)]
 
-    @router.post("/providers", status_code=201)
-    async def add_provider(body: ProviderInput) -> ProviderView:
+    def create_provider(body: ProviderInput, record_id: str | None = None) -> ProviderView:
         endpoint = build_endpoint_from_preset(
             body.preset or "custom",
             base_url=body.base_url or None,
-            discovery_url=body.discovery_url or None,
+            discovery_url=(
+                body.discovery_url if "discovery_url" in body.model_fields_set else None
+            ),
             default_protocol=(
                 WireProtocol(body.default_protocol.value)
                 if "default_protocol" in body.model_fields_set
@@ -284,6 +317,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
         item = config.create_provider(
             runtime.conn,
+            provider_id=record_id,
             name=body.name,
             preset=body.preset,
             base_url=endpoint.base_url,
@@ -295,15 +329,19 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 json.dumps(body.headers) if body.headers else ""
             ),
         )
-        changed("provider", item.id)
         return provider_view(item, runtime)
+
+    @router.post("/providers", status_code=201)
+    async def add_provider(body: ProviderInput) -> ProviderView:
+        item = create_provider(body)
+        changed("provider", item.id)
+        return item
 
     @router.get("/providers/{provider_id}")
     async def provider(provider_id: str) -> ProviderView:
         return provider_view(required(config.get_provider(runtime.conn, provider_id)), runtime)
 
-    @router.patch("/providers/{provider_id}")
-    async def edit_provider(provider_id: str, body: ProviderInput) -> ProviderView:
+    def update_provider(provider_id: str, body: ProviderInput) -> ProviderView:
         old = required(config.get_provider(runtime.conn, provider_id))
         fields = body.model_fields_set
         build_endpoint_from_preset(
@@ -330,8 +368,13 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 else UNSET
             ),
         )
-        changed("provider", item.id)
         return provider_view(item, runtime)
+
+    @router.patch("/providers/{provider_id}")
+    async def edit_provider(provider_id: str, body: ProviderInput) -> ProviderView:
+        item = update_provider(provider_id, body)
+        changed("provider", item.id)
+        return item
 
     @router.delete("/providers/{provider_id}", status_code=204)
     async def remove_provider(provider_id: str) -> Response:
@@ -365,6 +408,48 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             changed("model")
         catalog = ModelCatalogCache(runtime.config.catalog_path)
         return catalog.enrich_discovered(provider.preset, discovered)
+
+    @router.post("/provider-discovery")
+    async def discover_draft(body: ProviderDiscoveryInput) -> list[DiscoveredModel]:
+        """Probe the edited connection without applying it or updating model snapshots."""
+        old = config.get_provider(runtime.conn, body.id) if body.id else None
+        fields = body.model_fields_set
+        api_key = (
+            body.api_key
+            if "api_key" in fields or old is None
+            else runtime.cipher.decrypt(old.api_key_encrypted)
+        )
+        headers = (
+            body.headers
+            if "headers" in fields or old is None
+            else TypeAdapter(dict[str, str]).validate_json(
+                runtime.cipher.decrypt(old.headers_encrypted) or "{}"
+            )
+        )
+        preset = body.preset if "preset" in fields or old is None else old.preset
+        endpoint = build_endpoint_from_preset(
+            preset or "custom",
+            base_url=(body.base_url if "base_url" in fields or old is None else old.base_url)
+            or None,
+            discovery_url=(
+                body.discovery_url
+                if "discovery_url" in fields
+                else old.discovery_url
+                if old is not None
+                else None
+            ),
+            default_protocol=(
+                WireProtocol(body.default_protocol.value)
+                if "default_protocol" in fields
+                else WireProtocol(old.default_protocol.value)
+                if old is not None
+                else None
+            ),
+            api_key=api_key,
+            headers=tuple(headers.items()),
+        )
+        discovered = await runtime.llm.list_models(endpoint)
+        return ModelCatalogCache(runtime.config.catalog_path).enrich_discovered(preset, discovered)
 
     @router.get("/model-catalog")
     async def model_catalog_status() -> CatalogStatus:
@@ -410,8 +495,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             if item.provider_id in providers_by_id
         ]
 
-    @router.post("/providers/{provider_id}/models", status_code=201)
-    async def add_model(provider_id: str, body: ModelInput) -> ModelView:
+    def create_model(provider_id: str, body: ModelInput, record_id: str | None = None) -> ModelView:
         provider_row = required(config.get_provider(runtime.conn, provider_id))
         protocol_mode, protocol_override = _protocol_selection(body)
         if any(
@@ -463,6 +547,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
         item = config.upsert_model(
             runtime.conn,
+            record_id=record_id,
             provider_id=provider_id,
             model_id=body.model_id,
             display_name=body.display_name or body.model_id,
@@ -475,8 +560,13 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             discovered_json=discovered_json,
             acked_upstream_json=acked_json,
         )
-        changed("model", item.id)
         return model_view(item, provider_row, catalog)
+
+    @router.post("/providers/{provider_id}/models", status_code=201)
+    async def add_model(provider_id: str, body: ModelInput) -> ModelView:
+        item = create_model(provider_id, body)
+        changed("model", item.id)
+        return item
 
     @router.get("/models/{model_id}")
     async def model(model_id: str) -> ModelView:
@@ -485,8 +575,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         catalog = ModelCatalogCache(runtime.config.catalog_path).snapshot()
         return model_view(item, provider_row, catalog)
 
-    @router.patch("/models/{model_id}")
-    async def edit_model(model_id: str, body: ModelPatch) -> ModelView:
+    def update_model(model_id: str, body: ModelPatch) -> ModelView:
         old = required(config.get_model(runtime.conn, model_id))
         provider_row = required(config.get_provider(runtime.conn, old.provider_id))
         fields = body.model_fields_set
@@ -528,11 +617,15 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 )
             ),
         )
-        changed("model", item.id)
         return model_view(item, provider_row, catalog)
 
-    @router.post("/models/{model_id}/resolve-change")
-    async def resolve_model_change(model_id: str, body: ResolveChangeInput) -> ModelView:
+    @router.patch("/models/{model_id}")
+    async def edit_model(model_id: str, body: ModelPatch) -> ModelView:
+        item = update_model(model_id, body)
+        changed("model", item.id)
+        return item
+
+    def resolve_change(model_id: str, body: ResolveChangeInput) -> ModelView:
         old = required(config.get_model(runtime.conn, model_id))
         provider_row = required(config.get_provider(runtime.conn, old.provider_id))
         catalog = ModelCatalogCache(runtime.config.catalog_path).snapshot()
@@ -598,8 +691,13 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 )
             ),
         )
-        changed("model", item.id)
         return model_view(item, provider_row, catalog)
+
+    @router.post("/models/{model_id}/resolve-change")
+    async def resolve_model_change(model_id: str, body: ResolveChangeInput) -> ModelView:
+        item = resolve_change(model_id, body)
+        changed("model", item.id)
+        return item
 
     @router.delete("/models/{model_id}", status_code=204)
     async def remove_model(model_id: str) -> Response:
@@ -614,6 +712,100 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             default_model_id=config.get_setting(runtime.conn, "default_model_id") or None,
             background_model_id=config.get_setting(runtime.conn, "background_model_id") or None,
             global_rules_markdown=config.get_setting(runtime.conn, GLOBAL_RULES_SETTING_KEY) or "",
+        )
+
+    @router.post("/model-configuration")
+    async def save_model_configuration(body: ModelConfigurationInput) -> ModelConfigurationView:
+        """Apply one edited configuration; no events or partial writes escape a failed save."""
+        provider_ids = [item.id for item in body.providers]
+        model_ids = [item.id for item in body.models]
+        if (
+            len(set(provider_ids)) != len(provider_ids)
+            or len(set(model_ids)) != len(model_ids)
+            or set(provider_ids) & set(body.deleted_provider_ids)
+            or set(model_ids) & set(body.deleted_model_ids)
+        ):
+            raise HTTPException(422, "同一配置项不能重复提交或同时保存和删除。")
+        with ensure_transaction(runtime.conn):
+            for record_id in body.deleted_model_ids:
+                config.delete_model(runtime.conn, record_id)
+            for record_id in body.deleted_provider_ids:
+                config.delete_provider(runtime.conn, record_id)
+            for draft in body.providers:
+                if config.get_provider(runtime.conn, draft.id) is None:
+                    create_provider(draft, draft.id)
+                else:
+                    update_provider(draft.id, draft)
+            for draft in body.models:
+                old = config.get_model(runtime.conn, draft.id)
+                if old is None:
+                    create_model(draft.provider_id, draft, draft.id)
+                    continue
+                if old.provider_id != draft.provider_id or old.model_id != draft.model_id:
+                    raise HTTPException(422, "已有模型的服务商和模型 ID 不能在编辑时更换。")
+                snapshot_fields = {
+                    key.removeprefix("discovered_"): getattr(draft, key)
+                    for key in (
+                        "discovered_protocol",
+                        "discovered_context_window",
+                        "discovered_max_output_tokens",
+                    )
+                    if key in draft.model_fields_set
+                }
+                if snapshot_fields:
+                    snapshot = parse_param_snapshot(old.discovered_json)
+                    old = config.update_model_snapshots(
+                        runtime.conn,
+                        old.id,
+                        discovered_json=dump_param_snapshot(replace(snapshot, **snapshot_fields)),
+                    )
+                for resolution in draft.resolutions:
+                    resolve_change(draft.id, resolution)
+                # A full form may submit unchanged overrides. Do not acknowledge upstream
+                # changes merely because an unrelated switch or display name was edited.
+                resolved_fields = {
+                    key
+                    for item in draft.resolutions
+                    for key in (
+                        ("protocol_mode", "protocol_override")
+                        if item.field == "protocol"
+                        else (item.field,)
+                    )
+                }
+                patch = draft.model_dump(include=set(ModelPatch.model_fields), exclude_unset=True)
+                patch = {
+                    key: value
+                    for key, value in patch.items()
+                    if key not in resolved_fields and value != getattr(old, key)
+                }
+                if patch:
+                    update_model(draft.id, ModelPatch.model_validate(patch))
+            for key, record_id, label in (
+                ("default_model_id", body.default_model_id, "主写作模型"),
+                ("background_model_id", body.background_model_id, "后台轻量模型"),
+            ):
+                if key not in body.model_fields_set:
+                    record_id = config.get_setting(runtime.conn, key) or None
+                if record_id is not None:
+                    model_row = config.get_model(runtime.conn, record_id)
+                    provider_row = (
+                        config.get_provider(runtime.conn, model_row.provider_id)
+                        if model_row is not None
+                        else None
+                    )
+                    if model_row is None or provider_row is None:
+                        raise HTTPException(422, f"{label}已被删除，请选择替代模型或清空默认项。")
+                    if not model_row.enabled or not provider_row.enabled:
+                        raise HTTPException(
+                            422,
+                            f"{label}「{model_row.display_name} · {provider_row.name}」已停用，"
+                            "请选择替代模型或清空默认项。",
+                        )
+                if key in body.model_fields_set:
+                    config.set_setting(runtime.conn, key, record_id or "")
+        changed("settings")
+        return ModelConfigurationView(
+            providers=await providers(), models=await models(), settings=await settings()
         )
 
     @router.patch("/settings")

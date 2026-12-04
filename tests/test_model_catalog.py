@@ -617,6 +617,11 @@ def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: P
         claude = client.get(f"/api/models/{claude_id}").json()
         assert len(claude["pending_changes"]) == 1
         assert claude["pending_changes"][0]["upstream_value"] == 1000000
+        assert claude["acknowledged_upstream"] == {
+            "protocol": None,
+            "context_window": 500000,
+            "max_output_tokens": None,
+        }
 
         stale = client.post(
             f"/api/models/{claude_id}/resolve-change",

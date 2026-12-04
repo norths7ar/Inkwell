@@ -9,7 +9,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Download,
   FileClock,
   FilePlus2,
   FileText,
@@ -28,7 +27,6 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  ScrollText,
   Search,
   Settings2,
   Trash2,
@@ -44,7 +42,6 @@ import {
   DirectoryToolbar,
   EmptyState,
   Input,
-  Textarea,
   Menu,
   MenuItem,
   MenuSeparator,
@@ -385,10 +382,6 @@ export function Workspace({
   const [groupForm, setGroupForm] = useState<GroupForm | null>(null);
   const [renameForm, setRenameForm] = useState<RenameForm | null>(null);
   const [folderPrompt, setFolderPrompt] = useState<FolderPrompt | null>(null);
-  const [bookRulesOpen, setBookRulesOpen] = useState(false);
-  const [bookRulesDraft, setBookRulesDraft] = useState("");
-  const [savingBookRules, setSavingBookRules] = useState(false);
-  const [bookRulesError, setBookRulesError] = useState("");
   const [deletion, setDeletion] = useState<{
     path: string;
     title: string;
@@ -823,18 +816,6 @@ export function Workspace({
       }
     };
     navigate(apply);
-  }
-
-  function downloadBook(id: string, format: "zip" | "md" | "txt") {
-    setError("");
-    void flushCreativeDocuments(id)
-      .then(() => {
-        const link = document.createElement("a");
-        link.href = `/api/books/${id}/export?format=${format}`;
-        link.download = "";
-        link.click();
-      })
-      .catch((failure: unknown) => setError(errorText(failure)));
   }
 
   async function importZipBook(file: File | undefined) {
@@ -2179,6 +2160,13 @@ export function Workspace({
                 </MenuPrimitive.Item>
                 <MenuSeparator />
                 <MenuPrimitive.Item
+                  className="menu-item book-switcher-item"
+                  onSelect={() => onSearchOpenChange(true)}
+                >
+                  <Search size={15} />
+                  <span>全书搜索</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
                   className={`menu-item book-switcher-item ${route === "discussion" ? "is-active" : ""}`}
                   onSelect={() => switchRoute("discussion")}
                 >
@@ -2197,6 +2185,17 @@ export function Workspace({
                     </span>
                   )}
                 </MenuPrimitive.Item>
+                <MenuSeparator />
+                <MenuPrimitive.Item
+                  className="menu-item book-switcher-item"
+                  disabled={!book}
+                  onSelect={() => {
+                    if (book) onEditBook(book);
+                  }}
+                >
+                  <Pencil size={15} />
+                  <span>作品设置</span>
+                </MenuPrimitive.Item>
                 <MenuPrimitive.Item
                   className={`menu-item book-switcher-item ${route === "trash" ? "is-active" : ""}`}
                   onSelect={() => switchRoute("trash")}
@@ -2206,25 +2205,6 @@ export function Workspace({
                   {trashTotalCount > 0 && (
                     <span className="book-switcher-item-badge">{trashTotalCount}</span>
                   )}
-                </MenuPrimitive.Item>
-                <MenuPrimitive.Item
-                  className="menu-item book-switcher-item"
-                  onSelect={() => {
-                    if (!book) return;
-                    setBookRulesDraft(book.rules_markdown);
-                    setBookRulesError("");
-                    setBookRulesOpen(true);
-                  }}
-                >
-                  <ScrollText size={15} />
-                  <span>本书写作规则</span>
-                </MenuPrimitive.Item>
-                <MenuPrimitive.Item
-                  className="menu-item book-switcher-item"
-                  onSelect={() => onSearchOpenChange(true)}
-                >
-                  <Search size={15} />
-                  <span>全书搜索</span>
                 </MenuPrimitive.Item>
                 <MenuSeparator />
                 <MenuPrimitive.Item
@@ -2236,7 +2216,7 @@ export function Workspace({
                 </MenuPrimitive.Item>
                 <MenuPrimitive.Item className="menu-item book-switcher-item" onSelect={onSettings}>
                   <Settings2 size={15} />
-                  <span>偏好与模型设置</span>
+                  <span>全局设置</span>
                 </MenuPrimitive.Item>
               </MenuPrimitive.Content>
             </MenuPrimitive.Portal>
@@ -2281,46 +2261,34 @@ export function Workspace({
                   </Menu>
                 }
                 more={
-                  <Menu label="章节列表操作" iconOnly size="toolbar-icon">
-                    {data.volumes.length > 0 && (
-                      <>
-                        <MenuItem
-                          onSelect={() => {
-                            setCollapsedGroups((cur) => {
-                              const next = { ...cur };
-                              for (const v of data.volumes) delete next[`volume:${v.id}`];
-                              return next;
-                            });
-                          }}
-                        >
-                          <ChevronDown size={14} />
-                          展开全部分卷
-                        </MenuItem>
-                        <MenuItem
-                          onSelect={() => {
-                            setCollapsedGroups((cur) => {
-                              const next = { ...cur };
-                              for (const v of data.volumes) next[`volume:${v.id}`] = true;
-                              return next;
-                            });
-                          }}
-                        >
-                          <ChevronRight size={14} />
-                          折叠全部分卷
-                        </MenuItem>
-                        <MenuSeparator />
-                      </>
-                    )}
-                    {bookId && (
-                      <MenuSub label="导出作品" icon={<Download size={14} />}>
-                        <MenuItem onSelect={() => downloadBook(bookId, "zip")}>ZIP 完整包</MenuItem>
-                        <MenuItem onSelect={() => downloadBook(bookId, "md")}>
-                          Markdown 正文
-                        </MenuItem>
-                        <MenuItem onSelect={() => downloadBook(bookId, "txt")}>TXT 正文</MenuItem>
-                      </MenuSub>
-                    )}
-                  </Menu>
+                  data.volumes.length > 0 && (
+                    <Menu label="章节列表操作" iconOnly size="toolbar-icon">
+                      <MenuItem
+                        onSelect={() => {
+                          setCollapsedGroups((cur) => {
+                            const next = { ...cur };
+                            for (const v of data.volumes) delete next[`volume:${v.id}`];
+                            return next;
+                          });
+                        }}
+                      >
+                        <ChevronDown size={14} />
+                        展开全部分卷
+                      </MenuItem>
+                      <MenuItem
+                        onSelect={() => {
+                          setCollapsedGroups((cur) => {
+                            const next = { ...cur };
+                            for (const v of data.volumes) next[`volume:${v.id}`] = true;
+                            return next;
+                          });
+                        }}
+                      >
+                        <ChevronRight size={14} />
+                        折叠全部分卷
+                      </MenuItem>
+                    </Menu>
+                  )
                 }
               />
 
@@ -2634,7 +2602,7 @@ export function Workspace({
                     <h1>墨匣</h1>
                   </div>
                   <div className="shelf-actions">
-                    <Button variant="link" onClick={onSettings} title="偏好与模型设置">
+                    <Button variant="link" onClick={onSettings} title="全局设置">
                       <Settings2 size={15} />
                       <span>设置</span>
                     </Button>
@@ -2711,22 +2679,6 @@ export function Workspace({
                                 onClick={(event) => event.stopPropagation()}
                                 onKeyDown={(event) => event.stopPropagation()}
                               >
-                                <Menu
-                                  label={`导出 ${item.title}`}
-                                  iconOnly
-                                  icon={<Download size={14} />}
-                                  size="icon"
-                                >
-                                  <MenuItem onSelect={() => downloadBook(item.id, "zip")}>
-                                    ZIP 完整包
-                                  </MenuItem>
-                                  <MenuItem onSelect={() => downloadBook(item.id, "md")}>
-                                    Markdown 正文
-                                  </MenuItem>
-                                  <MenuItem onSelect={() => downloadBook(item.id, "txt")}>
-                                    TXT 正文
-                                  </MenuItem>
-                                </Menu>
                                 <Button
                                   variant="ghost"
                                   size="icon"
@@ -3371,57 +3323,6 @@ export function Workspace({
           <Button tone="danger" disabled={busy} onClick={() => void confirmPurgeTrash()}>
             确认清除
           </Button>
-        </div>
-      </Dialog>
-
-      <Dialog
-        open={bookRulesOpen}
-        onOpenChange={(open) => {
-          if (!open && !savingBookRules) setBookRulesOpen(false);
-        }}
-        title={`本书写作规则 · ${book?.title ?? ""}`}
-        description="仅对当前作品生效，用于约定本书的人称视角、时代口吻或特殊禁忌。"
-      >
-        <div className="stack">
-          <Textarea
-            baseline="prose"
-            rows={9}
-            aria-label="本书写作规则"
-            placeholder="例如：第一人称视角；避免现代网络用语；主角前十章不得暴露真实身份…"
-            value={bookRulesDraft}
-            onChange={(event) => setBookRulesDraft(event.target.value)}
-          />
-          <Alert>{bookRulesError}</Alert>
-          <div className="dialog-actions">
-            <Button
-              variant="link"
-              disabled={savingBookRules}
-              onClick={() => setBookRulesOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              disabled={savingBookRules || !book || bookRulesDraft === book.rules_markdown}
-              onClick={() => {
-                if (!book) return;
-                setSavingBookRules(true);
-                setBookRulesError("");
-                void request(`/books/${book.id}`, bookSchema, {
-                  method: "PATCH",
-                  body: { rules_markdown: bookRulesDraft },
-                })
-                  .then(() => {
-                    onRefreshBooks();
-                    setBookRulesOpen(false);
-                  })
-                  .catch((failure: unknown) => setBookRulesError(errorText(failure)))
-                  .finally(() => setSavingBookRules(false));
-              }}
-            >
-              {savingBookRules ? "保存中…" : "保存"}
-            </Button>
-          </div>
         </div>
       </Dialog>
 
