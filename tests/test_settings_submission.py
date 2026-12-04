@@ -32,7 +32,9 @@ def test_model_configuration_is_atomic_and_keeps_client_created_ids() -> None:
             model = identifier(
                 await client.post(f"/api/providers/{provider}/models", json={"model_id": "old"})
             )
-            await client.patch("/api/settings", json={"default_model_id": model})
+            (
+                await client.post("/api/model-configuration", json={"default_model_id": model})
+            ).raise_for_status()
             provider_changes: list[dict[str, str | bool]] = [{"id": provider, "enabled": False}]
             body = {
                 "providers": provider_changes,

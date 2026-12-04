@@ -1,12 +1,10 @@
-"""Review batches, reversible revisions, and cover file lifecycle via the API."""
+"""Review batches and reversible revisions via the API."""
 
 import asyncio
-import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 import httpx
 from pydantic import TypeAdapter
@@ -236,68 +234,5 @@ def test_revision_restore_preserves_organization_and_updates_search() -> None:
                 )
             ).status_code == 200
             assert obj(await client.get(f"/api/entries/{entry_id}"))["content"] == "hidden lore"
-
-    asyncio.run(scenario())
-
-
-def test_cover_validation_replacement_failure_and_cleanup() -> None:
-    async def scenario() -> None:
-        async with content_workspace() as (client, settings):
-            book_id = identifier(await client.post("/api/books", json={"title": "Cover"}))
-            url = f"/api/books/{book_id}/cover"
-            covers = settings.attachments_dir / "covers"
-            assert (await client.get(url)).status_code == 404
-            assert (
-                await client.put(url, content=b"bad", headers={"Content-Type": "image/gif"})
-            ).status_code == 415
-            assert (
-                await client.put(url, content=b"", headers={"Content-Type": "image/png"})
-            ).status_code == 400
-            assert (
-                await client.put(
-                    url, content=b"x" * (5 * 1024 * 1024 + 1), headers={"Content-Type": "image/png"}
-                )
-            ).status_code == 413
-            assert not covers.exists()
-            png = b"\x89PNG\r\n\x1a\npreview"
-            first = obj(await client.put(url, content=png, headers={"Content-Type": "image/png"}))
-            first_name = first["cover_path"]
-            assert isinstance(first_name, str)
-            assert (covers / first_name).read_bytes() == png
-            response = await client.get(url)
-            assert response.content == png and response.headers["content-type"] == "image/png"
-            assert response.headers["cache-control"] == "no-cache"
-            with patch(
-                "backend.api.content.content.update_book",
-                side_effect=sqlite3.IntegrityError("forced"),
-            ):
-                assert (
-                    await client.put(
-                        url, content=b"replacement", headers={"Content-Type": "image/png"}
-                    )
-                ).status_code == 409
-            assert (await client.get(url)).content == png
-            assert list(covers.iterdir()) == [covers / first_name]
-            second = obj(
-                await client.put(url, content=b"webp", headers={"Content-Type": "image/webp"})
-            )
-            second_name = second["cover_path"]
-            assert isinstance(second_name, str) and second_name != first_name
-            assert not (covers / first_name).exists()
-            assert (await client.get(url)).headers["content-type"] == "image/webp"
-            assert obj(await client.delete(url))["cover_path"] == ""
-            assert not list(covers.iterdir()) and (await client.get(url)).status_code == 404
-            assert (await client.delete(url)).status_code == 200
-            limit = b"x" * (5 * 1024 * 1024)
-            assert (
-                await client.put(
-                    url, content=limit, headers={"Content-Type": "image/jpeg; charset=binary"}
-                )
-            ).status_code == 200
-            assert (await client.delete(f"/api/books/{book_id}")).status_code == 204
-            assert not list(covers.iterdir()) and (await client.get(url)).status_code == 404
-            assert (
-                await client.put(url, content=png, headers={"Content-Type": "image/png"})
-            ).status_code == 404
 
     asyncio.run(scenario())

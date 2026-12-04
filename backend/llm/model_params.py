@@ -8,7 +8,6 @@ from typing import Literal
 
 from backend.llm._json import get_int, get_str, parse_json_object
 from backend.llm.catalog import CatalogSnapshot
-from backend.llm.types import DiscoveredModel
 from backend.storage.models import ModelRecord, ProtocolMode, ProtocolName, Provider
 
 ParamField = Literal["protocol", "context_window", "max_output_tokens"]
@@ -83,28 +82,6 @@ def dump_param_snapshot(snapshot: ParamSnapshot) -> str:
     if snapshot.max_output_tokens is not None and snapshot.max_output_tokens > 0:
         payload["max_output_tokens"] = snapshot.max_output_tokens
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
-def snapshot_from_discovered(item: DiscoveredModel) -> ParamSnapshot:
-    """Extract only pure server-disclosed facts from a raw /models discovery item."""
-    raw_proto = (
-        item.server_protocol if item.server_protocol is not None else item.recommended_protocol
-    )
-    raw_ctx = (
-        item.server_context_window
-        if item.server_context_window is not None
-        else item.context_window
-    )
-    raw_out = (
-        item.server_max_output_tokens
-        if item.server_max_output_tokens is not None
-        else item.max_output_tokens
-    )
-    return ParamSnapshot(
-        protocol=ProtocolName(raw_proto.value) if raw_proto is not None else None,
-        context_window=_valid_positive(raw_ctx),
-        max_output_tokens=_valid_positive(raw_out),
-    )
 
 
 def _pick_upstream[T](

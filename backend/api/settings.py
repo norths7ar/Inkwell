@@ -22,7 +22,6 @@ from backend.llm.model_params import (
     dump_param_snapshot,
     parse_param_snapshot,
     resolve_model_params,
-    snapshot_from_discovered,
 )
 from backend.llm.presets import PRESETS, ProviderPreset, build_endpoint_from_preset
 from backend.llm.types import DiscoveredModel, WireProtocol
@@ -206,9 +205,13 @@ def model_view(
     )
 
 
-class SettingsInput(Input):
+class SettingsView(Input):
     default_model_id: str | None = None
     background_model_id: str | None = None
+    global_rules_markdown: str = ""
+
+
+class WritingSettingsInput(Input):
     global_rules_markdown: str = ""
 
 
@@ -238,7 +241,7 @@ class ModelConfigurationInput(Input):
 class ModelConfigurationView(Input):
     providers: list[ProviderView]
     models: list[ModelView]
-    settings: SettingsInput
+    settings: SettingsView
 
 
 class PromptInput(Input):
@@ -382,32 +385,6 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         config.delete_provider(runtime.conn, provider_id)
         changed("provider", provider_id)
         return Response(status_code=204)
-
-    @router.post("/providers/{provider_id}/discover")
-    async def discover(provider_id: str) -> list[DiscoveredModel]:
-        provider = required(config.get_provider(runtime.conn, provider_id))
-        # Discovery previews new models and refreshes pure server snapshots on existing models.
-        endpoint = runtime.endpoint(provider)
-        discovered = await runtime.llm.list_models(endpoint)
-        server_by_id = {
-            item.model_id: dump_param_snapshot(snapshot_from_discovered(item))
-            for item in discovered
-            if item.supported
-        }
-        snapshot_updated = False
-        for existing in config.list_models(runtime.conn, provider_id=provider_id):
-            next_snapshot = server_by_id.get(existing.model_id)
-            if next_snapshot is not None and next_snapshot != existing.discovered_json:
-                config.update_model_snapshots(
-                    runtime.conn,
-                    existing.id,
-                    discovered_json=next_snapshot,
-                )
-                snapshot_updated = True
-        if snapshot_updated:
-            changed("model")
-        catalog = ModelCatalogCache(runtime.config.catalog_path)
-        return catalog.enrich_discovered(provider.preset, discovered)
 
     @router.post("/provider-discovery")
     async def discover_draft(body: ProviderDiscoveryInput) -> list[DiscoveredModel]:
@@ -707,8 +684,8 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return Response(status_code=204)
 
     @router.get("/settings")
-    async def settings() -> SettingsInput:
-        return SettingsInput(
+    async def settings() -> SettingsView:
+        return SettingsView(
             default_model_id=config.get_setting(runtime.conn, "default_model_id") or None,
             background_model_id=config.get_setting(runtime.conn, "background_model_id") or None,
             global_rules_markdown=config.get_setting(runtime.conn, GLOBAL_RULES_SETTING_KEY) or "",
@@ -809,20 +786,9 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
 
     @router.patch("/settings")
-    async def edit_settings(body: SettingsInput) -> SettingsInput:
-        with ensure_transaction(runtime.conn):
-            for key, model_id in (
-                ("default_model_id", body.default_model_id),
-                ("background_model_id", body.background_model_id),
-            ):
-                if key in body.model_fields_set:
-                    if model_id is not None:
-                        required(config.get_model(runtime.conn, model_id))
-                    config.set_setting(runtime.conn, key, model_id or "")
-            if "global_rules_markdown" in body.model_fields_set:
-                config.set_setting(
-                    runtime.conn, GLOBAL_RULES_SETTING_KEY, body.global_rules_markdown
-                )
+    async def edit_settings(body: WritingSettingsInput) -> SettingsView:
+        if "global_rules_markdown" in body.model_fields_set:
+            config.set_setting(runtime.conn, GLOBAL_RULES_SETTING_KEY, body.global_rules_markdown)
         changed("settings")
         return await settings()
 

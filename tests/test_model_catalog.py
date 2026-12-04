@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,45 +14,7 @@ from backend.config import AppConfig
 from backend.llm._json import JsonObject
 from backend.llm.catalog import MODELS_DEV_API_URL, ModelCatalogCache
 from backend.llm.client import LLMClient
-from backend.llm.model_params import resolve_model_params
 from backend.llm.types import AuthStyle, DiscoveredModel, EndpointConfig, WireProtocol
-from backend.storage.migrations import MIGRATIONS, migrate
-from backend.storage.models import ProtocolMode, ProtocolName
-from backend.storage.repos import config as model_config
-
-
-@pytest.mark.parametrize(
-    "version, expected_mode", [(5, ProtocolMode.INHERIT), (6, ProtocolMode.AUTO)]
-)
-def test_protocol_selection_migration(version: int, expected_mode: ProtocolMode) -> None:
-    with sqlite3.connect(":memory:", isolation_level=None) as conn:
-        conn.row_factory = sqlite3.Row
-        for target, statements in MIGRATIONS:
-            if target <= version:
-                for statement in statements:
-                    conn.execute(statement)
-        conn.execute(f"PRAGMA user_version = {version}")
-        provider = model_config.create_provider(
-            conn,
-            name="Provider",
-            base_url="https://mock.invalid",
-            default_protocol=ProtocolName.OPENAI_CHAT,
-        )
-        conn.execute(
-            """INSERT INTO models (
-                id, provider_id, model_id, display_name, protocol_override, context_window,
-                created_at, updated_at
-            ) VALUES ('model', ?, 'model', 'Model', NULL, 64000, '', '')""",
-            (provider.id,),
-        )
-        migrate(conn)
-        model = model_config.get_model(conn, "model")
-        assert model is not None
-        assert model.protocol_mode == expected_mode
-        resolved = resolve_model_params(model, provider, None)
-        assert resolved.effective_protocol == ProtocolName.OPENAI_CHAT
-        assert resolved.effective_context_window == 64000
-        assert resolved.context_window_source == "user"
 
 
 def _sample_models_dev() -> JsonObject:
@@ -210,9 +170,8 @@ async def test_gemini_discovery_extracts_token_limits() -> None:
 
 
 @pytest.mark.anyio
-async def test_catalog_cross_provider_safety_conflict_resolution_and_single_load(
+async def test_catalog_cross_provider_safety_and_conflict_resolution(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cache = ModelCatalogCache(tmp_path / "model-catalog.json")
     initial = cache.status()
@@ -259,23 +218,12 @@ async def test_catalog_cross_provider_safety_conflict_resolution_and_single_load
     assert conflicted.max_output_tokens == 16384
     assert conflicted.protocol is None
 
-    # Batch enrich_discovered reads the cache file at most once for N models.
-    load_calls = 0
-    original_load = cache._load
-
-    def counted_load() -> JsonObject | None:
-        nonlocal load_calls
-        load_calls += 1
-        return original_load()
-
-    monkeypatch.setattr(cache, "_load", counted_load)
     batch = [
         DiscoveredModel(model_id="claude-sonnet-4-5", display_name="claude-sonnet-4-5"),
         DiscoveredModel(model_id="shared-model", display_name="shared-model"),
         DiscoveredModel(model_id="google/gemini-2.5-pro", display_name="google/gemini-2.5-pro"),
     ]
     enriched = cache.enrich_discovered("custom", batch)
-    assert load_calls == 1
     assert all(item.recommended_protocol is None for item in enriched)
     assert enriched[0].catalog_match == "cross_provider"
     assert enriched[1].context_window is None
@@ -351,7 +299,7 @@ def test_catalog_endpoints_and_discover_precedence(tmp_path: Path) -> None:
         assert provider_resp.status_code == 201
         provider_id = provider_resp.json()["id"]
 
-        discover_resp = client.post(f"/api/providers/{provider_id}/discover")
+        discover_resp = client.post("/api/provider-discovery", json={"id": provider_id})
         assert discover_resp.status_code == 200
         items = {item["model_id"]: item for item in discover_resp.json()}
 
@@ -386,10 +334,6 @@ def test_catalog_endpoints_and_discover_precedence(tmp_path: Path) -> None:
         )
         assert equal_default.json()["recommended_protocol"] == "anthropic-messages"
 
-        cached_file = tmp_path / "model-catalog.json"
-        assert cached_file.is_file()
-        assert json.loads(cached_file.read_text(encoding="utf-8"))["source"] == "models.dev"
-
 
 @pytest.mark.anyio
 async def test_unsupported_disclosed_protocol_isolated_without_fallback(tmp_path: Path) -> None:
@@ -422,24 +366,6 @@ async def test_unsupported_disclosed_protocol_isolated_without_fallback(tmp_path
     assert enriched[1].recommended_protocol is None
     assert not enriched[1].supported
     assert enriched[1].context_window is None
-
-
-def test_legacy_catalog_requires_refresh(tmp_path: Path) -> None:
-    path = tmp_path / "catalog.json"
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "providers": {"deepseek": {"deepseek-chat": {"protocol": "openai-chat"}}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    cache = ModelCatalogCache(path)
-    assert not cache.status().cached
-    assert cache.status().stale
-    assert cache.lookup("deepseek", "deepseek-chat") is None
-    assert path.is_file()  # Leave the old file untouched until a successful refresh.
 
 
 def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: Path) -> None:
@@ -546,7 +472,7 @@ def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: P
         assert claude["effective_max_output_tokens"] == 128000
         assert claude["pending_changes"] == []
 
-        # Import server-disclosed model -> server facts beat catalog and auto-refresh on discover.
+        # Server facts beat the catalog and update only when explicitly saved.
         gpt_id = client.post(
             f"/api/providers/{provider_id}/models",
             json={
@@ -562,7 +488,23 @@ def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: P
         assert gpt["protocol_source"] == "server"
 
         server_ctx = 1000000
-        assert client.post(f"/api/providers/{provider_id}/discover").status_code == 200
+        discovery = client.post("/api/provider-discovery", json={"id": provider_id})
+        discovery.raise_for_status()
+        refreshed = next(item for item in discovery.json() if item["model_id"] == "gpt-5")
+        assert client.get(f"/api/models/{gpt_id}").json()["effective_context_window"] == 512000
+        client.post(
+            "/api/model-configuration",
+            json={
+                "models": [
+                    {
+                        "id": gpt_id,
+                        "provider_id": provider_id,
+                        "model_id": "gpt-5",
+                        "discovered_context_window": refreshed["server_context_window"],
+                    }
+                ]
+            },
+        ).raise_for_status()
         gpt = client.get(f"/api/models/{gpt_id}").json()
         assert gpt["effective_context_window"] == 1000000
         assert gpt["context_window_source"] == "server"

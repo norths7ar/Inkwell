@@ -183,7 +183,9 @@ def test_compaction_preserves_history_and_reuses_anchor_after_restart() -> None:
             await client.patch(
                 f"/api/providers/{provider_id}", json={"base_url": "https://api.deepseek.com/v1"}
             )
-            await client.patch("/api/settings", json={"default_model_id": model_id})
+            (
+                await client.post("/api/model-configuration", json={"default_model_id": model_id})
+            ).raise_for_status()
             await client.post(
                 f"/api/books/{book_id}/entries",
                 json={
@@ -280,7 +282,9 @@ def test_compaction_lease_blocks_mutations_and_releases_on_request_cancel() -> N
         async with workspace(handler) as (_app, client, _events):
             book_id, model_id, session_id = await configure(client)
             await client.patch(f"/api/sessions/{session_id}", json={"title": "fixed title"})
-            await client.patch("/api/settings", json={"default_model_id": model_id})
+            (
+                await client.post("/api/model-configuration", json={"default_model_id": model_id})
+            ).raise_for_status()
             for index in range(2):
                 run_id = identifier(
                     await client.post(

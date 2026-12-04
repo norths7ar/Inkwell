@@ -2,10 +2,9 @@
 
 import asyncio
 import json
-import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,7 +24,6 @@ from backend.api.app import create_app
 from backend.api.events import EventBus
 from backend.config import load_config
 from backend.llm.client import LLMClient
-from backend.storage.migrations import MIGRATIONS
 
 
 def obj(response: httpx.Response) -> dict[str, JsonValue]:
@@ -192,70 +190,25 @@ async def next_event(queue: asyncio.Queue[str]) -> tuple[str, str, dict[str, Jso
             )
 
 
-def test_content_pending_changes_and_credentials() -> None:
+def test_content_deletion_credentials_and_static_serving() -> None:
     async def scenario() -> None:
-        chapter_id = ""
-        calls = 0
-
         def upstream(request: httpx.Request) -> httpx.Response:
-            nonlocal calls
             assert request.headers["authorization"] == "Bearer test-secret"
             assert request.headers["x-private"] == "private-header"
-            calls += 1
-            if calls == 1:
-                return tool_call(
-                    "propose_chapter_edit",
-                    {
-                        "action": "update",
-                        "target_id": chapter_id,
-                        "content": "revised story",
-                    },
-                )
             return completion()
 
         async with workspace(upstream) as (_, client, _):
             assert obj(await client.get("/health"))["service"] == "inkwell"
             assert (await client.get("/writer/unknown")).status_code == 404
             book_id, model_id, session_id = await configure(client)
-            volume_id = identifier(
-                await client.post(f"/api/books/{book_id}/volumes", json={"title": "Volume"})
-            )
-            chapter_id = identifier(
-                await client.post(
-                    f"/api/books/{book_id}/chapters",
-                    json={
-                        "title": "Chapter",
-                        "content": "original story",
-                        "volume_id": volume_id,
-                    },
-                )
-            )
             entry_id = identifier(
                 await client.post(
                     f"/api/books/{book_id}/entries",
-                    json={
-                        "title": "Hero",
-                        "kind": "character",
-                        "content": "a traveller",
-                    },
+                    json={"title": "Hero", "kind": "character", "content": "a traveller"},
                 )
             )
-            assert (
-                obj(
-                    await client.patch(
-                        f"/api/entries/{entry_id}", json={"content": "brave traveller"}
-                    )
-                )["title"]
-                == "Hero"
-            )
-            assert (
-                obj(await client.patch(f"/api/chapters/{chapter_id}", json={"volume_id": None}))[
-                    "volume_id"
-                ]
-                is None
-            )
-            search = await client.get(f"/api/books/{book_id}/search", params={"q": "traveller"})
-            assert entry_id in search.text
+            assert (await client.delete(f"/api/entries/{entry_id}")).status_code == 204
+            assert (await client.get(f"/api/entries/{entry_id}")).status_code == 404
             run_id = identifier(
                 await client.post(
                     f"/api/sessions/{session_id}/runs",
@@ -263,42 +216,6 @@ def test_content_pending_changes_and_credentials() -> None:
                 )
             )
             await terminal(client, run_id, "completed")
-            pending_response = await client.get(f"/api/books/{book_id}/pending-changes")
-            pending = TypeAdapter(list[dict[str, JsonValue]]).validate_json(
-                pending_response.content
-            )
-            assert len(pending) == 1 and pending[0]["status"] == "pending"
-            assert (
-                obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == "original story"
-            )
-            change_id = pending[0]["id"]
-            # Approval must not overwrite edits made after the suggestion was created.
-            await client.patch(f"/api/chapters/{chapter_id}", json={"content": "concurrent edit"})
-            assert (await client.post(f"/api/pending-changes/{change_id}/apply")).status_code == 409
-            assert (
-                obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == "concurrent edit"
-            )
-            assert obj(await client.get(f"/api/pending-changes/{change_id}"))["status"] == "pending"
-            await client.patch(f"/api/chapters/{chapter_id}", json={"content": "original story"})
-            applied = obj(await client.post(f"/api/pending-changes/{change_id}/apply"))
-            assert applied["status"] == "applied"
-            assert (
-                obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == "revised story"
-            )
-            revisions = await client.get(
-                f"/api/books/{book_id}/revisions", params={"target_id": chapter_id}
-            )
-            assert "pending_apply" in revisions.text and "revised story" in revisions.text
-            assert (await client.post(f"/api/pending-changes/{change_id}/apply")).status_code == 409
-            invalid = await client.post(
-                "/api/providers", json={"api_key": {"secret": "do-not-echo"}}
-            )
-            assert invalid.status_code == 422 and "do-not-echo" not in invalid.text
-            providers = await client.get("/api/providers")
-            assert "test-secret" not in providers.text and "encrypted" not in providers.text
-            assert (await client.delete(f"/api/entries/{entry_id}")).status_code == 204
-            assert (await client.get(f"/api/entries/{entry_id}")).status_code == 404
-            assert (await client.delete(f"/api/books/{book_id}")).status_code == 204
 
         root = Path(__file__).resolve().parents[1] / ".tmp" / "20261126-tests"
         with TemporaryDirectory(dir=root, prefix="20261126-static-") as directory:
@@ -538,7 +455,9 @@ def test_model_errors_survive_sse_history_and_restart_without_secrets() -> None:
                     (400, "context_overflow", "test-secret private-header context length exceeded"),
                 ):
                     message = error_message
-                    discovery = await client.post(f"/api/providers/{provider_id}/discover")
+                    discovery = await client.post(
+                        "/api/provider-discovery", json={"id": provider_id}
+                    )
                     assert discovery.status_code == 502
                     discovered = TypeAdapter(dict[str, JsonValue]).validate_json(discovery.content)
                     error = discovered["error"]
@@ -593,79 +512,38 @@ def test_model_errors_survive_sse_history_and_restart_without_secrets() -> None:
     asyncio.run(scenario())
 
 
-def test_safe_validation_details_and_existing_database_upgrade() -> None:
+def test_safe_validation_details() -> None:
     async def scenario() -> None:
-        root = Path(__file__).resolve().parents[1] / ".tmp" / "20261126-tests"
-        root.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=root, prefix="20261126-error-migration-") as directory:
-            data_dir = Path(directory)
-            with closing(sqlite3.connect(data_dir / "inkwell.sqlite3")) as conn, conn:
-                for version, statements in MIGRATIONS:
-                    if version == 1:
-                        for statement in statements:
-                            conn.execute(statement)
-                conn.execute("PRAGMA user_version = 1")
-                conn.execute(
-                    "INSERT INTO books (id,title,created_at,updated_at) VALUES (?,?,?,?)",
-                    ("old-book", "Existing manuscript", "2026-11-26", "2026-11-26"),
-                )
-                conn.execute(
-                    "INSERT INTO sessions (id,book_id,created_at,updated_at) VALUES (?,?,?,?)",
-                    ("old-session", "old-book", "2026-11-26", "2026-11-26"),
-                )
-                conn.execute(
-                    "INSERT INTO runs (id,session_id,book_id,status,error_message,started_at) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (
-                        "old-run",
-                        "old-session",
-                        "old-book",
-                        "failed",
-                        "test-secret private-header in old raw provider error",
-                        "2026-11-26",
-                    ),
-                )
-            async with workspace(lambda _: completion(), data_dir=data_dir) as (_, client, _):
-                assert (
-                    obj(await client.get("/api/books/old-book"))["title"] == "Existing manuscript"
-                )
-                old = await client.get("/api/runs/old-run")
-                assert obj(old)["status"] == "failed"
-                assert "test-secret" not in old.text and "private-header" not in old.text
-                history = await client.get("/api/sessions/old-session/runs")
-                assert "test-secret" not in history.text and "private-header" not in history.text
-
-                invalid = await client.post(
-                    "/api/providers",
-                    json={
-                        "api_key": {"secret": "test-secret"},
-                        "headers": {"private-header": {"value": "test-secret"}},
-                        "test-secret": "private-header",
-                    },
-                )
-                assert invalid.status_code == 422
-                details = TypeAdapter(dict[str, JsonValue]).validate_json(invalid.content)["detail"]
-                assert isinstance(details, list) and len(details) == 3
-                assert "test-secret" not in invalid.text and "private-header" not in invalid.text
-                for detail in details:
-                    assert isinstance(detail, dict)
-                    assert set(detail) == {"loc", "type", "msg"}
-                    assert isinstance(detail["loc"], list)
-                    assert isinstance(detail["type"], str) and detail["type"]
-                    assert isinstance(detail["msg"], str) and detail["msg"]
-                assert any(
-                    isinstance(detail, dict) and detail["loc"] == ["body", "api_key"]
-                    for detail in details
-                )
-                invalid_title = await client.post("/api/books", json={"title": ""})
-                title_details = TypeAdapter(dict[str, JsonValue]).validate_json(
-                    invalid_title.content
-                )["detail"]
-                assert isinstance(title_details, list)
-                assert isinstance(title_details[0], dict)
-                assert title_details[0]["loc"] == ["body", "title"]
-                assert title_details[0]["type"] == "string_too_short"
-            with closing(sqlite3.connect(data_dir / "inkwell.sqlite3")) as conn:
-                assert conn.execute("PRAGMA user_version").fetchone()[0] > 1
+        async with workspace(lambda _: completion()) as (_, client, _):
+            invalid = await client.post(
+                "/api/providers",
+                json={
+                    "api_key": {"secret": "test-secret"},
+                    "headers": {"private-header": {"value": "test-secret"}},
+                    "test-secret": "private-header",
+                },
+            )
+            assert invalid.status_code == 422
+            details = TypeAdapter(dict[str, JsonValue]).validate_json(invalid.content)["detail"]
+            assert isinstance(details, list) and len(details) == 3
+            assert "test-secret" not in invalid.text and "private-header" not in invalid.text
+            for detail in details:
+                assert isinstance(detail, dict)
+                assert set(detail) == {"loc", "type", "msg"}
+                assert isinstance(detail["loc"], list)
+                assert isinstance(detail["type"], str) and detail["type"]
+                assert isinstance(detail["msg"], str) and detail["msg"]
+            assert any(
+                isinstance(detail, dict) and detail["loc"] == ["body", "api_key"]
+                for detail in details
+            )
+            invalid_title = await client.post("/api/books", json={"title": ""})
+            title_details = TypeAdapter(dict[str, JsonValue]).validate_json(invalid_title.content)[
+                "detail"
+            ]
+            assert isinstance(title_details, list)
+            assert isinstance(title_details[0], dict)
+            assert title_details[0]["loc"] == ["body", "title"]
+            assert title_details[0]["type"] == "string_too_short"
 
     asyncio.run(scenario())

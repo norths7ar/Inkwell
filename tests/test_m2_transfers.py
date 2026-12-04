@@ -4,6 +4,7 @@ import asyncio
 import io
 import sqlite3
 import zipfile
+from base64 import b64encode
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -69,8 +70,9 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
                     },
                 )
             cover = b"\x89PNG\r\n\x1a\npreview-cover"
-            upload = await client.put(
-                f"/api/books/{book_id}/cover", content=cover, headers={"content-type": "image/png"}
+            upload = await client.patch(
+                f"/api/books/{book_id}",
+                json={"cover": {"media_type": "image/png", "data": b64encode(cover).decode()}},
             )
             assert upload.status_code == 200
             exported = await client.get(f"/api/books/{book_id}/export")
@@ -154,10 +156,14 @@ def test_rejected_archives_are_atomic_and_snapshot_contains_committed_wal_data()
     async def scenario() -> None:
         async with workspace(no_upstream) as (_, client, _):
             book_id = identifier(await client.post("/api/books", json={"title": "Snapshot book"}))
-            cover = await client.put(
-                f"/api/books/{book_id}/cover",
-                content=b"\x89PNG\r\n\x1a\nsnapshot-cover",
-                headers={"content-type": "image/png"},
+            cover = await client.patch(
+                f"/api/books/{book_id}",
+                json={
+                    "cover": {
+                        "media_type": "image/png",
+                        "data": b64encode(b"\x89PNG\r\n\x1a\nsnapshot-cover").decode(),
+                    }
+                },
             )
             assert cover.status_code == 200
             exported = await client.get(f"/api/books/{book_id}/export")

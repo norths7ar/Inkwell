@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -185,9 +185,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             _logger.warning("Could not remove unused cover %s", target, exc_info=True)
 
     @contextmanager
-    def staged_cover(
-        book_id: str, replacement: tuple[str, bytes | bytearray] | None
-    ) -> Iterator[str]:
+    def staged_cover(book_id: str, replacement: tuple[str, bytes] | None) -> Iterator[str]:
         if replacement is None:
             yield ""
             return
@@ -312,37 +310,6 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             raise HTTPException(404, "Cover not found")
         media_type = _COVER_EXT_TO_MIME.get(target.suffix.lower(), "application/octet-stream")
         return FileResponse(target, media_type=media_type, headers={"Cache-Control": "no-cache"})
-
-    @router.put("/books/{book_id}/cover")
-    async def upload_book_cover(book_id: str, request: Request) -> Book:
-        required(content.get_book(runtime.conn, book_id))
-        media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        ext = cover_extension(media_type)
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > _MAX_COVER_BYTES:
-                raise HTTPException(413, "Cover file exceeds 5 MB")
-            raw.extend(chunk)
-        if not raw:
-            raise HTTPException(400, "Cover file is empty")
-        existing = required(content.get_book(runtime.conn, book_id))
-        with (
-            staged_cover(book_id, (ext, raw)) as cover_path,
-            runtime.conn,
-            ensure_transaction(runtime.conn),
-        ):
-            item = content.update_book(runtime.conn, book_id, cover_path=cover_path)
-        remove_cover_file(existing.cover_path)
-        changed(book_id, "book", book_id)
-        return item
-
-    @router.delete("/books/{book_id}/cover")
-    async def delete_book_cover(book_id: str) -> Book:
-        existing = required(content.get_book(runtime.conn, book_id))
-        item = content.update_book(runtime.conn, book_id, cover_path="")
-        remove_cover_file(existing.cover_path)
-        changed(book_id, "book", book_id)
-        return item
 
     @router.get("/books/{book_id}/volumes")
     async def volumes(book_id: str) -> list[Volume]:

@@ -72,7 +72,10 @@ def test_document_identity_is_persisted_without_injecting_body() -> None:
                 {"type": "reference", "title": "chapter-anchor", **references[0]},
                 {"type": "reference", "title": "entry-anchor", **references[1]},
             ]
-            assert messages[2]["blocks_json"] == '[{"type": "text", "text": "Later"}]'
+            assert isinstance(later_blocks := messages[2]["blocks_json"], str)
+            assert TypeAdapter(list[dict[str, JsonValue]]).validate_json(later_blocks) == [
+                {"type": "text", "text": "Later"}
+            ]
 
     asyncio.run(scenario())
 
@@ -97,7 +100,9 @@ def test_excerpt_snapshots_survive_answer_fork_compaction_and_rollback() -> None
         async with workspace(upstream) as (_, client, _):
             book, model, session = await configure(client)
             await client.patch(f"/api/sessions/{session}", json={"title": "Selection"})
-            await client.patch("/api/settings", json={"default_model_id": model})
+            (
+                await client.post("/api/model-configuration", json={"default_model_id": model})
+            ).raise_for_status()
             chapter = identifier(
                 await client.post(
                     f"/api/books/{book}/chapters",
