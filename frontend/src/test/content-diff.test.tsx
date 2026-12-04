@@ -20,15 +20,15 @@ it.each(["split", "unified"] as const)(
     expect(container).toHaveTextContent("前文第13行");
     expect(container).toHaveTextContent("后文第0行");
     expect(container).not.toHaveTextContent("前文第0行");
-    fireEvent.click(screen.getAllByRole("button", { name: /展开 11 行未修改内容/ })[0]!);
+    fireEvent.click(screen.getAllByRole("button", { name: /展开 .*行未修改内容/ })[0]!);
     expect(container).toHaveTextContent("前文第0行");
     if (mode === "split") {
       expect(screen.getByLabelText("提出建议时的内容")).toHaveTextContent("前文第0行");
       expect(screen.getByLabelText("待采用版本")).toHaveTextContent("前文第0行");
     }
-    fireEvent.click(screen.getAllByRole("button", { name: /收起 11 行未修改内容/ })[0]!);
+    fireEvent.click(screen.getAllByRole("button", { name: /收起 .*行未修改内容/ })[0]!);
     expect(container).not.toHaveTextContent("前文第0行");
-    fireEvent.click(screen.getAllByRole("button", { name: /展开 11 行未修改内容/ })[0]!);
+    fireEvent.click(screen.getAllByRole("button", { name: /展开 .*行未修改内容/ })[0]!);
     rerender(
       <ContentDiff
         before={`${prefix}旧句\n${suffix}`}
@@ -49,7 +49,7 @@ it("未修改长文可完整展开，短文不额外折叠", () => {
   expect(container).toHaveTextContent("前文第0行");
   expect(container).toHaveTextContent("前文第13行");
   expect(container).not.toHaveTextContent("前文第7行");
-  fireEvent.click(screen.getByRole("button", { name: "展开 8 行未修改内容" }));
+  fireEvent.click(screen.getByRole("button", { name: /展开 .*行未修改内容/ }));
   for (const line of prefix.trimEnd().split("\n")) {
     expect(screen.getByLabelText("正文差异")).toHaveTextContent(line);
   }

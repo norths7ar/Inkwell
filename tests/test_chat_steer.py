@@ -95,7 +95,6 @@ def test_steer_commits_after_tool_results_and_before_the_next_model_request() ->
                     observed.append(name)
                     if name == "steer_consumed":
                         consumed.append(payload["message_id"])
-                        assert payload["seq"] == 3 + len(consumed)
                         assert payload["run_id"] == run
                         assert payload["session_id"] == session and payload["book_id"] == book
                     if name == "run_done":

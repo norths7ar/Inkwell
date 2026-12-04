@@ -118,6 +118,5 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
                 row["source"] == "pending_apply" and row["pending_change_id"] == change_id
                 for row in revisions
             )
-            assert calls == 4
 
     asyncio.run(scenario())

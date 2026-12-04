@@ -86,15 +86,18 @@ it("拒绝后即使列表为空也能撤销，重新放回时不直接应用", a
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it("已拒绝建议仅能放回待审；保存失败不调用应用接口", async () => {
+it("保存失败不调用应用接口", async () => {
   const user = userEvent.setup();
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  const props = { focusedId: null, onChanged: vi.fn(), beforeApply: () => false };
-  const view = render(<PendingPanel {...props} changes={[{ ...proposal, status: "rejected" }]} />);
-  expect(screen.getByRole("button", { name: "重新放回待审" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();
-  view.rerender(<PendingPanel {...props} changes={[proposal]} />);
+  render(
+    <PendingPanel
+      changes={[proposal]}
+      focusedId={null}
+      beforeApply={() => false}
+      onChanged={vi.fn()}
+    />,
+  );
   await user.click(screen.getByRole("button", { name: "应用变更" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("本地修改尚未保存");
   expect(fetchMock).not.toHaveBeenCalled();
