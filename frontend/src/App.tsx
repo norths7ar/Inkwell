@@ -337,7 +337,9 @@ function InkwellApp() {
       >
         <Alert>{error}</Alert>
         <div className="row end">
-          <Button onClick={() => setDeletion(null)}>取消</Button>
+          <Button disabled={busy} onClick={() => setDeletion(null)}>
+            取消
+          </Button>
           <Button
             variant="danger"
             disabled={busy}

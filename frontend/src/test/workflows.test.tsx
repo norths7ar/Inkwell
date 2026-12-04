@@ -115,7 +115,9 @@ describe("日常写作核心闭环", () => {
     vi.stubGlobal("fetch", fetchMock);
     const first = render(<EditingWorkflow />);
     replaceBody("未保存草稿");
-    await screen.findByText("未保存（已暂存本地）");
+    await waitFor(() =>
+      expect(localStorage.getItem("inkwell:draft:chapter-1")).toContain("未保存草稿"),
+    );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(localStorage.getItem("inkwell:draft:chapter-1")).toContain("未保存草稿");
     first.unmount();
@@ -132,7 +134,7 @@ describe("日常写作核心闭环", () => {
     replaceBody("未保存草稿，继续写作");
     await user.keyboard("{Control>}s{/Control}");
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await screen.findByText("已保存", { exact: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeDisabled());
     expect(bodyEditor().state.sliceDoc()).toBe("未保存草稿，继续写作");
   });
 

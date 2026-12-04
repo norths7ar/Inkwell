@@ -2,6 +2,7 @@ import { useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { writeDocumentDraft } from "../lib/documentDrafts";
 import type { EditorHandle } from "../features/Editor";
 import {
   DEFAULT_EDITOR_VIEW_STATE,
@@ -25,16 +26,19 @@ vi.mock("../features/Editor", () => ({
     value,
     viewState,
     ref,
+    tabsBar,
   }: {
     value: { title: string };
     viewState: EditorViewState;
     ref: Ref<EditorHandle>;
+    tabsBar?: ReactNode;
   }) => {
     const [initialView] = useState(viewState);
     const [dirty, setDirty] = useState(false);
     useImperativeHandle(ref, () => ({ dirty, stash: () => true, save: async () => true }));
     return (
       <>
+        {tabsBar}
         <output aria-label="编辑器状态">
           {JSON.stringify({ title: value.title, ...initialView })}
         </output>
@@ -48,6 +52,67 @@ const first = { kind: "chapter", id: "chapter-1" } satisfies { kind: "chapter"; 
 const second = { kind: "chapter", id: "chapter-2" } satisfies { kind: "chapter"; id: string };
 
 describe("工作区会话", () => {
+  it("已关闭文档的草稿仍阻止待审覆盖，清除草稿后可正常应用", async () => {
+    const book = {
+      id: "book-1",
+      title: "作品",
+      description: "",
+      rules_markdown: "",
+      default_visibility: "local",
+      updated_at: "",
+    };
+    const change = {
+      id: "change-1",
+      book_id: book.id,
+      session_id: null,
+      run_id: null,
+      target_type: "chapter",
+      target_id: first.id,
+      action: "update",
+      title: "第1章",
+      before_content: "正文",
+      after_content: "建议",
+      status: "pending",
+    };
+    const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
+      const url = String(input);
+      if (url === "/api/books") return Response.json([book]);
+      if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
+      if (url.includes("pending-changes?")) return Response.json([change]);
+      if (url.endsWith("/apply") && options?.method === "POST")
+        return Response.json({ ...change, status: "applied" });
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    writeDocumentDraft("book-1:chapter:chapter-1", {
+      title: "第1章",
+      content: "本地草稿",
+      base: { title: "第1章", content: "正文" },
+    });
+    window.history.replaceState(
+      null,
+      "",
+      workspaceUrl({
+        bookId: book.id,
+        route: "pending",
+        document: null,
+      }),
+    );
+    render(<App />);
+    const apply = await screen.findByRole("button", { name: "应用变更" });
+    fireEvent.click(apply);
+    expect(await screen.findByRole("alert")).toHaveTextContent("未保存草稿");
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+    act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
+    fireEvent.click(apply);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/pending-changes/change-1/apply",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
+
   it("URL 保留作品和文档定位，书架不携带旧文档", () => {
     const location = { bookId: "书 / 1", route: "chapters", document: first } satisfies ReturnType<
       typeof readWorkspaceLocation
@@ -136,6 +201,20 @@ describe("工作区会话", () => {
     );
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["第1章", "第2章"]);
 
+    act(() =>
+      writeDocumentDraft("book-1:chapter:chapter-1", {
+        title: "第1章",
+        content: "草稿",
+        base: { title: "第1章", content: "正文" },
+      }),
+    );
+    expect(
+      screen.getByRole("tab", { name: /第1章/ }).querySelector(' [aria-label="未保存"]'),
+    ).not.toBeNull();
+    act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
+    expect(
+      screen.getByRole("tab", { name: /第1章/ }).querySelector(' [aria-label="未保存"]'),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "第1章" }));
     await waitFor(() => expect(readWorkspaceLocation().document).toEqual(first));
     fireEvent.click(screen.getByRole("button", { name: "修改正文" }));

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
+import * as MenuPrimitive from "@radix-ui/react-dropdown-menu";
 import {
   ArrowDown,
   ArrowUp,
@@ -9,7 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
-  Eye,
   FileClock,
   FilePlus2,
   FileText,
@@ -28,9 +28,9 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  ScrollText,
   Search,
   Settings2,
-  Sparkles,
   Trash2,
   Upload,
   UserRound,
@@ -39,10 +39,12 @@ import {
 import {
   Alert,
   Button,
+  ContextMenu,
   Dialog,
   DirectoryToolbar,
   EmptyState,
   Input,
+  Textarea,
   Menu,
   MenuItem,
   MenuSeparator,
@@ -50,6 +52,7 @@ import {
 } from "../components/ui";
 import { ApiError, errorText, remove, request, upload } from "../lib/api";
 import { useEvents } from "../lib/events";
+import { hasDirtyDocumentDraft, useDirtyDocumentDrafts } from "../lib/documentDrafts";
 import {
   DEFAULT_EDITOR_VIEW_STATE,
   documentKey,
@@ -226,6 +229,29 @@ function docIcon(kind: "chapter" | EntryKind, size = 12): ReactNode {
   return <FileText size={size} />;
 }
 
+function routeDisplay(route: AppRoute): { label: string; icon: ReactNode } {
+  switch (route) {
+    case "chapters":
+      return { label: "章节", icon: <BookOpen size={13} /> };
+    case "characters":
+      return { label: "角色", icon: <UserRound size={13} /> };
+    case "world":
+      return { label: "设定", icon: <Globe size={13} /> };
+    case "outline":
+      return { label: "提纲", icon: <ListTree size={13} /> };
+    case "notes":
+      return { label: "笔记", icon: <FileText size={13} /> };
+    case "discussion":
+      return { label: "讨论", icon: <MessageCircle size={13} /> };
+    case "pending":
+      return { label: "待审", icon: <FileClock size={13} /> };
+    case "trash":
+      return { label: "回收站", icon: <Trash2 size={13} /> };
+    default:
+      return { label: "书架", icon: <LibraryBig size={13} /> };
+  }
+}
+
 function formatRelativeTime(iso: string): string {
   if (!iso) return "";
   const ts = Date.parse(iso);
@@ -352,6 +378,10 @@ export function Workspace({
   const [groupForm, setGroupForm] = useState<GroupForm | null>(null);
   const [renameForm, setRenameForm] = useState<RenameForm | null>(null);
   const [folderPrompt, setFolderPrompt] = useState<FolderPrompt | null>(null);
+  const [bookRulesOpen, setBookRulesOpen] = useState(false);
+  const [bookRulesDraft, setBookRulesDraft] = useState("");
+  const [savingBookRules, setSavingBookRules] = useState(false);
+  const [bookRulesError, setBookRulesError] = useState("");
   const [deletion, setDeletion] = useState<{
     path: string;
     title: string;
@@ -363,7 +393,21 @@ export function Workspace({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dragItem, setDragItem] = useState<{ kind: "chapter" | "entry"; id: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [dirMenu, setDirMenu] = useState<{
+    x: number;
+    y: number;
+    target:
+      | { kind: "chapter"; id: string }
+      | { kind: "entry"; id: string }
+      | { kind: "volume"; id: string }
+      | { kind: "folder"; id: string; entryKind: EntryKind };
+  } | null>(null);
   const editor = useRef<EditorHandle>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const dirtyDrafts = useDirtyDocumentDrafts(
+    openTabs.map((tab) => `${bookId}:${tab.kind}:${tab.id}`),
+  );
+  const [navigationBusy, setNavigationBusy] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<(() => void) | null>(null);
 
   const [query, setQuery] = useState("");
@@ -1029,8 +1073,8 @@ export function Workspace({
 
   async function moveEntry(item: Entry, nextKind: EntryKind, nextCategory: string) {
     const cleanCategory = nextCategory.trim();
-    if (item.kind === nextKind && item.category.trim() === cleanCategory) return;
-    await mutate(() =>
+    if (item.kind === nextKind && item.category.trim() === cleanCategory) return true;
+    return mutate(() =>
       request(`/entries/${item.id}`, entrySchema, {
         method: "PATCH",
         body: { kind: nextKind, category: cleanCategory },
@@ -1168,6 +1212,240 @@ export function Workspace({
     }
   }
 
+  function renderChapterMenuItems(item: Chapter) {
+    return (
+      <>
+        <MenuSub label="移动到分卷" icon={<FolderInput size={14} />}>
+          <MenuItem onSelect={() => void moveChapterToVolume(item, null)}>
+            <Check size={13} className={item.volume_id === null ? "opacity-100" : "opacity-0"} />
+            不分卷
+          </MenuItem>
+          {data.volumes.map((volume) => (
+            <MenuItem key={volume.id} onSelect={() => void moveChapterToVolume(item, volume.id)}>
+              <Check
+                size={13}
+                className={item.volume_id === volume.id ? "opacity-100" : "opacity-0"}
+              />
+              {volume.title}
+            </MenuItem>
+          ))}
+        </MenuSub>
+        <MenuItem
+          onSelect={() => setRenameForm({ target: "chapter", id: item.id, title: item.title })}
+        >
+          <Pencil size={14} />
+          重命名
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          danger
+          onSelect={() =>
+            setDeletion({
+              path: `/chapters/${item.id}`,
+              title: item.title,
+              id: item.id,
+              kind: "chapter",
+            })
+          }
+        >
+          <Trash2 size={14} />
+          删除
+        </MenuItem>
+      </>
+    );
+  }
+
+  function renderEntryMenuItems(item: Entry) {
+    const foldersInKind = data.folders.filter((f) => f.kind === item.kind);
+    return (
+      <>
+        <MenuSub label="移动到…" icon={<FolderInput size={14} />}>
+          {foldersInKind.map((folder) => (
+            <MenuItem
+              key={folder.id}
+              onSelect={() => void moveEntry(item, item.kind, folder.title)}
+            >
+              <Check
+                size={13}
+                className={item.category.trim() === folder.title ? "opacity-100" : "opacity-0"}
+              />
+              {folder.title}
+            </MenuItem>
+          ))}
+          {item.category.trim() && (
+            <MenuItem onSelect={() => void moveEntry(item, item.kind, "")}>
+              <Folder size={13} />
+              移出文件夹
+            </MenuItem>
+          )}
+          <MenuSeparator />
+          <MenuItem onSelect={() => setFolderPrompt({ entryId: item.id, title: "" })}>
+            <FolderPlus size={13} />
+            新建文件夹…
+          </MenuItem>
+          <MenuSeparator />
+          {entryKinds
+            .filter((option) => option.value !== item.kind)
+            .map((option) => (
+              <MenuItem key={option.value} onSelect={() => void moveEntry(item, option.value, "")}>
+                移至{option.label}
+              </MenuItem>
+            ))}
+        </MenuSub>
+        <MenuItem
+          onSelect={() => setRenameForm({ target: "entry", id: item.id, title: item.title })}
+        >
+          <Pencil size={14} />
+          重命名
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          danger
+          onSelect={() =>
+            setDeletion({
+              path: `/entries/${item.id}`,
+              title: item.title,
+              id: item.id,
+              kind: "entry",
+            })
+          }
+        >
+          <Trash2 size={14} />
+          删除
+        </MenuItem>
+      </>
+    );
+  }
+
+  function renderFolderMenuItems(
+    folder: EntryFolder,
+    kind: EntryKind,
+    index: number,
+    total: number,
+    includeCreate = false,
+  ) {
+    const cfg = entryRouteConfig[routeForEntryKind(kind)];
+    return (
+      <>
+        {includeCreate && (
+          <>
+            <MenuItem onSelect={() => createEntryDirect(kind, folder.title)}>
+              <FilePlus2 size={14} />
+              新建{cfg.itemLabel}
+            </MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        <MenuItem
+          onSelect={() =>
+            setGroupForm({
+              target: "folder",
+              id: folder.id,
+              entryKind: kind,
+              title: folder.title,
+              description: folder.description,
+            })
+          }
+        >
+          <Pencil size={14} />
+          编辑名称与副标题
+        </MenuItem>
+        <MenuItem
+          disabled={busy || index === 0}
+          onSelect={() => void reorderFolders(kind, folder.id, -1)}
+        >
+          <ArrowUp size={14} />
+          上移
+        </MenuItem>
+        <MenuItem
+          disabled={busy || index === total - 1}
+          onSelect={() => void reorderFolders(kind, folder.id, 1)}
+        >
+          <ArrowDown size={14} />
+          下移
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          danger
+          onSelect={() =>
+            setDeletion({
+              path: `/folders/${folder.id}`,
+              title: folder.title,
+              id: folder.id,
+              kind: "folder",
+            })
+          }
+        >
+          <Trash2 size={14} />
+          删除文件夹
+        </MenuItem>
+      </>
+    );
+  }
+
+  function renderVolumeMenuItems(
+    volume: Volume,
+    index: number,
+    total: number,
+    includeCreate = false,
+  ) {
+    return (
+      <>
+        {includeCreate && (
+          <>
+            <MenuItem onSelect={() => createChapterDirect(volume.id)}>
+              <FilePlus2 size={14} />
+              新建章节
+            </MenuItem>
+            <MenuSeparator />
+          </>
+        )}
+        <MenuItem
+          onSelect={() =>
+            setGroupForm({
+              target: "volume",
+              id: volume.id,
+              title: volume.title,
+              description: volume.description,
+            })
+          }
+        >
+          <Pencil size={14} />
+          编辑名称与副标题
+        </MenuItem>
+        <MenuItem
+          disabled={busy || index === 0}
+          onSelect={() => void reorderVolumes(volume.id, -1)}
+        >
+          <ArrowUp size={14} />
+          上移
+        </MenuItem>
+        <MenuItem
+          disabled={busy || index === total - 1}
+          onSelect={() => void reorderVolumes(volume.id, 1)}
+        >
+          <ArrowDown size={14} />
+          下移
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          danger
+          onSelect={() =>
+            setDeletion({
+              path: `/volumes/${volume.id}`,
+              title: volume.title,
+              id: volume.id,
+              kind: "volume",
+            })
+          }
+        >
+          <Trash2 size={14} />
+          删除
+        </MenuItem>
+      </>
+    );
+  }
+
   function renderChapterRow(item: Chapter) {
     const dropKey = `chapter:${item.id}`;
     const isSelected = selected?.kind === "chapter" && selected.id === item.id;
@@ -1177,6 +1455,14 @@ export function Workspace({
         key={item.id}
         className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-target" : ""}`}
         draggable
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setDirMenu({
+            x: event.clientX,
+            y: event.clientY,
+            target: { kind: "chapter", id: item.id },
+          });
+        }}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           setDragItem({ kind: "chapter", id: item.id });
@@ -1219,49 +1505,8 @@ export function Workspace({
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
-          <Menu label={`${item.title}的操作`} iconOnly>
-            <MenuSub label="移动到分卷" icon={<FolderInput size={14} />}>
-              <MenuItem onSelect={() => void moveChapterToVolume(item, null)}>
-                <Check
-                  size={13}
-                  className={item.volume_id === null ? "opacity-100" : "opacity-0"}
-                />
-                不分卷
-              </MenuItem>
-              {data.volumes.map((volume) => (
-                <MenuItem
-                  key={volume.id}
-                  onSelect={() => void moveChapterToVolume(item, volume.id)}
-                >
-                  <Check
-                    size={13}
-                    className={item.volume_id === volume.id ? "opacity-100" : "opacity-0"}
-                  />
-                  {volume.title}
-                </MenuItem>
-              ))}
-            </MenuSub>
-            <MenuItem
-              onSelect={() => setRenameForm({ target: "chapter", id: item.id, title: item.title })}
-            >
-              <Pencil size={14} />
-              重命名
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem
-              danger
-              onSelect={() =>
-                setDeletion({
-                  path: `/chapters/${item.id}`,
-                  title: item.title,
-                  id: item.id,
-                  kind: "chapter",
-                })
-              }
-            >
-              <Trash2 size={14} />
-              删除
-            </MenuItem>
+          <Menu label={`${item.title}的操作`} iconOnly size="small-icon">
+            {renderChapterMenuItems(item)}
           </Menu>
         </div>
       </div>
@@ -1271,13 +1516,20 @@ export function Workspace({
   function renderEntryRow(item: Entry) {
     const dropKey = `entry:${item.id}`;
     const isSelected = selected?.kind === "entry" && selected.id === item.id;
-    const foldersInKind = data.folders.filter((f) => f.kind === item.kind);
     const relTime = formatRelativeTime(item.updated_at || item.created_at);
     return (
       <div
         className={`directory-row ${isSelected ? "is-selected" : ""} ${dropTarget === dropKey ? "is-drop-target" : ""}`}
         key={item.id}
         draggable={entrySort === "order"}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setDirMenu({
+            x: event.clientX,
+            y: event.clientY,
+            target: { kind: "entry", id: item.id },
+          });
+        }}
         onDragStart={(event) => {
           if (entrySort !== "order") return;
           event.dataTransfer.effectAllowed = "move";
@@ -1334,72 +1586,18 @@ export function Workspace({
             void toggleEntryVisibility(item);
           }}
         >
-          {item.visibility === "global" ? <Sparkles size={11} /> : <Eye size={11} />}
-          <span>{item.visibility === "global" ? "仅全局" : "公开"}</span>
+          <span className="entry-vis-label">
+            {item.visibility === "global" ? "仅全局" : "公开"}
+          </span>
+          <span className="entry-vis-dot" aria-hidden="true" />
         </button>
         <div
           className="directory-actions"
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
-          <Menu label={`${item.title}的操作`} iconOnly>
-            <MenuSub label="移动到…" icon={<FolderInput size={14} />}>
-              {foldersInKind.map((folder) => (
-                <MenuItem
-                  key={folder.id}
-                  onSelect={() => void moveEntry(item, item.kind, folder.title)}
-                >
-                  <Check
-                    size={13}
-                    className={item.category.trim() === folder.title ? "opacity-100" : "opacity-0"}
-                  />
-                  {folder.title}
-                </MenuItem>
-              ))}
-              {item.category.trim() && (
-                <MenuItem onSelect={() => void moveEntry(item, item.kind, "")}>
-                  <Folder size={13} />
-                  移出文件夹
-                </MenuItem>
-              )}
-              <MenuSeparator />
-              <MenuItem onSelect={() => setFolderPrompt({ entryId: item.id, title: "" })}>
-                <FolderPlus size={13} />
-                新建文件夹…
-              </MenuItem>
-              <MenuSeparator />
-              {entryKinds
-                .filter((option) => option.value !== item.kind)
-                .map((option) => (
-                  <MenuItem
-                    key={option.value}
-                    onSelect={() => void moveEntry(item, option.value, "")}
-                  >
-                    移至{option.label}
-                  </MenuItem>
-                ))}
-            </MenuSub>
-            <MenuItem
-              onSelect={() => setRenameForm({ target: "entry", id: item.id, title: item.title })}
-            >
-              <Pencil size={14} />
-              重命名
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem
-              danger
-              onSelect={() =>
-                setDeletion({
-                  path: `/entries/${item.id}`,
-                  title: item.title,
-                  id: item.id,
-                  kind: "entry",
-                })
-              }
-            >
-              <Trash2 size={14} />
-              删除
-            </MenuItem>
+          <Menu label={`${item.title}的操作`} iconOnly size="small-icon">
+            {renderEntryMenuItems(item)}
           </Menu>
         </div>
       </div>
@@ -1498,7 +1696,7 @@ export function Workspace({
   const sidebarToggle = (
     <Button
       variant="ghost"
-      className="icon-control"
+      size="toolbar-icon"
       title={sidebarCollapsed ? "展开目录" : "收起目录"}
       aria-label={sidebarCollapsed ? "展开目录" : "收起目录"}
       onClick={() => setSidebarCollapsed((value) => !value)}
@@ -1510,7 +1708,7 @@ export function Workspace({
   const companionToggle = (
     <Button
       variant="ghost"
-      className="icon-control"
+      size="toolbar-icon"
       title={companionOpen ? "收起 AI 面板" : "展开 AI 面板"}
       aria-label={companionOpen ? "收起 AI 面板" : "展开 AI 面板"}
       onClick={() => setCompanionOpen((value) => !value)}
@@ -1639,12 +1837,7 @@ export function Workspace({
           searchLabel={cfg.searchLabel}
           searchPlaceholder={cfg.searchPlaceholder}
           create={
-            <Menu
-              label={`新建${cfg.label}`}
-              iconOnly
-              icon={<Plus size={15} />}
-              triggerClassName="icon-control"
-            >
+            <Menu label={`新建${cfg.label}`} iconOnly icon={<Plus size={15} />} size="toolbar-icon">
               <MenuItem onSelect={() => createEntryDirect(kind, "")}>
                 <FilePlus2 size={14} />
                 新建{cfg.itemLabel}
@@ -1665,7 +1858,7 @@ export function Workspace({
             </Menu>
           }
           more={
-            <Menu label={`${cfg.label}列表操作`} iconOnly triggerClassName="icon-control">
+            <Menu label={`${cfg.label}列表操作`} iconOnly size="toolbar-icon">
               <MenuItem onSelect={() => setEntrySort("order")}>
                 <Check size={14} className={entrySort === "order" ? "opacity-100" : "opacity-0"} />
                 按手动排序
@@ -1750,6 +1943,14 @@ export function Workspace({
             <section className="directory-group" key={folder.id}>
               <div
                 className={`directory-group-header ${dropTarget === folderKey ? "is-drop-target" : ""}`}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setDirMenu({
+                    x: event.clientX,
+                    y: event.clientY,
+                    target: { kind: "folder", id: folder.id, entryKind: kind },
+                  });
+                }}
                 onDragOver={(event) => {
                   if (dragItem?.kind === "entry") {
                     event.preventDefault();
@@ -1787,57 +1988,15 @@ export function Workspace({
                 <div className="directory-actions">
                   <Button
                     variant="ghost"
-                    className="icon-control"
+                    size="small-icon"
                     title={`在 ${folder.title} 新建${cfg.itemLabel}`}
                     aria-label={`在 ${folder.title} 新建${cfg.itemLabel}`}
                     onClick={() => createEntryDirect(kind, folder.title)}
                   >
                     <Plus size={14} />
                   </Button>
-                  <Menu label={`${folder.title}的操作`} iconOnly>
-                    <MenuItem
-                      onSelect={() =>
-                        setGroupForm({
-                          target: "folder",
-                          id: folder.id,
-                          entryKind: kind,
-                          title: folder.title,
-                          description: folder.description,
-                        })
-                      }
-                    >
-                      <Pencil size={14} />
-                      编辑名称与副标题
-                    </MenuItem>
-                    <MenuItem
-                      disabled={busy || index === 0}
-                      onSelect={() => void reorderFolders(kind, folder.id, -1)}
-                    >
-                      <ArrowUp size={14} />
-                      上移
-                    </MenuItem>
-                    <MenuItem
-                      disabled={busy || index === kindFolders.length - 1}
-                      onSelect={() => void reorderFolders(kind, folder.id, 1)}
-                    >
-                      <ArrowDown size={14} />
-                      下移
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem
-                      danger
-                      onSelect={() =>
-                        setDeletion({
-                          path: `/folders/${folder.id}`,
-                          title: folder.title,
-                          id: folder.id,
-                          kind: "folder",
-                        })
-                      }
-                    >
-                      <Trash2 size={14} />
-                      删除文件夹
-                    </MenuItem>
+                  <Menu label={`${folder.title}的操作`} iconOnly size="small-icon">
+                    {renderFolderMenuItems(folder, kind, index, kindFolders.length)}
                   </Menu>
                 </div>
               </div>
@@ -1866,164 +2025,151 @@ export function Workspace({
     );
   }
 
+  const currentRouteMeta = routeDisplay(route);
+
   return (
     <div
       className={`app-shell ${sidebarClosed ? "sidebar-collapsed" : ""} ${resizing || resizingCompanion ? "is-resizing" : ""}`}
       style={
-        !sidebarClosed
-          ? { gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }
-          : undefined
+        !sidebarClosed ? { gridTemplateColumns: `${sidebarWidth}px minmax(0, 1fr)` } : undefined
       }
     >
-      <nav className="activity-rail" aria-label="主导航">
-        <Button
-          variant="ghost"
-          className={`activity-button ${route === "shelf" ? "is-active" : ""}`}
-          title="书架"
-          aria-label="书架"
-          aria-pressed={route === "shelf"}
-          onClick={() => switchRoute("shelf")}
-        >
-          <LibraryBig size={20} />
-        </Button>
-
-        <div className="activity-primary">
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "chapters" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `写作 · ${book.title}` : "请先新建作品"}
-            aria-label="写作"
-            aria-pressed={route === "chapters"}
-            onClick={() => switchRoute("chapters")}
-          >
-            <BookOpen size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "characters" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `角色 · ${book.title}` : "请先新建作品"}
-            aria-label="角色"
-            aria-pressed={route === "characters"}
-            onClick={() => switchRoute("characters")}
-          >
-            <UserRound size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "world" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `背景设定 · ${book.title}` : "请先新建作品"}
-            aria-label="背景设定"
-            aria-pressed={route === "world"}
-            onClick={() => switchRoute("world")}
-          >
-            <Globe size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "outline" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `提纲 · ${book.title}` : "请先新建作品"}
-            aria-label="提纲"
-            aria-pressed={route === "outline"}
-            onClick={() => switchRoute("outline")}
-          >
-            <ListTree size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "notes" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `笔记 · ${book.title}` : "请先新建作品"}
-            aria-label="笔记"
-            aria-pressed={route === "notes"}
-            onClick={() => switchRoute("notes")}
-          >
-            <FileText size={20} />
-          </Button>
-
-          <div className="activity-divider" aria-hidden="true" />
-
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "discussion" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `讨论 · ${book.title}` : "请先新建作品"}
-            aria-label="讨论"
-            aria-pressed={route === "discussion"}
-            onClick={() => switchRoute("discussion")}
-          >
-            <MessageCircle size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "pending" ? "is-active" : ""}`}
-            disabled={!book}
-            title={book ? `待审变更 · ${book.title}` : "请先新建作品"}
-            aria-label="待审变更"
-            aria-pressed={route === "pending"}
-            onClick={() => switchRoute("pending")}
-          >
-            <FileClock size={20} />
-            {data.changes.length > 0 && (
-              <span className="activity-count">
-                {data.changes.length > 99 ? "99+" : data.changes.length}
-              </span>
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            className={`activity-button ${route === "trash" ? "is-active" : ""}`}
-            disabled={!book}
-            title={
-              book
-                ? trashTotalCount > 0
-                  ? `回收站（${trashTotalCount}）`
-                  : "回收站"
-                : "请先新建作品"
-            }
-            aria-label="回收站"
-            aria-pressed={route === "trash"}
-            onClick={() => switchRoute("trash")}
-          >
-            <Trash2 size={20} />
-          </Button>
-          <Button
-            variant="ghost"
-            className="activity-button"
-            disabled={!book}
-            title={book ? "全书搜索 · Ctrl+K" : "请先新建作品"}
-            aria-label="全书搜索"
-            onClick={() => {
-              if (!book) return;
-              if (route === "shelf") onOpenBook(book, "chapters", true);
-              else onSearchOpenChange(true);
-            }}
-          >
-            <Search size={20} />
-          </Button>
-        </div>
-
-        <div className="activity-bottom">
-          <Button
-            variant="ghost"
-            className="activity-button"
-            title="设置"
-            aria-label="设置"
-            onClick={onSettings}
-          >
-            <Settings2 size={20} />
-          </Button>
-        </div>
-      </nav>
-
       <aside className="directory-sidebar" aria-hidden={sidebarClosed} aria-label="作品目录">
         <header className="directory-heading">
-          <h1 className="directory-book-title" title={book?.title ?? ""}>
-            {book?.title ?? ""}
-          </h1>
+          <MenuPrimitive.Root>
+            <MenuPrimitive.Trigger asChild>
+              <button
+                type="button"
+                className="book-switcher-trigger"
+                aria-label="切换分区或返回书架"
+                title={book?.title ?? ""}
+              >
+                <span className="book-switcher-icon" aria-hidden="true">
+                  {currentRouteMeta.icon}
+                  {data.changes.length > 0 && <span className="book-switcher-dot" />}
+                </span>
+                <span className="book-switcher-text">
+                  <span className="book-switcher-title">{book?.title ?? ""}</span>
+                  <span className="book-switcher-section">· {currentRouteMeta.label}</span>
+                </span>
+                <ChevronDown size={14} className="book-switcher-chevron" />
+              </button>
+            </MenuPrimitive.Trigger>
+            <MenuPrimitive.Portal>
+              <MenuPrimitive.Content
+                className="menu-content book-switcher-menu"
+                align="start"
+                sideOffset={6}
+                collisionPadding={8}
+              >
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "chapters" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("chapters")}
+                >
+                  <BookOpen size={15} />
+                  <span>章节正文</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "characters" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("characters")}
+                >
+                  <UserRound size={15} />
+                  <span>角色</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "world" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("world")}
+                >
+                  <Globe size={15} />
+                  <span>背景设定</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "outline" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("outline")}
+                >
+                  <ListTree size={15} />
+                  <span>提纲</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "notes" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("notes")}
+                >
+                  <FileText size={15} />
+                  <span>笔记</span>
+                </MenuPrimitive.Item>
+                <MenuSeparator />
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "discussion" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("discussion")}
+                >
+                  <MessageCircle size={15} />
+                  <span>讨论</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "pending" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("pending")}
+                >
+                  <FileClock size={15} />
+                  <span>待审变更</span>
+                  {data.changes.length > 0 && (
+                    <span className="book-switcher-item-badge">
+                      {data.changes.length > 99 ? "99+" : data.changes.length}
+                    </span>
+                  )}
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className={`menu-item book-switcher-item ${route === "trash" ? "is-active" : ""}`}
+                  onSelect={() => switchRoute("trash")}
+                >
+                  <Trash2 size={15} />
+                  <span>回收站</span>
+                  {trashTotalCount > 0 && (
+                    <span className="book-switcher-item-badge">{trashTotalCount}</span>
+                  )}
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className="menu-item book-switcher-item"
+                  onSelect={() => {
+                    if (!book) return;
+                    setBookRulesDraft(book.rules_markdown);
+                    setBookRulesError("");
+                    setBookRulesOpen(true);
+                  }}
+                >
+                  <ScrollText size={15} />
+                  <span>本书写作规则</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item
+                  className="menu-item book-switcher-item"
+                  onSelect={() => onSearchOpenChange(true)}
+                >
+                  <Search size={15} />
+                  <span>全书搜索</span>
+                </MenuPrimitive.Item>
+                <MenuSeparator />
+                <MenuPrimitive.Item
+                  className="menu-item book-switcher-item"
+                  onSelect={() => switchRoute("shelf")}
+                >
+                  <LibraryBig size={15} />
+                  <span>返回书架</span>
+                </MenuPrimitive.Item>
+                <MenuPrimitive.Item className="menu-item book-switcher-item" onSelect={onSettings}>
+                  <Settings2 size={15} />
+                  <span>偏好与模型设置</span>
+                </MenuPrimitive.Item>
+              </MenuPrimitive.Content>
+            </MenuPrimitive.Portal>
+          </MenuPrimitive.Root>
+          <Button
+            variant="ghost"
+            size="toolbar-icon"
+            title="全书搜索 · Ctrl+K"
+            aria-label="全书搜索"
+            onClick={() => onSearchOpenChange(true)}
+          >
+            <Search size={15} />
+          </Button>
         </header>
         <div className="directory-scroll">
           {route === "chapters" && (
@@ -2038,7 +2184,7 @@ export function Workspace({
                     label="新建章节或分卷"
                     iconOnly
                     icon={<Plus size={15} />}
-                    triggerClassName="icon-control"
+                    size="toolbar-icon"
                   >
                     <MenuItem onSelect={() => createChapterDirect(null)}>
                       <FilePlus2 size={14} />
@@ -2055,7 +2201,7 @@ export function Workspace({
                   </Menu>
                 }
                 more={
-                  <Menu label="章节列表操作" iconOnly triggerClassName="icon-control">
+                  <Menu label="章节列表操作" iconOnly size="toolbar-icon">
                     {data.volumes.length > 0 && (
                       <>
                         <MenuItem
@@ -2149,6 +2295,14 @@ export function Workspace({
                         <section className="directory-group" key={volume.id}>
                           <div
                             className={`directory-group-header ${dropTarget === dropKey ? "is-drop-target" : ""}`}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              setDirMenu({
+                                x: event.clientX,
+                                y: event.clientY,
+                                target: { kind: "volume", id: volume.id },
+                              });
+                            }}
                             onDragOver={(event) => {
                               if (dragItem?.kind === "chapter") {
                                 event.preventDefault();
@@ -2190,56 +2344,15 @@ export function Workspace({
                             <div className="directory-actions">
                               <Button
                                 variant="ghost"
-                                className="icon-control"
+                                size="small-icon"
                                 title={`在 ${volume.title} 新建章节`}
                                 aria-label={`在 ${volume.title} 新建章节`}
                                 onClick={() => createChapterDirect(volume.id)}
                               >
                                 <Plus size={14} />
                               </Button>
-                              <Menu label={`${volume.title}的操作`} iconOnly>
-                                <MenuItem
-                                  onSelect={() =>
-                                    setGroupForm({
-                                      target: "volume",
-                                      id: volume.id,
-                                      title: volume.title,
-                                      description: volume.description,
-                                    })
-                                  }
-                                >
-                                  <Pencil size={14} />
-                                  编辑名称与副标题
-                                </MenuItem>
-                                <MenuItem
-                                  disabled={busy || index === 0}
-                                  onSelect={() => void reorderVolumes(volume.id, -1)}
-                                >
-                                  <ArrowUp size={14} />
-                                  上移
-                                </MenuItem>
-                                <MenuItem
-                                  disabled={busy || index === data.volumes.length - 1}
-                                  onSelect={() => void reorderVolumes(volume.id, 1)}
-                                >
-                                  <ArrowDown size={14} />
-                                  下移
-                                </MenuItem>
-                                <MenuSeparator />
-                                <MenuItem
-                                  danger
-                                  onSelect={() =>
-                                    setDeletion({
-                                      path: `/volumes/${volume.id}`,
-                                      title: volume.title,
-                                      id: volume.id,
-                                      kind: "volume",
-                                    })
-                                  }
-                                >
-                                  <Trash2 size={14} />
-                                  删除
-                                </MenuItem>
+                              <Menu label={`${volume.title}的操作`} iconOnly size="small-icon">
+                                {renderVolumeMenuItems(volume, index, data.volumes.length)}
                               </Menu>
                             </div>
                           </div>
@@ -2290,7 +2403,7 @@ export function Workspace({
                   ) : null
                 }
                 more={
-                  <Menu label="待审变更排序" iconOnly triggerClassName="icon-control">
+                  <Menu label="待审变更排序" iconOnly size="toolbar-icon">
                     <MenuItem onSelect={() => setPendingSort("newest")}>
                       <Check
                         size={14}
@@ -2340,7 +2453,7 @@ export function Workspace({
                 searchLabel="筛选回收站"
                 searchPlaceholder="筛选回收站…"
                 more={
-                  <Menu label="回收站操作" iconOnly triggerClassName="icon-control">
+                  <Menu label="回收站操作" iconOnly size="toolbar-icon">
                     <MenuItem
                       danger
                       disabled={busy || trashTotalCount === 0}
@@ -2375,7 +2488,7 @@ export function Workspace({
                     <div className="directory-actions">
                       <Button
                         variant="ghost"
-                        className="icon-control"
+                        size="small-icon"
                         title="还原"
                         aria-label={`还原 ${item.title}`}
                         disabled={busy}
@@ -2436,17 +2549,16 @@ export function Workspace({
             <div className="shelf-scroll">
               <div className="shelf">
                 <header className="shelf-header">
-                  <div className="shelf-heading">
-                    <div className="shelf-brand">
-                      <img src="/inkwell.svg" alt="" className="shelf-logo" />
-                      <h1>书架</h1>
-                    </div>
+                  <div className="shelf-brand">
+                    <img src="/inkwell.svg?v=2" alt="" className="shelf-logo" />
+                    <h1>墨匣</h1>
                   </div>
                   <div className="shelf-actions">
-                    <Button variant="primary" onClick={onNewBook}>
-                      <Plus size={16} />
-                      新建作品
+                    <Button variant="link" onClick={onSettings} title="偏好与模型设置">
+                      <Settings2 size={15} />
+                      <span>设置</span>
                     </Button>
+                    <span className="shelf-actions-sep" aria-hidden="true" />
                     <input
                       ref={importInputRef}
                       type="file"
@@ -2458,8 +2570,12 @@ export function Workspace({
                       }}
                     />
                     <Button disabled={importing} onClick={() => importInputRef.current?.click()}>
-                      <Upload size={16} />
+                      <Upload size={15} />
                       {importing ? "导入中…" : "导入作品"}
+                    </Button>
+                    <Button variant="primary" onClick={onNewBook}>
+                      <Plus size={15} />
+                      新建作品
                     </Button>
                   </div>
                 </header>
@@ -2519,7 +2635,7 @@ export function Workspace({
                                   label={`导出 ${item.title}`}
                                   iconOnly
                                   icon={<Download size={14} />}
-                                  triggerClassName="book-card-action"
+                                  size="icon"
                                 >
                                   <MenuItem onSelect={() => downloadBook(item.id, "zip")}>
                                     ZIP 完整包
@@ -2533,7 +2649,7 @@ export function Workspace({
                                 </Menu>
                                 <Button
                                   variant="ghost"
-                                  className="icon-button book-card-action"
+                                  size="icon"
                                   title={`编辑 ${item.title}`}
                                   aria-label={`编辑 ${item.title}`}
                                   onClick={() => onEditBook(item)}
@@ -2542,7 +2658,8 @@ export function Workspace({
                                 </Button>
                                 <Button
                                   variant="ghost"
-                                  className="icon-button book-card-action book-card-action-danger"
+                                  size="icon"
+                                  tone="danger"
                                   title={`删除 ${item.title}`}
                                   aria-label={`删除 ${item.title}`}
                                   onClick={() => onDeleteBook(item)}
@@ -2563,55 +2680,68 @@ export function Workspace({
 
           {editing && (
             <div className="document-content">
-              {openTabs.length > 0 && (
-                <div className="doc-tabs-bar" role="tablist" aria-label="已打开文档">
-                  {openTabs.map((tab, index) => {
-                    const tabChapter =
-                      tab.kind === "chapter"
-                        ? data.chapters.find((c) => c.id === tab.id)
-                        : undefined;
-                    const tabEntry =
-                      tab.kind === "entry" ? data.entries.find((e) => e.id === tab.id) : undefined;
-                    const tabDoc = tabChapter ?? tabEntry;
-                    if (!tabDoc) return null;
-                    const isActiveTab = selected?.kind === tab.kind && selected.id === tab.id;
-                    return (
-                      <DocumentTabMenu
-                        key={`${tab.kind}:${tab.id}`}
-                        className={`doc-tab ${isActiveTab ? "is-active" : ""}`}
-                        hasOthers={openTabs.length > 1}
-                        hasRight={index < openTabs.length - 1}
-                        onClose={(action) => closeTabs(tab, action)}
-                      >
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={isActiveTab}
-                          className="doc-tab-trigger"
-                          title={tabDoc.title}
-                          onClick={() => choose(tab)}
-                        >
-                          {docIcon(tab.kind === "chapter" ? "chapter" : (tabEntry?.kind ?? "note"))}
-                          <span>{tabDoc.title}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="doc-tab-close"
-                          aria-label={`关闭 ${tabDoc.title}`}
-                          onClick={() => closeTab(tab)}
-                        >
-                          <X size={12} />
-                        </button>
-                      </DocumentTabMenu>
-                    );
-                  })}
-                </div>
-              )}
               {loaded && documentValue && selected && bookId ? (
                 <>
                   <Editor
                     key={`${selected.kind}:${selected.id}`}
                     documentKey={`${bookId}:${selected.kind}:${selected.id}`}
+                    onDirtyChange={setEditorDirty}
+                    tabsBar={
+                      openTabs.length > 0 ? (
+                        <div className="doc-tabs-bar" role="tablist" aria-label="已打开文档">
+                          {openTabs.map((tab, index) => {
+                            const tabChapter =
+                              tab.kind === "chapter"
+                                ? data.chapters.find((c) => c.id === tab.id)
+                                : undefined;
+                            const tabEntry =
+                              tab.kind === "entry"
+                                ? data.entries.find((e) => e.id === tab.id)
+                                : undefined;
+                            const tabDoc = tabChapter ?? tabEntry;
+                            if (!tabDoc) return null;
+                            const isActiveTab =
+                              selected?.kind === tab.kind && selected.id === tab.id;
+                            return (
+                              <DocumentTabMenu
+                                key={`${tab.kind}:${tab.id}`}
+                                className={`doc-tab ${isActiveTab ? "is-active" : ""}`}
+                                hasOthers={openTabs.length > 1}
+                                hasRight={index < openTabs.length - 1}
+                                onClose={(action) => closeTabs(tab, action)}
+                              >
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={isActiveTab}
+                                  className="doc-tab-trigger"
+                                  title={tabDoc.title}
+                                  onClick={() => choose(tab)}
+                                >
+                                  {(isActiveTab
+                                    ? editorDirty
+                                    : dirtyDrafts.has(`${bookId}:${tab.kind}:${tab.id}`)) && (
+                                    <span className="doc-tab-dirty-dot" aria-label="未保存" />
+                                  )}
+                                  {docIcon(
+                                    tab.kind === "chapter" ? "chapter" : (tabEntry?.kind ?? "note"),
+                                  )}
+                                  <span>{tabDoc.title}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="doc-tab-close"
+                                  aria-label={`关闭 ${tabDoc.title}`}
+                                  onClick={() => closeTab(tab)}
+                                >
+                                  <X size={12} />
+                                </button>
+                              </DocumentTabMenu>
+                            );
+                          })}
+                        </div>
+                      ) : undefined
+                    }
                     viewState={
                       editorViews.current[documentKey(selected)] ?? DEFAULT_EDITOR_VIEW_STATE
                     }
@@ -2681,7 +2811,7 @@ export function Workspace({
                 </>
               ) : (
                 <>
-                  <div className="document-empty-toolbar">
+                  <div className="panel-toolbar">
                     {sidebarToggle}
                     {companionToggle}
                   </div>
@@ -2725,12 +2855,22 @@ export function Workspace({
                 onChanged={refresh}
                 focusedId={currentPending?.id ?? null}
                 beforeApply={(change) =>
-                  !(editor.current?.dirty && change.target_id === selected?.id)
+                  !(
+                    editor.current?.dirty &&
+                    change.target_type === selected?.kind &&
+                    change.target_id === selected?.id
+                  ) && !hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`)
                 }
                 beforeApplyAll={() =>
                   !(
                     editor.current?.dirty &&
-                    data.changes.some((change) => change.target_id === selected?.id)
+                    data.changes.some(
+                      (change) =>
+                        change.target_type === selected?.kind && change.target_id === selected?.id,
+                    )
+                  ) &&
+                  !data.changes.some((change) =>
+                    hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`),
                   )
                 }
               />
@@ -2743,12 +2883,12 @@ export function Workspace({
                 <div className="row editor-info">
                   {sidebarToggle}
                   <span className="toolbar-divider" aria-hidden="true" />
-                  <span className="editor-meta">
+                  <span className="row muted">
                     <Trash2 size={14} />
                     <span>回收站</span>
                     {activeTrashItem && (
                       <>
-                        <span className="editor-meta-sep" aria-hidden="true">
+                        <span className="muted" aria-hidden="true">
                           ·
                         </span>
                         <span>{activeTrashItem.kindLabel}</span>
@@ -3034,9 +3174,9 @@ export function Workspace({
                 onClick={() => {
                   const targetEntry = data.entries.find((e) => e.id === folderPrompt.entryId);
                   if (!targetEntry) return;
-                  void moveEntry(targetEntry, targetEntry.kind, folderPrompt.title).then(() =>
-                    setFolderPrompt(null),
-                  );
+                  void moveEntry(targetEntry, targetEntry.kind, folderPrompt.title).then((ok) => {
+                    if (ok) setFolderPrompt(null);
+                  });
                 }}
               >
                 确认移动
@@ -3062,7 +3202,9 @@ export function Workspace({
       >
         <Alert>{error}</Alert>
         <div className="dialog-actions">
-          <Button onClick={() => setDeletion(null)}>取消</Button>
+          <Button disabled={busy} onClick={() => setDeletion(null)}>
+            取消
+          </Button>
           <Button
             variant="danger"
             disabled={busy}
@@ -3114,26 +3256,37 @@ export function Workspace({
       <Dialog
         open={pendingNavigation !== null}
         onOpenChange={(open) => {
-          if (!open) setPendingNavigation(null);
+          if (!open && !navigationBusy) setPendingNavigation(null);
         }}
         title="还有未保存的改动"
         description="可以保存到作品，或保留本地草稿后切换。"
       >
         <div className="dialog-actions navigation-confirm-actions">
           <Button
+            disabled={navigationBusy}
             variant="primary"
             onClick={() => {
-              void editor.current?.save().then((ok) => {
-                if (ok) {
-                  pendingNavigation?.();
-                  setPendingNavigation(null);
-                }
-              });
+              const currentEditor = editor.current;
+              if (!currentEditor) {
+                setPendingNavigation(null);
+                return;
+              }
+              setNavigationBusy(true);
+              void currentEditor
+                ?.save()
+                .then((ok) => {
+                  if (ok) {
+                    pendingNavigation?.();
+                    setPendingNavigation(null);
+                  }
+                })
+                .finally(() => setNavigationBusy(false));
             }}
           >
             保存并切换
           </Button>
           <Button
+            disabled={navigationBusy}
             onClick={() => {
               if (editor.current?.stash()) {
                 pendingNavigation?.();
@@ -3143,11 +3296,97 @@ export function Workspace({
           >
             暂存本地并切换
           </Button>
-          <Button variant="ghost" onClick={() => setPendingNavigation(null)}>
+          <Button
+            disabled={navigationBusy}
+            variant="ghost"
+            onClick={() => setPendingNavigation(null)}
+          >
             继续编辑
           </Button>
         </div>
       </Dialog>
+      <Dialog
+        open={bookRulesOpen}
+        onOpenChange={(open) => {
+          if (!open && !savingBookRules) setBookRulesOpen(false);
+        }}
+        title={`本书写作规则 · ${book?.title ?? ""}`}
+        description="仅对当前作品生效，用于约定本书的人称视角、时代口吻或特殊禁忌。"
+      >
+        <div className="stack">
+          <Textarea
+            baseline="prose"
+            rows={9}
+            aria-label="本书写作规则"
+            placeholder="例如：第一人称视角；避免现代网络用语；主角前十章不得暴露真实身份…"
+            value={bookRulesDraft}
+            onChange={(event) => setBookRulesDraft(event.target.value)}
+          />
+          <Alert>{bookRulesError}</Alert>
+          <div className="dialog-actions">
+            <Button
+              variant="link"
+              disabled={savingBookRules}
+              onClick={() => setBookRulesOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={savingBookRules || !book || bookRulesDraft === book.rules_markdown}
+              onClick={() => {
+                if (!book) return;
+                setSavingBookRules(true);
+                setBookRulesError("");
+                void request(`/books/${book.id}`, bookSchema, {
+                  method: "PATCH",
+                  body: { rules_markdown: bookRulesDraft },
+                })
+                  .then(() => {
+                    onRefreshBooks();
+                    setBookRulesOpen(false);
+                  })
+                  .catch((failure: unknown) => setBookRulesError(errorText(failure)))
+                  .finally(() => setSavingBookRules(false));
+              }}
+            >
+              {savingBookRules ? "保存中…" : "保存"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      <ContextMenu
+        open={dirMenu !== null}
+        position={dirMenu ?? { x: 0, y: 0 }}
+        onOpenChange={(open) => {
+          if (!open) setDirMenu(null);
+        }}
+      >
+        {dirMenu &&
+          (() => {
+            const { target } = dirMenu;
+            if (target.kind === "chapter") {
+              const found = data.chapters.find((c) => c.id === target.id);
+              return found ? renderChapterMenuItems(found) : null;
+            }
+            if (target.kind === "entry") {
+              const found = data.entries.find((e) => e.id === target.id);
+              return found ? renderEntryMenuItems(found) : null;
+            }
+            if (target.kind === "volume") {
+              const index = data.volumes.findIndex((v) => v.id === target.id);
+              const found = index >= 0 ? data.volumes[index] : undefined;
+              return found ? renderVolumeMenuItems(found, index, data.volumes.length, true) : null;
+            }
+            const kindFolders = data.folders.filter((f) => f.kind === target.entryKind);
+            const index = kindFolders.findIndex((f) => f.id === target.id);
+            const found = index >= 0 ? kindFolders[index] : undefined;
+            return found
+              ? renderFolderMenuItems(found, target.entryKind, index, kindFolders.length, true)
+              : null;
+          })()}
+      </ContextMenu>
     </div>
   );
 }

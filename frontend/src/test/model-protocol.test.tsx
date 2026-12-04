@@ -80,11 +80,11 @@ it("缓存查询期间用户选择的协议及显式继承不被返回结果覆�
     }),
   );
   render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "模型" }));
-  await user.click(await screen.findByRole("button", { name: "手动添加" }));
+  await user.click(await screen.findByRole("button", { name: "模型配置" }));
+  await user.click(await screen.findByRole("button", { name: "添加" }));
   await user.type(screen.getByLabelText("模型 ID"), "model");
-  const selector = screen.getByRole("combobox", { name: "单模型协议覆盖" });
-  await user.click(await screen.findByRole("button", { name: "从缓存补全" }));
+  const selector = screen.getByRole("combobox", { name: "接口协议" });
+  await user.click(await screen.findByRole("button", { name: "自动匹配" }));
   await user.type(screen.getByLabelText("显示名称"), "手填名称");
   await user.type(screen.getByLabelText("上下文窗口（可选）"), "32000");
   await user.type(screen.getByLabelText("最大输出 tokens（可选）"), "2000");
@@ -108,12 +108,12 @@ it("缓存查询期间用户选择的协议及显式继承不被返回结果覆�
   expect(screen.getByLabelText("最大输出 tokens（可选）")).toHaveValue(2000);
   selector.focus();
   await user.keyboard("{ArrowDown}{Home}{ArrowDown}{Enter}");
-  expect(selector).toHaveTextContent("继承提供商默认协议");
-  await user.click(screen.getByRole("button", { name: "从缓存补全" }));
+  expect(selector).toHaveTextContent("继承服务商默认协议");
+  await user.click(screen.getByRole("button", { name: "自动匹配" }));
   await act(async () =>
     pending.shift()?.(Response.json({ found: true, recommended_protocol: "anthropic-messages" })),
   );
-  expect(selector).toHaveTextContent("继承提供商默认协议");
+  expect(selector).toHaveTextContent("继承服务商默认协议");
   await user.click(screen.getByRole("button", { name: "保存模型" }));
   expect(savedBodies).toEqual([
     JSON.stringify({
@@ -196,12 +196,12 @@ it("缓存建议以自动来源保存，编辑名称只提交名称与启用状�
     }),
   );
   render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "模型" }));
-  await user.click(await screen.findByRole("button", { name: "手动添加" }));
+  await user.click(await screen.findByRole("button", { name: "模型配置" }));
+  await user.click(await screen.findByRole("button", { name: "添加" }));
   await user.type(screen.getByLabelText("模型 ID"), "model");
-  await user.click(screen.getByRole("button", { name: "从缓存补全" }));
+  await user.click(screen.getByRole("button", { name: "自动匹配" }));
   expect(await screen.findByPlaceholderText("自动：128000")).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "单模型协议覆盖" })).toHaveTextContent(
+  expect(screen.getByRole("combobox", { name: "接口协议" })).toHaveTextContent(
     "自动（anthropic-messages）",
   );
   await user.click(screen.getByRole("button", { name: "保存模型" }));
@@ -337,9 +337,9 @@ it("用户覆盖字段在上游变更时展示提醒并支持采用最新", asyn
     }),
   );
   render(<Settings open onOpenChange={() => {}} onSaved={() => {}} />);
-  await user.click(await screen.findByRole("button", { name: "模型" }));
+  await user.click(await screen.findByRole("button", { name: "模型配置" }));
   expect(
-    await screen.findByText(/上下文窗口：目录已更新为 500,000（当前手填 100,000）/),
+    await screen.findByText(/上下文窗口：目录已更新为 500,000（当前 100,000）/),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "采用最新" }));
   expect(resolvedCalls).toEqual([
@@ -354,5 +354,7 @@ it("用户覆盖字段在上游变更时展示提醒并支持采用最新", asyn
       }),
     },
   ]);
-  expect(await screen.findByText(/500,000 ctx/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "采用最新" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "编辑模型 claude-sonnet-4-5" }));
+  expect(screen.getByPlaceholderText("自动：500000")).toBeInTheDocument();
 });

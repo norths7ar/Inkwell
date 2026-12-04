@@ -295,8 +295,7 @@ export function PendingPanel({
               </div>
               <div className="pending-review-actions">
                 <Button
-                  variant="primary"
-                  className="pending-apply-button"
+                  variant="success"
                   disabled={busy !== null}
                   onClick={() => void resolve(change, "apply")}
                 >
@@ -304,7 +303,7 @@ export function PendingPanel({
                   {busy === change.id ? "处理中" : "应用变更"}
                 </Button>
                 <Button
-                  className="pending-reject-button"
+                  variant="danger-soft"
                   disabled={busy !== null}
                   onClick={() => void resolve(change, "reject")}
                 >
@@ -334,7 +333,6 @@ export function PendingPanel({
                 <span className="pending-legend-label">正文对照</span>
                 <div className="pending-legend-pills">
                   <span className="legend-pill legend-pill-added">新增</span>
-                  <span className="legend-pill legend-pill-updated">修改</span>
                   <span className="legend-pill legend-pill-removed">删除</span>
                 </div>
               </div>

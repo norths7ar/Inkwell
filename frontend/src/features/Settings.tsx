@@ -1,22 +1,28 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import * as DialogPrimitive from "@radix-ui/react-dialog";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { z } from "zod";
 import {
   Cable,
   Check,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
   Copy,
-  Cpu,
   Download,
   HardDrive,
-  Lightbulb,
   MessageSquareCode,
-  PenLine,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   ScrollText,
-  SearchCheck,
   Trash2,
   Type,
   Upload,
@@ -28,6 +34,7 @@ import {
   Button,
   Dialog,
   EmptyState,
+  Field,
   Input,
   Select,
   Switch,
@@ -57,19 +64,20 @@ import {
   systemStatusSchema,
   type BackupRecord,
   type Book,
-  type CatalogStatus,
   type CatalogLookup,
+  type CatalogStatus,
   type Model,
   type Provider,
   type SystemStatus,
 } from "../lib/schema";
+import { modelLabel } from "../lib/modelLabels";
 import "./settings.css";
 
 type Preset = z.infer<typeof presetSchema>;
 type Prompt = z.infer<typeof promptSchema>;
 type GlobalSettings = z.infer<typeof settingsSchema>;
 type Discovered = z.infer<typeof discoveredSchema>;
-type SectionId = "providers" | "models" | "rules" | "prompts" | "editor" | "data";
+type SectionId = "editor" | "rules" | "prompts" | "models" | "data";
 type SecretMode = "unchanged" | "editing" | "cleared";
 
 const protocols = protocolSchema.options.map((value) => ({ value, label: value }));
@@ -77,32 +85,55 @@ const protocols = protocolSchema.options.map((value) => ({ value, label: value }
 const modeMeta = [
   {
     value: "discuss",
-    label: "讨论模式",
-    icon: Lightbulb,
+    label: "讨论",
+    fullLabel: "讨论模式",
     toolsHint: "适合头脑风暴与梳理设定：可阅读正文与设定，可提交设定修改建议，不会改写章节正文。",
   },
   {
     value: "write",
-    label: "写作模式",
-    icon: PenLine,
+    label: "写作",
+    fullLabel: "写作模式",
     toolsHint: "适合正文起草与润色：可阅读全书资料，修改正文或设定均进入待审区由你确认。",
   },
   {
     value: "review",
-    label: "审阅模式",
-    icon: SearchCheck,
+    label: "审阅",
+    fullLabel: "审阅模式",
     toolsHint: "适合校对与伏笔核查：严格只读全部章节与设定，不会提出或写入任何修改。",
   },
 ] as const;
 
-const sections: readonly { value: SectionId; label: string; icon: typeof Cable }[] = [
-  { value: "providers", label: "提供商", icon: Cable },
-  { value: "models", label: "模型", icon: Cpu },
-  { value: "rules", label: "写作规则", icon: ScrollText },
-  { value: "prompts", label: "写作模式", icon: MessageSquareCode },
-  { value: "editor", label: "编辑与阅读", icon: Type },
-  { value: "data", label: "数据与服务", icon: HardDrive },
+const sections: readonly {
+  value: SectionId;
+  label: string;
+  group: "writing" | "system";
+  icon: typeof Cable;
+}[] = [
+  { value: "editor", label: "编辑与阅读", group: "writing", icon: Type },
+  { value: "rules", label: "写作规则", group: "writing", icon: ScrollText },
+  { value: "prompts", label: "写作模式", group: "writing", icon: MessageSquareCode },
+  { value: "models", label: "模型配置", group: "system", icon: Cable },
+  { value: "data", label: "数据与备份", group: "system", icon: HardDrive },
 ];
+
+function isDefaultEditorPrefs(prefs: EditorPrefs): boolean {
+  return (
+    prefs.mode === DEFAULT_EDITOR_PREFS.mode &&
+    prefs.fontFamily === DEFAULT_EDITOR_PREFS.fontFamily &&
+    prefs.customFont.trim() === DEFAULT_EDITOR_PREFS.customFont &&
+    prefs.fontSize === DEFAULT_EDITOR_PREFS.fontSize &&
+    prefs.lineHeight === DEFAULT_EDITOR_PREFS.lineHeight &&
+    prefs.maxWidth === DEFAULT_EDITOR_PREFS.maxWidth
+  );
+}
+
+function useDirtyStatus(dirty: boolean, onChange?: (dirty: boolean) => void) {
+  const report = useEffectEvent((value: boolean) => onChange?.(value));
+  useEffect(() => {
+    report(dirty);
+    return () => report(false);
+  }, [dirty]);
+}
 
 export function Settings({
   open,
@@ -118,46 +149,114 @@ export function Settings({
   books?: Book[];
 }) {
   useEditorModeShortcut(open);
+  const [hasUnsaved, setHasUnsaved] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+
+  const handleOpenChange = useCallback(
+    (next: boolean) => {
+      if (!next && hasUnsaved) {
+        setConfirmLeave(true);
+        return;
+      }
+      if (!next) {
+        setHasUnsaved(false);
+        setConfirmLeave(false);
+      }
+      onOpenChange(next);
+    },
+    [hasUnsaved, onOpenChange],
+  );
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title="设置"
-      hideHeader
-      className="settings-dialog"
-      wide
-    >
-      {open && (
-        <SettingsContent
-          onSaved={onSaved}
-          activeBook={activeBook ?? null}
-          books={books ?? (activeBook ? [activeBook] : [])}
-        />
-      )}
-    </Dialog>
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={handleOpenChange}
+        title="设置"
+        hideHeader
+        className="settings-dialog"
+        wide
+      >
+        {open && (
+          <SettingsContent
+            onSaved={onSaved}
+            onRequestClose={() => handleOpenChange(false)}
+            onDirtyChange={setHasUnsaved}
+            activeBook={activeBook ?? null}
+            books={books ?? (activeBook ? [activeBook] : [])}
+          />
+        )}
+      </Dialog>
+
+      <Dialog
+        open={confirmLeave}
+        onOpenChange={setConfirmLeave}
+        title="放弃未保存的修改？"
+        description="当前页面有尚未保存的更改，关闭设置后将丢失这些内容。"
+      >
+        <div className="dialog-actions">
+          <Button onClick={() => setConfirmLeave(false)}>继续编辑</Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              setConfirmLeave(false);
+              setHasUnsaved(false);
+              onOpenChange(false);
+            }}
+          >
+            放弃并关闭
+          </Button>
+        </div>
+      </Dialog>
+    </>
   );
 }
 
 function SettingsContent({
   onSaved,
+  onRequestClose,
+  onDirtyChange,
   activeBook,
   books,
 }: {
   onSaved: () => void;
+  onRequestClose: () => void;
+  onDirtyChange: (dirty: boolean) => void;
   activeBook: Book | null;
   books: Book[];
 }) {
-  const [tab, setTab] = useState<SectionId>("providers");
+  const [tab, setTab] = useState<SectionId | null>(null);
+  const userPickedTabRef = useRef(false);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [settings, setSettings] = useState<GlobalSettings | null>(null);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
-  const [selectedProviderId, setSelectedProviderId] = useState("new");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [deletingProvider, setDeletingProvider] = useState<Provider | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [tabDirty, setTabDirty] = useState(false);
+  const [pendingTab, setPendingTab] = useState<SectionId | null>(null);
+
+  const editorPrefs = useEditorPrefs();
+  const [undoEditorPrefs, setUndoEditorPrefs] = useState<EditorPrefs | null>(null);
+  const editorIsDefault = isDefaultEditorPrefs(editorPrefs);
+
+  const handleDirty = useCallback(
+    (dirty: boolean) => {
+      setTabDirty(dirty);
+      onDirtyChange(dirty);
+    },
+    [onDirtyChange],
+  );
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange(false);
+    };
+  }, [onDirtyChange]);
 
   useEffect(() => {
     let disposed = false;
@@ -175,12 +274,18 @@ function SettingsContent({
         setPresets(nextPresets);
         setSettings(nextSettings);
         setPrompts(nextPrompts);
-        setSelectedProviderId(nextProviders[0]?.id ?? "new");
+        const hasAnyEnabled = nextModels.some(
+          (m) => m.enabled && nextProviders.some((p) => p.id === m.provider_id && p.enabled),
+        );
+        if (!userPickedTabRef.current) {
+          setTab(hasAnyEnabled ? "editor" : "models");
+        }
         setLoading(false);
       })
       .catch((failure: unknown) => {
         if (!disposed) {
           setError(errorText(failure));
+          setTab("editor");
           setLoading(false);
         }
       });
@@ -189,6 +294,27 @@ function SettingsContent({
     };
   }, []);
 
+  function switchTab(next: SectionId) {
+    if (next === tab) return;
+    if (tabDirty) {
+      setPendingTab(next);
+      return;
+    }
+    userPickedTabRef.current = true;
+    setTab(next);
+    setUndoEditorPrefs(null);
+  }
+
+  function confirmSwitchTab() {
+    if (!pendingTab) return;
+    const target = pendingTab;
+    setPendingTab(null);
+    handleDirty(false);
+    userPickedTabRef.current = true;
+    setTab(target);
+    setUndoEditorPrefs(null);
+  }
+
   function providerSaved(provider: Provider) {
     setProviders((items) => {
       const exists = items.some((item) => item.id === provider.id);
@@ -196,7 +322,6 @@ function SettingsContent({
         ? items.map((item) => (item.id === provider.id ? provider : item))
         : [...items, provider];
     });
-    setSelectedProviderId(provider.id);
     onSaved();
   }
 
@@ -226,10 +351,8 @@ function SettingsContent({
     setError("");
     try {
       await remove(`/providers/${deletingProvider.id}`);
-      const remaining = providers.filter((item) => item.id !== deletingProvider.id);
-      setProviders(remaining);
+      setProviders((items) => items.filter((item) => item.id !== deletingProvider.id));
       setModels((items) => items.filter((item) => item.provider_id !== deletingProvider.id));
-      setSelectedProviderId(remaining[0]?.id ?? "new");
       setDeletingProvider(null);
       onSaved();
     } catch (failure) {
@@ -239,15 +362,14 @@ function SettingsContent({
     }
   }
 
-  const activeSection = sections.find((s) => s.value === tab) ?? {
-    value: "providers",
-    label: "提供商",
-    icon: Cable,
-  };
-  const selectedProvider = providers.find((item) => item.id === selectedProviderId);
-  const enabledModels = models.filter(
-    (model) =>
-      model.enabled && providers.some((item) => item.id === model.provider_id && item.enabled),
+  const activeSection = sections.find((s) => s.value === tab) ?? sections[0]!;
+  const enabledModels = useMemo(
+    () =>
+      models.filter(
+        (model) =>
+          model.enabled && providers.some((item) => item.id === model.provider_id && item.enabled),
+      ),
+    [models, providers],
   );
 
   return (
@@ -255,32 +377,81 @@ function SettingsContent({
       <nav className="settings-navigation" aria-label="设置分类">
         <div className="settings-sidebar-title">设置</div>
         <div className="settings-sidebar-list">
-          {sections.map((section) => {
-            const Icon = section.icon;
-            return (
-              <button
-                key={section.value}
-                type="button"
-                className={`settings-nav-item ${tab === section.value ? "is-active" : ""}`}
-                aria-current={tab === section.value ? "page" : undefined}
-                onClick={() => setTab(section.value)}
-              >
-                <Icon size={16} />
-                <span>{section.label}</span>
-              </button>
-            );
-          })}
+          <div className="settings-nav-group-label">创作</div>
+          {sections
+            .filter((s) => s.group === "writing")
+            .map((section) => {
+              const Icon = section.icon;
+              return (
+                <button
+                  key={section.value}
+                  type="button"
+                  className={`settings-nav-item ${tab === section.value ? "is-active" : ""}`}
+                  aria-current={tab === section.value ? "page" : undefined}
+                  disabled={loading}
+                  onClick={() => switchTab(section.value)}
+                >
+                  <Icon size={15} />
+                  <span>{section.label}</span>
+                </button>
+              );
+            })}
+          <div className="settings-nav-group-label">系统</div>
+          {sections
+            .filter((s) => s.group === "system")
+            .map((section) => {
+              const Icon = section.icon;
+              return (
+                <button
+                  key={section.value}
+                  type="button"
+                  className={`settings-nav-item ${tab === section.value ? "is-active" : ""}`}
+                  aria-current={tab === section.value ? "page" : undefined}
+                  disabled={loading}
+                  onClick={() => switchTab(section.value)}
+                >
+                  <Icon size={15} />
+                  <span>{section.label}</span>
+                </button>
+              );
+            })}
         </div>
       </nav>
 
       <div className="settings-content">
         <header className="settings-pane-header">
-          <h2>{activeSection.label}</h2>
-          <DialogPrimitive.Close asChild>
-            <Button variant="ghost" className="icon-control" aria-label="关闭设置">
-              <X size={17} />
+          <h2>{tab ? activeSection.label : "设置"}</h2>
+          <div className="settings-pane-header-right">
+            {tab === "editor" &&
+              (undoEditorPrefs ? (
+                <Button
+                  type="button"
+                  variant="link"
+                  onClick={() => {
+                    saveEditorPrefs(undoEditorPrefs);
+                    setUndoEditorPrefs(null);
+                  }}
+                >
+                  已恢复默认 · 撤销
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="link"
+                  disabled={editorIsDefault}
+                  onClick={() => {
+                    setUndoEditorPrefs(loadEditorPrefs());
+                    saveEditorPrefs(DEFAULT_EDITOR_PREFS);
+                  }}
+                >
+                  <RotateCcw size={13} className="spin-icon" />
+                  恢复默认
+                </Button>
+              ))}
+            <Button type="button" variant="icon" aria-label="关闭设置" onClick={onRequestClose}>
+              <X size={16} />
             </Button>
-          </DialogPrimitive.Close>
+          </div>
         </header>
 
         <div className="settings-scroll">
@@ -291,60 +462,10 @@ function SettingsContent({
             </p>
           ) : (
             <>
-              {tab === "providers" && (
-                <div className="providers-split">
-                  <div className="provider-list-pane" aria-label="提供商列表">
-                    <div className="provider-list-header">
-                      <span>已配置</span>
-                      <Button
-                        variant="ghost"
-                        className="icon-control"
-                        title="添加提供商"
-                        aria-label="添加提供商"
-                        onClick={() => setSelectedProviderId("new")}
-                      >
-                        <Plus size={15} />
-                      </Button>
-                    </div>
-                    {providers.map((item) => (
-                      <button
-                        type="button"
-                        key={item.id}
-                        className={`provider-list-item ${selectedProviderId === item.id ? "is-selected" : ""}`}
-                        onClick={() => setSelectedProviderId(item.id)}
-                      >
-                        <span
-                          className={`provider-dot ${item.enabled ? "" : "is-disabled"}`}
-                          aria-hidden="true"
-                        />
-                        <span>{item.name}</span>
-                      </button>
-                    ))}
-                    {selectedProviderId === "new" && (
-                      <button type="button" className="provider-list-item is-selected">
-                        <Plus size={14} />
-                        <span>新建提供商</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="provider-detail-pane">
-                    <ProviderEditor
-                      key={selectedProviderId}
-                      provider={selectedProvider}
-                      presets={presets}
-                      onSaved={providerSaved}
-                      onDelete={
-                        selectedProvider ? () => setDeletingProvider(selectedProvider) : undefined
-                      }
-                    />
-                  </div>
-                </div>
-              )}
-
               {tab === "models" && (
                 <ModelsSection
                   providers={providers}
+                  presets={presets}
                   models={models}
                   enabledModels={enabledModels}
                   settings={settings}
@@ -352,31 +473,41 @@ function SettingsContent({
                     setSettings(value);
                     onSaved();
                   }}
+                  onProviderSaved={providerSaved}
+                  onDeleteProvider={setDeletingProvider}
                   onModelSaved={modelSaved}
                   onReloadModels={reloadModels}
                   onModelDeleted={(id) => {
                     setModels((items) => items.filter((item) => item.id !== id));
                     onSaved();
                   }}
+                  onDirtyChange={handleDirty}
                 />
               )}
 
               {tab === "rules" && settings && (
                 <RulesSection
                   settings={settings}
-                  activeBook={activeBook}
-                  books={books}
                   onSettingsSaved={(value) => {
                     setSettings(value);
                     onSaved();
                   }}
-                  onBookSaved={onSaved}
+                  onDirtyChange={handleDirty}
                 />
               )}
 
-              {tab === "prompts" && <PromptEditor initial={prompts} onSaved={onSaved} />}
+              {tab === "prompts" && (
+                <PromptEditor
+                  initial={prompts}
+                  onSaved={(nextPrompts) => {
+                    setPrompts(nextPrompts);
+                    onSaved();
+                  }}
+                  onDirtyChange={handleDirty}
+                />
+              )}
 
-              {tab === "editor" && <EditorPrefsSection />}
+              {tab === "editor" && <EditorPrefsSection onEdited={() => setUndoEditorPrefs(null)} />}
 
               {tab === "data" && (
                 <DataServicePanel activeBook={activeBook} books={books} onBookImported={onSaved} />
@@ -391,7 +522,7 @@ function SettingsContent({
         onOpenChange={(value) => {
           if (!value && !busy) setDeletingProvider(null);
         }}
-        title="删除提供商"
+        title="删除服务商"
         description={`确定删除「${deletingProvider?.name ?? ""}」及其下的模型配置吗？不会影响作品与对话记录。`}
       >
         <Alert>{error}</Alert>
@@ -404,7 +535,31 @@ function SettingsContent({
           </Button>
         </div>
       </Dialog>
+
+      <Dialog
+        open={pendingTab !== null}
+        onOpenChange={(value) => {
+          if (!value) setPendingTab(null);
+        }}
+        title="放弃未保存的修改？"
+        description="当前页面有尚未保存的更改，切换分类后将丢失这些内容。"
+      >
+        <div className="dialog-actions">
+          <Button onClick={() => setPendingTab(null)}>继续编辑</Button>
+          <Button variant="danger" onClick={confirmSwitchTab}>
+            放弃并切换
+          </Button>
+        </div>
+      </Dialog>
     </div>
+  );
+}
+
+function pickInitialPreset(presets: Preset[]): Preset | undefined {
+  return (
+    presets.find((p) => p.id.toLowerCase().includes("deepseek")) ??
+    presets.find((p) => p.id !== "custom") ??
+    presets[0]
   );
 }
 
@@ -412,19 +567,33 @@ function ProviderEditor({
   provider,
   presets,
   onSaved,
-  onDelete,
+  onCancel,
+  onDirtyChange,
 }: {
   provider?: Provider;
   presets: Preset[];
   onSaved: (provider: Provider) => void;
-  onDelete?: () => void;
+  onCancel?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const [name, setName] = useState(provider?.name ?? "");
-  const [preset, setPreset] = useState(provider?.preset || "custom");
-  const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? "");
-  const [discoveryUrl, setDiscoveryUrl] = useState(provider?.discovery_url ?? "");
-  const [protocol, setProtocol] = useState(provider?.default_protocol ?? "openai-chat");
-  const [enabled, setEnabled] = useState(provider?.enabled ?? true);
+  const initialPreset = useMemo(
+    () => (provider ? undefined : pickInitialPreset(presets)),
+    [provider, presets],
+  );
+
+  const [preset, setPreset] = useState(provider?.preset || initialPreset?.id || "custom");
+  const [name, setName] = useState(provider?.name ?? initialPreset?.name ?? "");
+  const [nameTouched, setNameTouched] = useState(Boolean(provider));
+  const [baseUrl, setBaseUrl] = useState(provider?.base_url ?? initialPreset?.base_url ?? "");
+  const [discoveryUrl, setDiscoveryUrl] = useState(
+    provider?.discovery_url ?? initialPreset?.discovery_url ?? "",
+  );
+  const [protocol, setProtocol] = useState(
+    provider?.default_protocol ?? initialPreset?.default_protocol ?? "openai-chat",
+  );
+  const enabled = provider?.enabled ?? true;
+
+  const [advOpen, setAdvOpen] = useState(() => !provider && preset === "custom");
 
   const [keyMode, setKeyMode] = useState<SecretMode>(
     provider?.api_key_configured ? "unchanged" : "editing",
@@ -438,20 +607,28 @@ function ProviderEditor({
   const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState("");
 
-  const presetLabel =
-    presets.find((item) => item.id === (provider?.preset || preset))?.name ?? "自定义";
-
   const isDirty = !provider
-    ? Boolean(name.trim() || baseUrl.trim() || apiKey.trim() || headers.trim())
+    ? Boolean(
+        apiKey.trim() ||
+        headers.trim() ||
+        (nameTouched && name.trim()) ||
+        preset !== (initialPreset?.id || "custom") ||
+        baseUrl.trim() !== (initialPreset?.base_url ?? "") ||
+        discoveryUrl.trim() !== (initialPreset?.discovery_url ?? "") ||
+        protocol !== (initialPreset?.default_protocol ?? "openai-chat"),
+      )
     : name.trim() !== provider.name ||
       baseUrl.trim() !== provider.base_url ||
       discoveryUrl.trim() !== provider.discovery_url ||
       protocol !== provider.default_protocol ||
-      enabled !== provider.enabled ||
       keyMode === "cleared" ||
       (keyMode === "editing" && apiKey.length > 0) ||
       headersMode === "cleared" ||
       (headersMode === "editing" && headers.trim().length > 0);
+
+  const canSubmit = !provider ? Boolean(name.trim() && baseUrl.trim()) : isDirty;
+
+  useDirtyStatus(isDirty, onDirtyChange);
 
   function choosePreset(value: string) {
     const chosen = presets.find((item) => item.id === value);
@@ -460,7 +637,12 @@ function ProviderEditor({
       setBaseUrl(chosen.base_url);
       setDiscoveryUrl(chosen.discovery_url);
       setProtocol(chosen.default_protocol);
-      if (!name.trim()) setName(chosen.name);
+      if (!nameTouched) {
+        setName(value === "custom" ? "" : chosen.name);
+      }
+    }
+    if (value === "custom") {
+      setAdvOpen(true);
     }
     setSavedNotice(false);
   }
@@ -518,86 +700,54 @@ function ProviderEditor({
   }
 
   return (
-    <form className="settings-section-form" onSubmit={(event) => void save(event)}>
-      <div className="settings-section-bar">
-        <div className="row">
-          <h3>{provider ? provider.name : "新建提供商"}</h3>
-          {provider && <Badge>{presetLabel}</Badge>}
-        </div>
-        <div className="row">
-          {savedNotice && !isDirty && <Badge tone="success">已保存</Badge>}
-          {provider && (
-            <div className="switch-field">
-              <span className="muted">{enabled ? "已启用" : "已停用"}</span>
-              <Switch
-                checked={enabled}
-                disabled={saving}
-                label={enabled ? "停用提供商" : "启用提供商"}
-                onCheckedChange={(checked) => {
-                  setEnabled(checked);
-                  setSavedNotice(false);
-                }}
-              />
-            </div>
-          )}
-          {onDelete && (
-            <Button
-              variant="ghost"
-              className="icon-control"
-              title="删除提供商"
-              aria-label="删除提供商"
-              disabled={saving}
-              onClick={onDelete}
-            >
-              <Trash2 size={15} />
-            </Button>
-          )}
-          <Button type="submit" variant="primary" disabled={saving || !isDirty}>
-            {saving ? "保存中…" : "保存"}
-          </Button>
-        </div>
-      </div>
-
-      {!provider && (
+    <form className="settings-form" onSubmit={(event) => void save(event)}>
+      {!provider && presets.length > 0 && (
         <Select
-          label="服务预设（自动填充连接参数）"
+          disabled={saving}
+          label="服务预设"
           value={preset}
           onChange={choosePreset}
           options={presets.map((item) => ({ value: item.id, label: item.name }))}
         />
       )}
 
-      <Input
-        label="名称"
-        value={name}
-        onChange={(event) => {
-          setName(event.target.value);
-          setSavedNotice(false);
-        }}
-        required
-        placeholder="例如：DeepSeek"
-      />
+      <div className="settings-grid-2">
+        <Input
+          disabled={saving}
+          label="名称"
+          id={`provider-name-${provider?.id ?? "new"}`}
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setNameTouched(true);
+            setSavedNotice(false);
+          }}
+          required
+          placeholder="例如：DeepSeek"
+        />
 
-      <div className="secret-field">
-        <span className="secret-field-label">API Key</span>
-        {keyMode === "unchanged" ? (
-          <div className="secret-saved-bar">
-            <span className="secret-status">
-              <span className="secret-dot is-ok" aria-hidden="true" />
-              <span>已配置密钥 · ••••••••</span>
-            </span>
-            <div className="row">
+        <Field label="API Key">
+          {keyMode === "unchanged" ? (
+            <div className="api-key-inline">
+              <div className="api-key-inline-preview">
+                <span>{provider?.api_key_preview || "已配置密钥"}</span>
+              </div>
               <Button
+                type="button"
+                variant="link"
+                disabled={saving}
                 onClick={() => {
                   setKeyMode("editing");
                   setApiKey("");
                   setSavedNotice(false);
                 }}
               >
-                更换密钥
+                更换
               </Button>
               <Button
-                variant="ghost"
+                type="button"
+                variant="link"
+                disabled={saving}
                 onClick={() => {
                   setKeyMode("cleared");
                   setApiKey("");
@@ -607,106 +757,92 @@ function ProviderEditor({
                 移除
               </Button>
             </div>
-          </div>
-        ) : keyMode === "cleared" ? (
-          <div className="secret-saved-bar is-clearing">
-            <span className="secret-status">将在点击保存后移除已保存的密钥</span>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setKeyMode("unchanged");
-                setSavedNotice(false);
-              }}
-            >
-              撤销
-            </Button>
-          </div>
-        ) : (
-          <div className="secret-input-row">
-            <Input
-              type="password"
-              autoComplete="new-password"
-              aria-label="API Key"
-              placeholder={provider?.api_key_configured ? "输入新的 API Key…" : "粘贴 API Key…"}
-              value={apiKey}
-              onChange={(event) => {
-                setApiKey(event.target.value);
-                setSavedNotice(false);
-              }}
-            />
-            {apiKey && (
-              <Button variant="ghost" onClick={() => setApiKey("")}>
-                清空输入
-              </Button>
-            )}
-            {provider?.api_key_configured && (
+          ) : keyMode === "cleared" ? (
+            <div className="api-key-inline">
+              <div className="api-key-inline-preview">保存后将移除密钥</div>
               <Button
-                variant="ghost"
+                type="button"
+                variant="link"
+                disabled={saving}
                 onClick={() => {
                   setKeyMode("unchanged");
-                  setApiKey("");
+                  setSavedNotice(false);
                 }}
               >
-                取消更换
+                撤销
               </Button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {!provider && (
-        <div className="settings-grid-2">
-          <Input
-            label="API 地址"
-            type="url"
-            value={baseUrl}
-            onChange={(event) => {
-              setBaseUrl(event.target.value);
-              setSavedNotice(false);
-            }}
-            required
-            placeholder="https://…/v1"
-          />
-          <Select
-            label="默认协议"
-            value={protocol}
-            onChange={(value) => {
-              setProtocol(protocolSchema.parse(value));
-              setSavedNotice(false);
-            }}
-            options={protocols}
-          />
-        </div>
-      )}
-
-      <details className="settings-advanced" open={!provider}>
-        <summary>高级连接选项</summary>
-        <div className="stack">
-          {provider && (
-            <div className="settings-grid-2">
+            </div>
+          ) : (
+            <div className="api-key-inline">
               <Input
-                label="API 地址"
-                type="url"
-                value={baseUrl}
+                disabled={saving}
+                type="password"
+                autoComplete="new-password"
+                aria-label="API Key"
+                placeholder={provider?.api_key_configured ? "输入新的 API Key…" : "粘贴 API Key…"}
+                value={apiKey}
                 onChange={(event) => {
-                  setBaseUrl(event.target.value);
+                  setApiKey(event.target.value);
                   setSavedNotice(false);
                 }}
-                required
-                placeholder="https://…/v1"
               />
-              <Select
-                label="默认协议"
-                value={protocol}
-                onChange={(value) => {
-                  setProtocol(protocolSchema.parse(value));
-                  setSavedNotice(false);
-                }}
-                options={protocols}
-              />
+              {provider?.api_key_configured && (
+                <Button
+                  type="button"
+                  variant="link"
+                  disabled={saving}
+                  onClick={() => {
+                    setKeyMode("unchanged");
+                    setApiKey("");
+                  }}
+                >
+                  取消
+                </Button>
+              )}
             </div>
           )}
+        </Field>
+      </div>
+
+      <button
+        type="button"
+        className="disclosure-toggle"
+        aria-expanded={advOpen}
+        onClick={() => setAdvOpen((v) => !v)}
+      >
+        <ChevronRight size={14} className={`disclosure-chevron ${advOpen ? "is-open" : ""}`} />
+        <span>高级连接选项</span>
+      </button>
+
+      {advOpen && (
+        <div className="settings-stack">
+          <div className="settings-grid-2">
+            <Input
+              disabled={saving}
+              label="API 地址"
+              type="url"
+              value={baseUrl}
+              onChange={(event) => {
+                setBaseUrl(event.target.value);
+                setSavedNotice(false);
+              }}
+              required
+              placeholder="https://…/v1"
+            />
+            <Select
+              disabled={saving}
+              label="接口协议"
+              value={protocol}
+              onChange={(value) => {
+                setProtocol(protocolSchema.parse(value));
+                setSavedNotice(false);
+              }}
+              options={protocols}
+            />
+          </div>
+
           <Input
+            disabled={saving}
             label="模型发现地址（可选）"
             type="url"
             value={discoveryUrl}
@@ -714,43 +850,45 @@ function ProviderEditor({
               setDiscoveryUrl(event.target.value);
               setSavedNotice(false);
             }}
-            placeholder="留空则使用 API 地址 /models"
+            placeholder="留空则默认使用 API 地址 /models"
           />
-          <div className="secret-field">
-            <span className="secret-field-label">自定义请求头</span>
+
+          <Field label="自定义请求头（可选）">
             {headersMode === "unchanged" ? (
-              <div className="secret-saved-bar">
-                <span className="secret-status">
-                  <span className="secret-dot is-ok" aria-hidden="true" />
-                  <span>已配置自定义请求头</span>
-                </span>
-                <div className="row">
-                  <Button
-                    onClick={() => {
-                      setHeadersMode("editing");
-                      setHeaders("");
-                      setSavedNotice(false);
-                    }}
-                  >
-                    更换
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      setHeadersMode("cleared");
-                      setHeaders("");
-                      setSavedNotice(false);
-                    }}
-                  >
-                    移除
-                  </Button>
-                </div>
+              <div className="api-key-inline">
+                <div className="api-key-inline-preview">已配置自定义请求头</div>
+                <Button
+                  type="button"
+                  variant="link"
+                  disabled={saving}
+                  onClick={() => {
+                    setHeadersMode("editing");
+                    setHeaders("");
+                    setSavedNotice(false);
+                  }}
+                >
+                  更换
+                </Button>
+                <Button
+                  type="button"
+                  variant="link"
+                  disabled={saving}
+                  onClick={() => {
+                    setHeadersMode("cleared");
+                    setHeaders("");
+                    setSavedNotice(false);
+                  }}
+                >
+                  移除
+                </Button>
               </div>
             ) : headersMode === "cleared" ? (
-              <div className="secret-saved-bar is-clearing">
-                <span className="secret-status">将在点击保存后清除自定义请求头</span>
+              <div className="api-key-inline">
+                <div className="api-key-inline-preview">保存后将移除自定义请求头</div>
                 <Button
-                  variant="ghost"
+                  type="button"
+                  variant="link"
+                  disabled={saving}
                   onClick={() => {
                     setHeadersMode("unchanged");
                     setSavedNotice(false);
@@ -760,22 +898,25 @@ function ProviderEditor({
                 </Button>
               </div>
             ) : (
-              <div className="stack">
+              <div className="settings-stack settings-stack-tight">
                 <Textarea
+                  disabled={saving}
                   aria-label="自定义请求头"
                   value={headers}
                   onChange={(event) => {
                     setHeaders(event.target.value);
                     setSavedNotice(false);
                   }}
-                  rows={3}
+                  rows={2}
                   placeholder={'{"X-Custom-Header": "value"}'}
                   spellCheck={false}
                 />
                 {provider?.headers_configured && (
                   <div className="row end">
                     <Button
-                      variant="ghost"
+                      type="button"
+                      variant="link"
+                      disabled={saving}
                       onClick={() => {
                         setHeadersMode("unchanged");
                         setHeaders("");
@@ -787,20 +928,29 @@ function ProviderEditor({
                 )}
               </div>
             )}
-          </div>
+          </Field>
         </div>
-      </details>
+      )}
 
       <Alert>{error}</Alert>
+      <div className="dialog-actions">
+        {onCancel && (
+          <Button disabled={saving} onClick={onCancel}>
+            收起
+          </Button>
+        )}
+        <Button type="submit" variant="primary" disabled={saving || !canSubmit}>
+          {saving
+            ? "保存中…"
+            : savedNotice && !isDirty
+              ? "已保存"
+              : provider
+                ? "保存连接"
+                : "添加服务商"}
+        </Button>
+      </div>
     </form>
   );
-}
-
-function formatCatalogDate(iso: string | null): string {
-  if (!iso) return "";
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "";
-  return new Date(ts).toLocaleDateString("zh-CN");
 }
 
 function formatCompactTokens(value: number): string {
@@ -836,26 +986,50 @@ function formatParamValue(
 
 function ModelsSection({
   providers,
+  presets,
   models,
   enabledModels,
   settings,
   onSettingsSaved,
+  onProviderSaved,
+  onDeleteProvider,
   onModelSaved,
   onReloadModels,
   onModelDeleted,
+  onDirtyChange,
 }: {
   providers: Provider[];
+  presets: Preset[];
   models: Model[];
   enabledModels: Model[];
   settings: GlobalSettings | null;
   onSettingsSaved: (settings: GlobalSettings) => void;
+  onProviderSaved: (provider: Provider) => void;
+  onDeleteProvider: (provider: Provider) => void;
   onModelSaved: (model: Model) => void;
   onReloadModels: () => Promise<void>;
   onModelDeleted: (id: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogError, setCatalogError] = useState("");
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
+
+  const markDirty = useCallback((key: string, dirty: boolean) => {
+    setDirtyMap((prev) => {
+      if (Boolean(prev[key]) === dirty) return prev;
+      const next = { ...prev };
+      if (dirty) next[key] = true;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    onDirtyChange(Object.keys(dirtyMap).length > 0);
+  }, [dirtyMap, onDirtyChange]);
 
   useEffect(() => {
     let active = true;
@@ -889,61 +1063,75 @@ function ModelsSection({
     }
   }
 
-  const catalogNeedsUpdate = Boolean(
-    catalogStatus && (!catalogStatus.cached || catalogStatus.stale),
-  );
-
   return (
-    <div className="settings-sections">
-      {settings && (
-        <DefaultModelsBlock initial={settings} models={enabledModels} onSaved={onSettingsSaved} />
+    <div className="settings-measure">
+      {settings && enabledModels.length > 0 && (
+        <DefaultModelsBlock
+          initial={settings}
+          models={enabledModels}
+          providers={providers}
+          onSaved={onSettingsSaved}
+        />
       )}
-      {catalogStatus && (
-        <div className={`catalog-status-bar ${catalogNeedsUpdate ? "is-stale" : ""}`}>
-          <div className="catalog-status-text">
-            <strong>模型元信息缓存</strong>
-            <span>
-              {!catalogStatus.cached
-                ? "尚未同步；联网更新后，导入模型时可自动预填上下文窗口、输出上限与推荐协议。"
-                : catalogStatus.stale
-                  ? `已缓存 ${catalogStatus.model_count} 个模型（更新于 ${formatCatalogDate(catalogStatus.fetched_at)}，已超过 ${catalogStatus.stale_after_days} 天，建议更新）`
-                  : `已缓存 ${catalogStatus.model_count} 个模型 · 更新于 ${formatCatalogDate(catalogStatus.fetched_at)}（${catalogStatus.source}）`}
-            </span>
-          </div>
+
+      <div className="settings-sec-head">
+        <div className="settings-sec-head-left">
+          <h3 className="settings-sec-title">服务商与模型</h3>
           <Button
-            variant={catalogNeedsUpdate ? "primary" : "secondary"}
+            type="button"
+            variant="link"
             disabled={catalogBusy}
             onClick={() => void refreshCatalog()}
+            title="同步云端模型目录以自动识别上下文长度与协议"
           >
-            <RefreshCw size={14} />
-            {catalogBusy ? "更新中…" : catalogStatus.cached ? "更新目录" : "同步目录"}
+            <RefreshCw size={12} className="spin-icon" />
+            {catalogBusy ? "同步中…" : catalogStatus?.cached ? "更新目录" : "同步目录"}
           </Button>
         </div>
-      )}
+        <Button variant="secondary" onClick={() => setAddingProvider((v) => !v)}>
+          <Plus size={14} />
+          添加服务商
+        </Button>
+      </div>
+
       <Alert>{catalogError}</Alert>
-      <hr className="settings-divider" />
-      {providers.length === 0 ? (
-        <EmptyState title="尚未配置提供商">
-          请先在「提供商」中添加并启用至少一个 API 连接。
+
+      {addingProvider && (
+        <div className="inline-drawer is-root">
+          <ProviderEditor
+            presets={presets}
+            onSaved={(saved) => {
+              onProviderSaved(saved);
+              setAddingProvider(false);
+            }}
+            onCancel={() => setAddingProvider(false)}
+            onDirtyChange={(dirty) => markDirty("new-provider", dirty)}
+          />
+        </div>
+      )}
+
+      {providers.length === 0 && !addingProvider ? (
+        <EmptyState title="尚未接入模型服务">
+          点击右上角「添加服务商」接入 DeepSeek、OpenAI 或其他兼容接口，即可开始使用 AI 助手。
         </EmptyState>
       ) : (
-        <div className="settings-sections">
-          {providers.map((provider, index) => (
-            <div key={provider.id}>
-              {index > 0 && <hr className="settings-divider" />}
-              <ProviderModelsBlock
-                provider={provider}
-                models={models.filter((item) => item.provider_id === provider.id)}
-                catalogStatus={catalogStatus}
-                catalogBusy={catalogBusy}
-                onRefreshCatalog={refreshCatalog}
-                onReloadModels={onReloadModels}
-                onSaved={onModelSaved}
-                onDeleted={onModelDeleted}
-              />
-            </div>
-          ))}
-        </div>
+        providers.map((provider) => (
+          <ProviderModelsBlock
+            key={provider.id}
+            provider={provider}
+            presets={presets}
+            models={models.filter((item) => item.provider_id === provider.id)}
+            catalogStatus={catalogStatus}
+            catalogBusy={catalogBusy}
+            onRefreshCatalog={refreshCatalog}
+            onReloadModels={onReloadModels}
+            onProviderSaved={onProviderSaved}
+            onDeleteProvider={() => onDeleteProvider(provider)}
+            onSaved={onModelSaved}
+            onDeleted={onModelDeleted}
+            onDirtyChange={(dirty) => markDirty(`provider-${provider.id}`, dirty)}
+          />
+        ))
       )}
     </div>
   );
@@ -952,112 +1140,142 @@ function ModelsSection({
 function DefaultModelsBlock({
   initial,
   models,
+  providers,
   onSaved,
 }: {
   initial: GlobalSettings;
   models: Model[];
+  providers: Provider[];
   onSaved: (settings: GlobalSettings) => void;
 }) {
   const [primary, setPrimary] = useState(initial.default_model_id ?? "none");
   const [background, setBackground] = useState(initial.background_model_id ?? "none");
-  const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedToast, setSavedToast] = useState(false);
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
-  const isDirty =
-    primary !== (initial.default_model_id ?? "none") ||
-    background !== (initial.background_model_id ?? "none");
+  useEffect(() => {
+    setPrimary(initial.default_model_id ?? "none");
+    setBackground(initial.background_model_id ?? "none");
+  }, [initial.default_model_id, initial.background_model_id]);
 
-  const options = [
-    { value: "none", label: "未设置" },
-    ...models.map((model) => ({ value: model.id, label: model.display_name || model.model_id })),
-  ];
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
+  const options = useMemo(
+    () => [
+      { value: "none", label: "未设置" },
+      ...models.map((model) => ({ value: model.id, label: modelLabel(model, providers) })),
+    ],
+    [models, providers],
+  );
+
+  async function persist(nextPrimary: string, nextBackground: string) {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
+    setSavedToast(false);
+    setPrimary(nextPrimary);
+    setBackground(nextBackground);
     setError("");
-    setSavedNotice(false);
     try {
       const result = await request("/settings", settingsSchema, {
         method: "PATCH",
         body: {
-          default_model_id: primary === "none" ? null : primary,
-          background_model_id: background === "none" ? null : background,
-          global_rules_markdown: initial.global_rules_markdown,
+          default_model_id: nextPrimary === "none" ? null : nextPrimary,
+          background_model_id: nextBackground === "none" ? null : nextBackground,
         },
       });
-      setSavedNotice(true);
       onSaved(result);
+      setSavedToast(true);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setSavedToast(false), 1800);
     } catch (failure) {
+      setPrimary(initial.default_model_id ?? "none");
+      setBackground(initial.background_model_id ?? "none");
       setError(errorText(failure));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
 
   return (
-    <form className="settings-block" onSubmit={(event) => void save(event)}>
-      <div className="settings-section-bar">
+    <section>
+      <div className="settings-sec-head">
         <div>
-          <h3>默认模型</h3>
-          <p className="muted">主写作模型用于对话与创作；后台模型用于生成标题与压缩上下文。</p>
+          <h3 className="settings-sec-title">默认模型</h3>
+          <p className="settings-sec-sub">
+            主写作模型用于对话与创作；后台轻量模型用于生成标题与压缩上下文，选择即自动生效。
+          </p>
         </div>
-        <div className="row">
-          {savedNotice && !isDirty && <Badge tone="success">已保存</Badge>}
-          <Button type="submit" variant="primary" disabled={saving || !isDirty}>
-            {saving ? "保存中…" : "保存"}
-          </Button>
-        </div>
+        {savedToast && (
+          <span className="settings-toast" role="status">
+            <Check size={13} />
+            已保存
+          </span>
+        )}
       </div>
-      <div className="settings-defaults-bar">
+      <div className="settings-grid-2">
         <Select
           label="主写作模型"
           value={primary}
-          onChange={(v) => {
-            setPrimary(v);
-            setSavedNotice(false);
-          }}
+          onChange={(v) => void persist(v, background)}
+          disabled={saving}
           options={options}
         />
         <Select
           label="后台轻量模型"
           value={background}
-          onChange={(v) => {
-            setBackground(v);
-            setSavedNotice(false);
-          }}
+          onChange={(v) => void persist(primary, v)}
+          disabled={saving}
           options={options}
         />
       </div>
       {((primary !== "none" && !models.some((model) => model.id === primary)) ||
         (background !== "none" && !models.some((model) => model.id === background))) && (
-        <Alert>所选默认模型已停用或删除，请重新选择。</Alert>
+        <div className="settings-notice">
+          <Alert>所选默认模型已停用或删除，请重新选择。</Alert>
+        </div>
       )}
       <Alert>{error}</Alert>
-    </form>
+    </section>
   );
 }
 
 function ProviderModelsBlock({
   provider,
+  presets,
   models,
   catalogStatus,
   catalogBusy,
   onRefreshCatalog,
   onReloadModels,
+  onProviderSaved,
+  onDeleteProvider,
   onSaved,
   onDeleted,
+  onDirtyChange,
 }: {
   provider: Provider;
+  presets: Preset[];
   models: Model[];
   catalogStatus: CatalogStatus | null;
   catalogBusy: boolean;
   onRefreshCatalog: () => Promise<CatalogStatus | null>;
   onReloadModels: () => Promise<void>;
+  onProviderSaved: (provider: Provider) => void;
+  onDeleteProvider: () => void;
   onSaved: (model: Model) => void;
   onDeleted: (id: string) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
+  const [configOpen, setConfigOpen] = useState(false);
   const [editing, setEditing] = useState<Model | "new" | null>(null);
   const [deleting, setDeleting] = useState<Model | null>(null);
   const [discovered, setDiscovered] = useState<Discovered[] | null>(null);
@@ -1065,6 +1283,26 @@ function ProviderModelsBlock({
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [configDirty, setConfigDirty] = useState(false);
+  const [modelDirty, setModelDirty] = useState(false);
+
+  useDirtyStatus(configDirty || modelDirty, onDirtyChange);
+
+  async function toggleProviderEnabled() {
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await request(`/providers/${provider.id}`, providerSchema, {
+        method: "PATCH",
+        body: { enabled: !provider.enabled },
+      });
+      onProviderSaved(updated);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function discover() {
     setBusy(true);
@@ -1190,69 +1428,143 @@ function ProviderModelsBlock({
   }, [discovered, discoverFilter]);
 
   return (
-    <section className="settings-block">
-      <div className="settings-section-bar">
-        <div className="row">
-          <span
-            className={`provider-dot ${provider.enabled ? "" : "is-disabled"}`}
-            aria-hidden="true"
-          />
-          <h3>{provider.name}</h3>
-          {!provider.enabled && <span className="muted">· 已停用</span>}
+    <section className={`provider-section ${provider.enabled ? "" : "is-disabled"}`}>
+      <div className="provider-head">
+        <div className="provider-head-left">
+          <button
+            type="button"
+            className={`status-circle-btn ${provider.enabled ? "is-enabled" : ""}`}
+            disabled={busy}
+            title={provider.enabled ? "已启用，点击停用服务商" : "已停用，点击启用服务商"}
+            aria-label={`${provider.enabled ? "停用" : "启用"} ${provider.name}`}
+            onClick={() => void toggleProviderEnabled()}
+          >
+            {provider.enabled ? <CheckCircle2 size={16} /> : <Circle size={16} />}
+          </button>
+          <span className="provider-name">{provider.name}</span>
+          {provider.api_key_configured && (
+            <span className="provider-key-mono">{provider.api_key_preview || "已配置密钥"}</span>
+          )}
         </div>
-        <div className="row">
-          <Button disabled={busy} onClick={() => void discover()}>
-            <RefreshCw size={14} />
+        <div className="provider-head-actions">
+          <Button type="button" variant="link" disabled={busy} onClick={() => void discover()}>
+            <RefreshCw size={12} className="spin-icon" />
             发现模型
           </Button>
-          <Button onClick={() => setEditing("new")}>
-            <Plus size={14} />
-            手动添加
+          <Button
+            type="button"
+            variant="link"
+            className={`${editing === "new" ? "is-active" : ""}`}
+            onClick={() => setEditing((cur) => (cur === "new" ? null : "new"))}
+          >
+            <Plus size={13} />
+            添加
+          </Button>
+          <Button
+            type="button"
+            variant="link"
+            className={`${configOpen ? "is-active" : ""}`}
+            onClick={() => setConfigOpen((v) => !v)}
+          >
+            配置
+          </Button>
+          <Button
+            type="button"
+            variant="icon"
+            tone="danger"
+            title="删除服务商"
+            aria-label={`删除服务商 ${provider.name}`}
+            disabled={busy}
+            onClick={onDeleteProvider}
+          >
+            <Trash2 size={14} />
           </Button>
         </div>
       </div>
 
-      <Alert>{error}</Alert>
+      {configOpen && (
+        <div className="inline-drawer">
+          <ProviderEditor
+            key={provider.id}
+            provider={provider}
+            presets={presets}
+            onSaved={(saved) => {
+              onProviderSaved(saved);
+              setConfigOpen(false);
+            }}
+            onCancel={() => setConfigOpen(false)}
+            onDirtyChange={setConfigDirty}
+          />
+        </div>
+      )}
 
-      {models.length === 0 ? (
-        <p className="muted">尚未导入模型，点击右上角「发现模型」或「手动添加」。</p>
-      ) : (
-        <div className="flat-list">
-          {models.map((model) => {
-            const shownProtocol = model.effective_protocol_override ?? model.protocol_override;
+      {error && <Alert>{error}</Alert>}
+
+      <div className="provider-models-list">
+        {editing === "new" && (
+          <div className="inline-drawer">
+            <ModelEditor
+              onDirtyChange={setModelDirty}
+              providerId={provider.id}
+              providerPreset={provider.preset}
+              catalogCached={Boolean(catalogStatus?.cached)}
+              onSaved={(model) => {
+                onSaved(model);
+                setEditing(null);
+              }}
+              onCancel={() => setEditing(null)}
+            />
+          </div>
+        )}
+
+        {models.length === 0 && editing !== "new" ? (
+          <p className="flat-row-desc settings-model-empty">
+            尚未导入模型，点击右侧「发现模型」或「添加」。
+          </p>
+        ) : (
+          models.map((model) => {
             const shownContext = model.effective_context_window ?? model.context_window;
+            const isEditingThis = editing !== null && editing !== "new" && editing.id === model.id;
             return (
-              <div className="flat-list-group" key={model.id}>
-                <div className="flat-list-row">
-                  <div className="flat-list-main">
-                    <div className="row">
-                      <strong>{model.display_name || model.model_id}</strong>
-                      {shownProtocol && <Badge>{shownProtocol}</Badge>}
+              <div key={model.id}>
+                <div className={`model-row-a ${model.enabled ? "" : "is-disabled"}`}>
+                  <button
+                    type="button"
+                    className={`status-circle-btn ${model.enabled ? "is-enabled" : ""}`}
+                    disabled={busy}
+                    title={model.enabled ? "已启用，点击停用" : "已停用，点击启用"}
+                    aria-label={`${model.enabled ? "停用" : "启用"} ${model.display_name || model.model_id}`}
+                    onClick={() => void toggleModelEnabled(model, !model.enabled)}
+                  >
+                    {model.enabled ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+                  </button>
+                  <div className="model-row-a-main">
+                    <span className="model-row-a-name">{model.display_name || model.model_id}</span>
+                    <div className="model-row-a-meta">
+                      <span>{model.model_id}</span>
+                      {shownContext && (
+                        <>
+                          <span>·</span>
+                          <span>上下文 {formatCompactTokens(shownContext)}</span>
+                        </>
+                      )}
                     </div>
-                    <span className="muted">
-                      {model.model_id}
-                      {shownContext ? ` · ${shownContext.toLocaleString()} ctx` : ""}
-                    </span>
                   </div>
-                  <div className="row">
-                    <Switch
-                      checked={model.enabled}
-                      disabled={busy}
-                      label={`${model.enabled ? "停用" : "启用"} ${model.display_name || model.model_id}`}
-                      onCheckedChange={(checked) => void toggleModelEnabled(model, checked)}
-                    />
+                  <div className="model-row-a-actions">
                     <Button
-                      variant="ghost"
-                      className="icon-control"
+                      type="button"
+                      variant="icon"
+                      tone="accent"
                       title="编辑模型"
                       aria-label={`编辑模型 ${model.model_id}`}
-                      onClick={() => setEditing(model)}
+                      onClick={() => setEditing(isEditingThis ? null : model)}
                     >
                       <Pencil size={14} />
                     </Button>
                     <Button
-                      variant="ghost"
-                      className="icon-control"
+                      type="button"
+                      variant="icon"
+                      tone="danger"
                       title="删除模型"
                       aria-label={`删除模型 ${model.model_id}`}
                       onClick={() => setDeleting(model)}
@@ -1261,6 +1573,22 @@ function ProviderModelsBlock({
                     </Button>
                   </div>
                 </div>
+                {isEditingThis && (
+                  <div className="inline-drawer">
+                    <ModelEditor
+                      onDirtyChange={setModelDirty}
+                      providerId={provider.id}
+                      providerPreset={provider.preset}
+                      catalogCached={Boolean(catalogStatus?.cached)}
+                      initial={model}
+                      onSaved={(saved) => {
+                        onSaved(saved);
+                        setEditing(null);
+                      }}
+                      onCancel={() => setEditing(null)}
+                    />
+                  </div>
+                )}
                 {model.pending_changes.length > 0 && (
                   <div className="model-upstream-changes">
                     {model.pending_changes.map((change) => (
@@ -1269,18 +1597,20 @@ function ProviderModelsBlock({
                           {formatParamField(change.field)}：
                           {formatUpstreamSource(change.upstream_source)}
                           已更新为 {formatParamValue(change.field, change.upstream_value)}
-                          （当前手填 {formatParamValue(change.field, change.user_value)}）
+                          （当前 {formatParamValue(change.field, change.user_value)}）
                         </span>
-                        <div className="row">
+                        <div className="settings-actions">
                           <Button
-                            variant="ghost"
+                            type="button"
+                            variant="link"
                             disabled={busy}
                             onClick={() => void resolveChange(model, change, "accept")}
                           >
                             采用最新
                           </Button>
                           <Button
-                            variant="ghost"
+                            type="button"
+                            variant="link"
                             disabled={busy}
                             onClick={() => void resolveChange(model, change, "keep")}
                           >
@@ -1293,9 +1623,9 @@ function ProviderModelsBlock({
                 )}
               </div>
             );
-          })}
-        </div>
-      )}
+          })
+        )}
+      </div>
 
       <Dialog
         open={discovered !== null}
@@ -1303,17 +1633,19 @@ function ProviderModelsBlock({
           if (!value && !busy) setDiscovered(null);
         }}
         title={`发现模型 · ${provider.name}`}
+        className="discover-dialog"
       >
-        <div className="stack">
+        <div className="settings-stack">
           {catalogStatus && (!catalogStatus.cached || catalogStatus.stale) && (
-            <div className="discovery-catalog-hint">
-              <span>
+            <div className="row spread">
+              <span className="flat-row-desc">
                 {!catalogStatus.cached
-                  ? "同步模型元信息缓存后，可自动预填上下文窗口与推荐协议。"
-                  : "本地模型元信息缓存已过期，建议更新后再导入。"}
+                  ? "同步模型目录后，可自动预填上下文长度与协议。"
+                  : "本地模型目录已过期，建议更新后再导入。"}
               </span>
               <Button
-                variant="ghost"
+                type="button"
+                variant="link"
                 disabled={busy || catalogBusy}
                 onClick={() => {
                   void onRefreshCatalog().then((next) => {
@@ -1321,7 +1653,7 @@ function ProviderModelsBlock({
                   });
                 }}
               >
-                <RefreshCw size={12} />
+                <RefreshCw size={12} className="spin-icon" />
                 {catalogBusy ? "更新中…" : catalogStatus.cached ? "更新并刷新" : "立即同步"}
               </Button>
             </div>
@@ -1333,10 +1665,11 @@ function ProviderModelsBlock({
             onChange={(event) => setDiscoverFilter(event.target.value)}
           />
           <div className="row spread">
-            <span className="muted">共发现 {discovered?.length ?? 0} 个模型</span>
-            <div className="row">
+            <span className="flat-row-desc">共发现 {discovered?.length ?? 0} 个模型</span>
+            <div className="settings-actions">
               <Button
-                variant="ghost"
+                type="button"
+                variant="link"
                 disabled={busy || !discovered}
                 onClick={() =>
                   setSelected(
@@ -1352,60 +1685,57 @@ function ProviderModelsBlock({
               >
                 全选新模型
               </Button>
-              <Button variant="ghost" disabled={busy} onClick={() => setSelected([])}>
+              <Button
+                type="button"
+                variant="link"
+                disabled={busy || selected.length === 0}
+                onClick={() => setSelected([])}
+              >
                 清空
               </Button>
             </div>
           </div>
-          <div className="discovery-modal-list">
+          <div className="discover-list">
             {filteredDiscovered.map((model) => {
               const exists = models.some((item) => item.model_id === model.model_id);
               const checked = selected.includes(model.model_id);
               const metaParts = [model.model_id];
               if (model.context_window) {
-                metaParts.push(`${formatCompactTokens(model.context_window)} ctx`);
+                metaParts.push(`${formatCompactTokens(model.context_window)} 上下文`);
               }
               if (model.max_output_tokens) {
-                metaParts.push(`${formatCompactTokens(model.max_output_tokens)} out`);
-              }
-              if (model.catalog_match === "cross_provider" && model.catalog_provider) {
-                metaParts.push(
-                  `参考 ${model.catalog_provider}${model.catalog_stale ? "（缓存已过期）" : ""}`,
-                );
-              } else if (model.catalog_match === "provider" && model.catalog_stale) {
-                metaParts.push("缓存已过期");
+                metaParts.push(`${formatCompactTokens(model.max_output_tokens)} 输出`);
               }
               return (
-                <button
-                  type="button"
+                <label
                   key={model.model_id}
-                  disabled={exists || !model.supported || busy}
-                  className={`discovery-pick-item ${checked ? "is-checked" : ""}`}
+                  className={`discover-row ${exists || !model.supported ? "is-disabled" : ""}`}
                   title={!model.supported ? model.unsupported_reason || "不支持接入" : undefined}
-                  onClick={() =>
-                    setSelected((items) =>
-                      items.includes(model.model_id)
-                        ? items.filter((item) => item !== model.model_id)
-                        : [...items, model.model_id],
-                    )
-                  }
                 >
-                  <span className="discovery-check" aria-hidden="true">
-                    {exists || checked ? <Check size={13} /> : null}
-                  </span>
-                  <div className="discovery-pick-text">
-                    <strong>{model.display_name || model.model_id}</strong>
-                    <span>{metaParts.join(" · ")}</span>
+                  <input
+                    type="checkbox"
+                    checked={exists || checked}
+                    disabled={exists || !model.supported || busy}
+                    onChange={() =>
+                      setSelected((items) =>
+                        items.includes(model.model_id)
+                          ? items.filter((item) => item !== model.model_id)
+                          : [...items, model.model_id],
+                      )
+                    }
+                  />
+                  <div className="discover-row-main">
+                    <span>{model.display_name || model.model_id}</span>
+                    <span className="discover-row-meta">{metaParts.join(" · ")}</span>
                   </div>
-                  <div className="discovery-pick-badges">
-                    {model.recommended_protocol && <Badge>{model.recommended_protocol}</Badge>}
-                    {!model.supported && <Badge tone="warning">不支持接入</Badge>}
-                    {exists && <Badge>已导入</Badge>}
-                  </div>
-                </button>
+                  {!model.supported && <Badge tone="warning">不支持</Badge>}
+                  {exists && <Badge>已导入</Badge>}
+                </label>
               );
             })}
-            {filteredDiscovered.length === 0 && <p className="muted">没有匹配的模型</p>}
+            {filteredDiscovered.length === 0 && (
+              <p className="flat-row-desc settings-empty">没有匹配的模型</p>
+            )}
           </div>
           <div className="dialog-actions">
             <Button disabled={busy} onClick={() => setDiscovered(null)}>
@@ -1420,29 +1750,6 @@ function ProviderModelsBlock({
             </Button>
           </div>
         </div>
-      </Dialog>
-
-      <Dialog
-        open={editing !== null}
-        onOpenChange={(value) => {
-          if (!value) setEditing(null);
-        }}
-        title={editing === "new" ? "添加模型" : "编辑模型"}
-        className="model-dialog"
-      >
-        {editing !== null && (
-          <ModelEditor
-            providerId={provider.id}
-            providerPreset={provider.preset}
-            catalogCached={Boolean(catalogStatus?.cached)}
-            initial={editing === "new" ? undefined : editing}
-            onSaved={(model) => {
-              onSaved(model);
-              setEditing(null);
-            }}
-            onCancel={() => setEditing(null)}
-          />
-        )}
       </Dialog>
 
       <Dialog
@@ -1479,6 +1786,7 @@ function ModelEditor({
   initial,
   onSaved,
   onCancel,
+  onDirtyChange,
 }: {
   providerId: string;
   providerPreset: string;
@@ -1486,6 +1794,7 @@ function ModelEditor({
   initial?: Model;
   onSaved: (model: Model) => void;
   onCancel: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [modelId, setModelId] = useState(initial?.model_id ?? "");
   const [displayName, setDisplayName] = useState(initial?.display_name ?? "");
@@ -1504,6 +1813,15 @@ function ModelEditor({
   const [lookupNote, setLookupNote] = useState("");
   const [error, setError] = useState("");
 
+  const dirty =
+    modelId !== (initial?.model_id ?? "") ||
+    displayName !== (initial?.display_name ?? "") ||
+    protocol !== initialProtocol ||
+    context !== (initial?.context_window?.toString() ?? "") ||
+    output !== (initial?.max_output_tokens?.toString() ?? "") ||
+    enabled !== (initial?.enabled ?? true);
+  useDirtyStatus(dirty, onDirtyChange);
+
   async function fillFromCatalog() {
     const trimmed = modelId.trim();
     if (!trimmed || lookupBusy) return;
@@ -1520,21 +1838,13 @@ function ModelEditor({
       );
       if (modelIdRef.current.trim() !== trimmed) return;
       if (!result.found) {
-        setLookupNote("本地缓存未收录此型号，可手动填写或先更新目录。");
+        setLookupNote("目录未收录此型号，可手动填写参数。");
         return;
       }
       if (result.display_name)
         setDisplayName((current) => (current.trim() ? current : result.display_name));
       setCatalogSuggestion(result);
-      const sourceLabel =
-        result.match_scope === "cross_provider"
-          ? `（跨提供商参考：${result.source_provider ?? "目录"}，未覆盖协议）`
-          : result.source_provider
-            ? `（来源：${result.source_provider}）`
-            : "";
-      setLookupNote(
-        `已读取缓存参数，留空的数字与自动协议随来源更新${sourceLabel}${result.stale ? "，缓存已过期建议更新" : ""}。`,
-      );
+      setLookupNote("已匹配目录参数，留空字段将自动采用推荐值。");
     } catch (failure) {
       setLookupNote(errorText(failure));
     } finally {
@@ -1579,7 +1889,7 @@ function ModelEditor({
     } catch (failure) {
       setError(
         failure instanceof z.ZodError
-          ? "上下文与输出上限应为正整数，或留空自动采用来源值。"
+          ? "上下文与输出上限应为正整数，或留空自动采用推荐值。"
           : errorText(failure),
       );
     } finally {
@@ -1588,93 +1898,107 @@ function ModelEditor({
   }
 
   return (
-    <form className="model-form" onSubmit={(event) => void save(event)}>
-      <div className="stack model-form-scroll">
-        <div className="model-id-row">
-          <Input
-            label="模型 ID"
-            value={modelId}
-            disabled={!!initial}
-            onChange={(event) => {
-              modelIdRef.current = event.target.value;
-              setCatalogSuggestion(null);
-              setModelId(event.target.value);
-              setLookupNote("");
-            }}
-            required
-          />
-          {catalogCached && (
-            <Button
-              disabled={busy || lookupBusy || !modelId.trim()}
-              onClick={() => void fillFromCatalog()}
-            >
-              {lookupBusy ? "查询中…" : "从缓存补全"}
-            </Button>
-          )}
-        </div>
-        {lookupNote && <p className="muted">{lookupNote}</p>}
+    <form className="settings-stack" onSubmit={(event) => void save(event)}>
+      <div className="settings-grid-2">
+        <Field label="模型 ID" htmlFor={`model-id-${initial?.id ?? "new"}`}>
+          <div className="model-id-row">
+            <Input
+              id={`model-id-${initial?.id ?? "new"}`}
+              value={modelId}
+              disabled={busy || Boolean(initial)}
+              onChange={(event) => {
+                modelIdRef.current = event.target.value;
+                setCatalogSuggestion(null);
+                setModelId(event.target.value);
+                setLookupNote("");
+              }}
+              required
+              placeholder="例如：deepseek-chat"
+            />
+            {catalogCached && !initial && (
+              <Button
+                type="button"
+                variant="link"
+                disabled={busy || lookupBusy || !modelId.trim()}
+                onClick={() => void fillFromCatalog()}
+              >
+                {lookupBusy ? "匹配中…" : "自动匹配"}
+              </Button>
+            )}
+          </div>
+        </Field>
         <Input
+          disabled={busy}
           label="显示名称"
+          id={`model-name-${initial?.id ?? "new"}`}
           value={displayName}
           onChange={(event) => setDisplayName(event.target.value)}
+          placeholder="留空则显示模型 ID"
         />
-        <Select
-          label="单模型协议覆盖"
-          value={protocol}
-          onChange={(value) => {
-            setProtocol(value);
-          }}
-          options={[
-            {
-              value: "auto",
-              label:
-                initial?.upstream_protocol || catalogSuggestion?.recommended_protocol
-                  ? `自动（${initial?.upstream_protocol ?? catalogSuggestion?.recommended_protocol}）`
-                  : "自动选择协议",
-            },
-            { value: "inherit", label: "继承提供商默认协议" },
-            ...protocols,
-          ]}
-        />
-        <div className="settings-grid-2">
-          <Input
-            label="上下文窗口（可选）"
-            type="number"
-            min={1}
-            step={1}
-            placeholder={
-              initial?.upstream_context_window || catalogSuggestion?.context_window
-                ? `自动：${initial?.upstream_context_window ?? catalogSuggestion?.context_window}`
-                : "自动"
-            }
-            value={context}
-            onChange={(event) => setContext(event.target.value)}
-          />
-          <Input
-            label="最大输出 tokens（可选）"
-            type="number"
-            min={1}
-            step={1}
-            placeholder={
-              initial?.upstream_max_output_tokens || catalogSuggestion?.max_output_tokens
-                ? `自动：${initial?.upstream_max_output_tokens ?? catalogSuggestion?.max_output_tokens}`
-                : "自动"
-            }
-            value={output}
-            onChange={(event) => setOutput(event.target.value)}
-          />
-        </div>
-        <div className="switch-row">
-          <span>启用此模型</span>
-          <Switch checked={enabled} label="启用此模型" onCheckedChange={setEnabled} />
-        </div>
-        <Alert>{error}</Alert>
       </div>
-      <div className="dialog-actions model-form-footer">
+
+      {lookupNote && <p className="flat-row-desc">{lookupNote}</p>}
+
+      <div className="settings-grid-2">
+        <Input
+          disabled={busy}
+          label="上下文窗口（可选）"
+          type="number"
+          min={1}
+          step={1}
+          placeholder={
+            initial?.upstream_context_window || catalogSuggestion?.context_window
+              ? `自动：${initial?.upstream_context_window ?? catalogSuggestion?.context_window}`
+              : "自动"
+          }
+          value={context}
+          onChange={(event) => setContext(event.target.value)}
+        />
+        <Input
+          disabled={busy}
+          label="最大输出 tokens（可选）"
+          type="number"
+          min={1}
+          step={1}
+          placeholder={
+            initial?.upstream_max_output_tokens || catalogSuggestion?.max_output_tokens
+              ? `自动：${initial?.upstream_max_output_tokens ?? catalogSuggestion?.max_output_tokens}`
+              : "自动"
+          }
+          value={output}
+          onChange={(event) => setOutput(event.target.value)}
+        />
+      </div>
+
+      <Select
+        disabled={busy}
+        label="接口协议"
+        value={protocol}
+        onChange={setProtocol}
+        options={[
+          {
+            value: "auto",
+            label:
+              initial?.upstream_protocol || catalogSuggestion?.recommended_protocol
+                ? `自动（${initial?.upstream_protocol ?? catalogSuggestion?.recommended_protocol}）`
+                : "自动识别",
+          },
+          { value: "inherit", label: "继承服务商默认协议" },
+          ...protocols,
+        ]}
+      />
+
+      <div className="switch-row">
+        <span>启用此模型</span>
+        <Switch disabled={busy} checked={enabled} label="启用此模型" onCheckedChange={setEnabled} />
+      </div>
+
+      <Alert>{error}</Alert>
+      <div className="dialog-actions">
         <Button disabled={busy} onClick={onCancel}>
           取消
         </Button>
-        <Button type="submit" variant="primary" disabled={busy}>
+        <Button type="submit" variant="primary" disabled={busy || lookupBusy}>
           {busy ? "保存中…" : "保存模型"}
         </Button>
       </div>
@@ -1684,37 +2008,21 @@ function ModelEditor({
 
 function RulesSection({
   settings,
-  activeBook,
-  books,
   onSettingsSaved,
-  onBookSaved,
+  onDirtyChange,
 }: {
   settings: GlobalSettings;
-  activeBook: Book | null;
-  books: Book[];
   onSettingsSaved: (settings: GlobalSettings) => void;
-  onBookSaved: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [globalRules, setGlobalRules] = useState(settings.global_rules_markdown);
   const [savingGlobal, setSavingGlobal] = useState(false);
   const [savedGlobal, setSavedGlobal] = useState(false);
   const [globalError, setGlobalError] = useState("");
 
-  const [bookId, setBookId] = useState(activeBook?.id ?? books[0]?.id ?? "");
-  const currentBook = books.find((item) => item.id === bookId) ?? activeBook ?? books[0] ?? null;
-  const [bookRules, setBookRules] = useState(currentBook?.rules_markdown ?? "");
-  const [savingBook, setSavingBook] = useState(false);
-  const [savedBook, setSavedBook] = useState(false);
-  const [bookError, setBookError] = useState("");
-
-  useEffect(() => {
-    if (!currentBook) return;
-    setBookRules(currentBook.rules_markdown);
-    setSavedBook(false);
-  }, [currentBook]);
-
   const globalDirty = globalRules !== settings.global_rules_markdown;
-  const bookDirty = Boolean(currentBook && bookRules !== currentBook.rules_markdown);
+
+  useDirtyStatus(globalDirty, onDirtyChange);
 
   async function saveGlobalRules(event: FormEvent) {
     event.preventDefault();
@@ -1725,8 +2033,6 @@ function RulesSection({
       const result = await request("/settings", settingsSchema, {
         method: "PATCH",
         body: {
-          default_model_id: settings.default_model_id,
-          background_model_id: settings.background_model_id,
           global_rules_markdown: globalRules,
         },
       });
@@ -1739,110 +2045,45 @@ function RulesSection({
     }
   }
 
-  async function saveBookRules(event: FormEvent) {
-    event.preventDefault();
-    if (!currentBook) return;
-    setSavingBook(true);
-    setBookError("");
-    setSavedBook(false);
-    try {
-      await request(`/books/${currentBook.id}`, bookSchema, {
-        method: "PATCH",
-        body: { rules_markdown: bookRules },
-      });
-      setSavedBook(true);
-      onBookSaved();
-    } catch (failure) {
-      setBookError(errorText(failure));
-    } finally {
-      setSavingBook(false);
-    }
-  }
-
   return (
-    <div className="settings-sections">
-      <form className="settings-block" onSubmit={(event) => void saveGlobalRules(event)}>
-        <div className="settings-section-bar">
-          <div>
-            <h3>全局写作规则</h3>
-            <p className="muted">对所有作品生效，用于约定个人文风偏好、忌用表达或通用叙事习惯。</p>
-          </div>
-          <div className="row">
-            {savedGlobal && !globalDirty && <Badge tone="success">已保存</Badge>}
-            <Button type="submit" variant="primary" disabled={savingGlobal || !globalDirty}>
-              {savingGlobal ? "保存中…" : "保存"}
-            </Button>
-          </div>
+    <form className="settings-measure" onSubmit={(event) => void saveGlobalRules(event)}>
+      <div className="settings-sec-head">
+        <div>
+          <h3 className="settings-sec-title">全局写作规则</h3>
+          <p className="settings-sec-sub">对所有作品生效，作为 AI 对话与创作的基础约束。</p>
         </div>
-        <Textarea
-          aria-label="全局写作规则"
-          rows={6}
-          value={globalRules}
-          onChange={(event) => {
-            setGlobalRules(event.target.value);
-            setSavedGlobal(false);
-          }}
-          placeholder="记录个人文风偏好、忌用表达或通用叙事约束…"
-        />
-        <Alert>{globalError}</Alert>
-      </form>
-
-      <hr className="settings-divider" />
-
-      <form className="settings-block" onSubmit={(event) => void saveBookRules(event)}>
-        <div className="settings-section-bar">
-          <div>
-            <h3>单书写作规则</h3>
-            <p className="muted">仅对选中的作品生效，用于补充人称视角、时代口吻或本书特殊禁忌。</p>
-          </div>
-          <div className="row">
-            {books.length > 0 && currentBook && (
-              <div className="settings-book-picker">
-                <Select
-                  label="目标作品"
-                  compact
-                  value={currentBook.id}
-                  onChange={(value) => {
-                    setBookId(value);
-                    const picked = books.find((item) => item.id === value);
-                    if (picked) setBookRules(picked.rules_markdown);
-                    setSavedBook(false);
-                  }}
-                  options={books.map((item) => ({ value: item.id, label: item.title }))}
-                />
-              </div>
-            )}
-            {savedBook && !bookDirty && <Badge tone="success">已保存</Badge>}
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={savingBook || !currentBook || !bookDirty}
-            >
-              {savingBook ? "保存中…" : "保存"}
-            </Button>
-          </div>
-        </div>
-        {currentBook ? (
-          <Textarea
-            aria-label="单书写作规则"
-            rows={6}
-            value={bookRules}
-            onChange={(event) => {
-              setBookRules(event.target.value);
-              setSavedBook(false);
-            }}
-            placeholder="记录本书专属的人称视角、时代口吻或特殊禁忌…"
-          />
-        ) : (
-          <p className="muted">暂无作品，请先在书架新建作品。</p>
-        )}
-        <Alert>{bookError}</Alert>
-      </form>
-    </div>
+        <Button type="submit" variant="primary" disabled={savingGlobal || !globalDirty}>
+          {savingGlobal ? "保存中…" : savedGlobal && !globalDirty ? "已保存" : "保存"}
+        </Button>
+      </div>
+      <Textarea
+        aria-label="全局写作规则"
+        baseline="prose"
+        rows={11}
+        value={globalRules}
+        onChange={(event) => {
+          setGlobalRules(event.target.value);
+          setSavedGlobal(false);
+        }}
+        placeholder="记录个人文风偏好、忌用表达或通用叙事约束…"
+      />
+      <p className="settings-footer-hint">
+        单部作品的专属规则可在作品左上角「书名 ▾ → 本书写作规则」中编辑。
+      </p>
+      <Alert>{globalError}</Alert>
+    </form>
   );
 }
 
-function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => void }) {
+function PromptEditor({
+  initial,
+  onSaved,
+  onDirtyChange,
+}: {
+  initial: Prompt[];
+  onSaved: (next: Prompt[]) => void;
+  onDirtyChange: (dirty: boolean) => void;
+}) {
   const [mode, setMode] = useState<"discuss" | "write" | "review">("discuss");
   const [prompts, setPrompts] = useState(initial);
   const [savedSnapshot, setSavedSnapshot] = useState<Record<string, string>>(() =>
@@ -1855,23 +2096,57 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
 
   const current = prompts.find((item) => item.mode === mode);
   const activeMeta = modeMeta.find((item) => item.value === mode) ?? modeMeta[0];
-  const isDirty = Boolean(current && current.markdown !== (savedSnapshot[mode] ?? ""));
+  const dirtyModes = prompts.filter((item) => item.markdown !== (savedSnapshot[item.mode] ?? ""));
+  const anyDirty = dirtyModes.length > 0;
+  const currentIsDefault = Boolean(current && current.markdown === current.default_markdown);
 
-  async function save(restore: boolean) {
+  useDirtyStatus(anyDirty, onDirtyChange);
+
+  async function saveAllDirty() {
+    if (dirtyModes.length === 0) return;
+    setBusy(true);
+    setError("");
+    setSavedNotice(false);
+    try {
+      let nextPrompts = [...prompts];
+      const nextSnapshot = { ...savedSnapshot };
+      for (const item of dirtyModes) {
+        const saved = await request(`/settings/prompts/${item.mode}`, promptSchema, {
+          method: "PUT",
+          body: { markdown: item.markdown },
+        });
+        nextPrompts = nextPrompts.map((p) => (p.mode === saved.mode ? saved : p));
+        nextSnapshot[saved.mode] = saved.markdown;
+        setPrompts([...nextPrompts]);
+        setSavedSnapshot({ ...nextSnapshot });
+        onSaved([...nextPrompts]);
+      }
+      setPrompts(nextPrompts);
+      setSavedSnapshot(nextSnapshot);
+      setSavedNotice(true);
+      onSaved(nextPrompts);
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreCurrent() {
     if (!current) return;
     setBusy(true);
     setError("");
     setSavedNotice(false);
     try {
       const saved = await request(`/settings/prompts/${current.mode}`, promptSchema, {
-        method: restore ? "DELETE" : "PUT",
-        ...(restore ? {} : { body: { markdown: current.markdown } }),
+        method: "DELETE",
       });
-      setPrompts((items) => items.map((item) => (item.mode === saved.mode ? saved : item)));
+      const nextPrompts = prompts.map((item) => (item.mode === saved.mode ? saved : item));
+      setPrompts(nextPrompts);
       setSavedSnapshot((prev) => ({ ...prev, [saved.mode]: saved.markdown }));
       setReset(false);
       setSavedNotice(true);
-      onSaved();
+      onSaved(nextPrompts);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -1881,16 +2156,21 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
 
   return (
     <form
-      className="settings-block prompts-editor-full"
+      className="settings-measure"
       onSubmit={(event) => {
         event.preventDefault();
-        void save(false);
+        void saveAllDirty();
       }}
     >
-      <div className="settings-section-bar">
+      <div className="settings-sec-head">
         <div className="segmented-tabs" role="tablist" aria-label="选择写作模式">
           {modeMeta.map((item) => {
-            const Icon = item.icon;
+            const promptItem = prompts.find((p) => p.mode === item.value);
+            const isCustomized = Boolean(
+              promptItem &&
+              (promptItem.markdown !== promptItem.default_markdown ||
+                promptItem.markdown !== (savedSnapshot[item.value] ?? "")),
+            );
             return (
               <button
                 key={item.value}
@@ -1904,30 +2184,38 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
                   setSavedNotice(false);
                 }}
               >
-                <Icon size={14} />
                 <span>{item.label}</span>
+                {isCustomized && (
+                  <span className="tab-modified-dot" title="已自定义" aria-label="已自定义" />
+                )}
               </button>
             );
           })}
         </div>
-        <div className="row">
-          {savedNotice && !isDirty && <Badge tone="success">已保存</Badge>}
-          <Button disabled={busy || !current} onClick={() => setReset(true)}>
-            <RotateCcw size={14} />
+        <div className="settings-actions">
+          <Button
+            type="button"
+            variant="link"
+            disabled={busy || !current || currentIsDefault}
+            onClick={() => setReset(true)}
+          >
+            <RotateCcw size={13} className="spin-icon" />
             恢复默认
           </Button>
-          <Button type="submit" variant="primary" disabled={busy || !current || !isDirty}>
-            {busy ? "保存中…" : "保存"}
+          <Button type="submit" variant="primary" disabled={busy || !anyDirty}>
+            {busy ? "保存中…" : savedNotice && !anyDirty ? "已保存" : "保存"}
           </Button>
         </div>
       </div>
 
-      <p className="muted">{activeMeta.toolsHint}</p>
+      <p className="flat-row-desc settings-description">{activeMeta.toolsHint}</p>
 
       {current && (
         <Textarea
-          aria-label={`${activeMeta.label}提示词`}
-          className="prompts-textarea"
+          disabled={busy}
+          aria-label={`${activeMeta.fullLabel}提示词`}
+          baseline="prose"
+          rows={13}
           value={current.markdown}
           onChange={(event) => {
             setPrompts((items) =>
@@ -1947,14 +2235,14 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
           if (!busy) setReset(value);
         }}
         title="恢复默认提示词"
-        description={`确定将「${activeMeta.label}」恢复为默认提示词吗？`}
+        description={`确定将「${activeMeta.fullLabel}」恢复为内置默认提示词吗？`}
       >
         <Alert>{error}</Alert>
         <div className="dialog-actions">
           <Button disabled={busy} onClick={() => setReset(false)}>
             取消
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void save(true)}>
+          <Button variant="primary" disabled={busy} onClick={() => void restoreCurrent()}>
             确认恢复
           </Button>
         </div>
@@ -1963,36 +2251,35 @@ function PromptEditor({ initial, onSaved }: { initial: Prompt[]; onSaved: () => 
   );
 }
 
-function EditorPrefsSection() {
+const PREVIEW_WIDTH_MAP: Record<EditorPrefs["maxWidth"], string> = {
+  narrow: "480px",
+  medium: "580px",
+  wide: "100%",
+};
+
+function EditorPrefsSection({ onEdited }: { onEdited: () => void }) {
   const prefs = useEditorPrefs();
+  const [customSelected, setCustomSelected] = useState(() => Boolean(prefs.customFont.trim()));
+
+  useEffect(() => {
+    if (prefs.customFont.trim()) {
+      setCustomSelected(true);
+    }
+  }, [prefs.customFont]);
 
   function update(patch: Partial<EditorPrefs>) {
+    onEdited();
     const next = { ...loadEditorPrefs(), ...patch };
     saveEditorPrefs(next);
   }
 
-  return (
-    <div className="settings-sections">
-      <div className="settings-section-bar">
-        <div>
-          <h3>排版与阅读偏好</h3>
-          <p className="muted">即时应用于当前设备上的正文与设定编辑器，无需额外保存。</p>
-        </div>
-        <Button
-          variant="ghost"
-          onClick={() => {
-            saveEditorPrefs(DEFAULT_EDITOR_PREFS);
-          }}
-        >
-          <RotateCcw size={14} />
-          恢复默认
-        </Button>
-      </div>
+  const fontValue = customSelected ? "custom" : prefs.fontFamily;
 
-      <div className="pref-row">
-        <div className="row">
-          <strong>编辑模式</strong>
-          <span className="muted">Ctrl+E</span>
+  return (
+    <div className="settings-measure">
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">编辑模式</span>
         </div>
         <div className="segmented-tabs" role="group" aria-label="编辑模式">
           <button
@@ -2014,40 +2301,58 @@ function EditorPrefsSection() {
         </div>
       </div>
 
-      <div className="pref-row">
-        <div>
-          <strong>正文字体</strong>
-          <p className="muted">长篇写作推荐衬线体，梳理设定可选无衬线体。</p>
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">正文字体</span>
         </div>
-        <div className="segmented-tabs">
-          <button
-            type="button"
-            className={`segmented-tab ${prefs.fontFamily === "serif" ? "is-active" : ""}`}
-            onClick={() => update({ fontFamily: "serif" })}
-          >
-            衬线体
-          </button>
-          <button
-            type="button"
-            className={`segmented-tab ${prefs.fontFamily === "sans" ? "is-active" : ""}`}
-            onClick={() => update({ fontFamily: "sans" })}
-          >
-            无衬线体
-          </button>
+        <div className="font-control-group">
+          <div className="font-select-wrap">
+            <Select
+              label="正文字体"
+              compact
+              value={fontValue}
+              onChange={(value) => {
+                if (value === "custom") {
+                  setCustomSelected(true);
+                  onEdited();
+                } else {
+                  setCustomSelected(false);
+                  update({ fontFamily: value === "sans" ? "sans" : "serif", customFont: "" });
+                }
+              }}
+              options={[
+                { value: "serif", label: "霞鹜文楷（内置）" },
+                { value: "sans", label: "系统无衬线" },
+                { value: "custom", label: "本机自定义字体…" },
+              ]}
+            />
+          </div>
+          {customSelected && (
+            <Input
+              baseline="compact"
+              type="text"
+              className="font-custom-field"
+              aria-label="自定义本机字体名"
+              placeholder="输入字体名，如 思源宋体"
+              value={prefs.customFont}
+              onChange={(event) => update({ customFont: event.target.value })}
+              autoFocus
+            />
+          )}
         </div>
       </div>
 
-      <div className="pref-row">
-        <div>
-          <strong>正文字号</strong>
-          <p className="muted">当前 {prefs.fontSize} px</p>
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">正文字号</span>
         </div>
-        <div className="segmented-tabs">
+        <div className="segmented-tabs" role="group" aria-label="正文字号">
           {[14, 15, 16, 18, 20].map((size) => (
             <button
               key={size}
               type="button"
               className={`segmented-tab ${prefs.fontSize === size ? "is-active" : ""}`}
+              aria-pressed={prefs.fontSize === size}
               onClick={() => update({ fontSize: size })}
             >
               {size}
@@ -2056,22 +2361,41 @@ function EditorPrefsSection() {
         </div>
       </div>
 
-      <div className="pref-row">
-        <div>
-          <strong>正文行高</strong>
-          <p className="muted">调整段落呼吸感（当前 {prefs.lineHeight}）</p>
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">正文行高</span>
         </div>
-        <div className="segmented-tabs">
+        <div className="segmented-tabs" role="group" aria-label="正文行高">
+          {[1.75, 2.1, 2.4].map((lh) => (
+            <button
+              key={lh}
+              type="button"
+              className={`segmented-tab ${prefs.lineHeight === lh ? "is-active" : ""}`}
+              aria-pressed={prefs.lineHeight === lh}
+              onClick={() => update({ lineHeight: lh })}
+            >
+              {lh}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">正文栏宽</span>
+        </div>
+        <div className="segmented-tabs" role="group" aria-label="正文栏宽">
           {[
-            { value: 1.75, label: "紧凑" },
-            { value: 2.1, label: "适中" },
-            { value: 2.4, label: "宽松" },
+            { value: "narrow" as const, label: "窄" },
+            { value: "medium" as const, label: "标准" },
+            { value: "wide" as const, label: "宽" },
           ].map((option) => (
             <button
               key={option.value}
               type="button"
-              className={`segmented-tab ${prefs.lineHeight === option.value ? "is-active" : ""}`}
-              onClick={() => update({ lineHeight: option.value })}
+              className={`segmented-tab ${prefs.maxWidth === option.value ? "is-active" : ""}`}
+              aria-pressed={prefs.maxWidth === option.value}
+              onClick={() => update({ maxWidth: option.value })}
             >
               {option.label}
             </button>
@@ -2079,26 +2403,15 @@ function EditorPrefsSection() {
         </div>
       </div>
 
-      <div className="pref-row">
-        <div>
-          <strong>正文栏宽</strong>
-          <p className="muted">控制单行阅读宽度。</p>
-        </div>
-        <div className="segmented-tabs">
-          {[
-            { value: "narrow" as const, label: "窄栏" },
-            { value: "medium" as const, label: "标准" },
-            { value: "wide" as const, label: "宽栏" },
-          ].map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              className={`segmented-tab ${prefs.maxWidth === option.value ? "is-active" : ""}`}
-              onClick={() => update({ maxWidth: option.value })}
-            >
-              {option.label}
-            </button>
-          ))}
+      <div className="editor-live-preview" aria-label="排版实时预览">
+        <div
+          className="editor-live-preview-sample"
+          style={{ maxWidth: PREVIEW_WIDTH_MAP[prefs.maxWidth] }}
+        >
+          <p>
+            暮色漫过青石檐角时，灯笼才一盏盏亮起来。她推开半扇木窗，街巷里浮着微凉的雨意，远处传来更夫敲梆的余响。
+          </p>
+          <p>案头摊开的旧笺墨迹未干——有些故事一旦落笔，便再也收不回匣中。</p>
         </div>
       </div>
     </div>
@@ -2155,7 +2468,7 @@ function DataServicePanel({
     setMessage("");
     try {
       const record = await request("/backups", backupRecordSchema, { method: "POST" });
-      setMessage(`已备份：${record.name}`);
+      setMessage(`已创建备份：${record.name}`);
       await reload();
     } catch (failure) {
       setError(errorText(failure));
@@ -2222,182 +2535,187 @@ function DataServicePanel({
   }
 
   return (
-    <div className="settings-sections">
+    <div className="settings-measure">
       <Alert>{error}</Alert>
       {message && (
-        <div className="badge badge-success" role="status">
+        <div className="settings-toast" role="status">
+          <Check size={13} />
           {message}
         </div>
       )}
 
-      <section className="settings-block">
-        <div className="settings-section-bar">
-          <div>
-            <h3>作品导入与导出</h3>
-            <p className="muted">选择任意作品导出完整 ZIP 包或正文合集，也可导入外部作品包。</p>
-          </div>
-          <div>
-            <input
-              ref={importRef}
-              type="file"
-              accept=".zip,application/zip"
-              hidden
-              onChange={(event) => {
-                void importZip(event.target.files?.[0]);
-                event.target.value = "";
-              }}
-            />
-            <Button disabled={busy} onClick={() => importRef.current?.click()}>
-              <Upload size={14} />
-              导入 ZIP 作品
-            </Button>
-          </div>
+      <div className="settings-sec-head">
+        <h3 className="settings-sec-title">作品导入与导出</h3>
+      </div>
+
+      <div className="flat-row">
+        <div className="flat-row-label">
+          <span className="flat-row-title">导入作品</span>
+          <span className="flat-row-desc">从单书 ZIP 完整归档恢复一部作品。</span>
         </div>
-        {books.length > 0 && selectedExportBook ? (
-          <div className="data-export-bar">
-            <div className="settings-book-picker">
+        <div>
+          <input
+            ref={importRef}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            onChange={(event) => {
+              void importZip(event.target.files?.[0]);
+              event.target.value = "";
+            }}
+          />
+          <Button variant="secondary" disabled={busy} onClick={() => importRef.current?.click()}>
+            <Upload size={14} />
+            导入 ZIP
+          </Button>
+        </div>
+      </div>
+
+      <div className="flat-row flat-row-start">
+        <div className="flat-row-label flat-row-grow">
+          <span className="flat-row-title">导出作品</span>
+          <span className="flat-row-desc">
+            ZIP 含全部章节、设定与封面（可重新导入）；Markdown / TXT 仅导出纯正文。
+          </span>
+          {books.length > 0 && selectedExportBook && (
+            <div className="settings-book-select">
               <Select
-                label="选择导出作品"
+                label="选择要导出的作品"
                 compact
                 value={selectedExportBook.id}
                 onChange={setExportBookId}
                 options={books.map((item) => ({ value: item.id, label: item.title }))}
               />
             </div>
-            <div className="row">
-              <Button onClick={() => downloadBook(selectedExportBook.id, "zip")}>
-                <Download size={14} />
-                ZIP 完整包
-              </Button>
-              <Button onClick={() => downloadBook(selectedExportBook.id, "md")}>
-                <Download size={14} />
-                Markdown
-              </Button>
-              <Button onClick={() => downloadBook(selectedExportBook.id, "txt")}>
-                <Download size={14} />
-                TXT
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <p className="muted">暂无可导出的作品。</p>
-        )}
-      </section>
-
-      <hr className="settings-divider" />
-
-      <section className="settings-block">
-        <div className="settings-section-bar">
-          <div>
-            <h3>本地完整备份</h3>
-            <p className="muted">将全部作品数据、对话与封面附件打包为独立 ZIP 备份文件。</p>
-          </div>
-          <Button variant="primary" disabled={busy} onClick={() => void createBackup()}>
-            <HardDrive size={14} />
-            {busy ? "备份中…" : "立即备份"}
-          </Button>
+          )}
         </div>
-        {status && status.backups.length > 0 ? (
-          <div className="flat-list">
-            {status.backups.map((item) => (
-              <div className="flat-list-row" key={item.name}>
-                <div className="flat-list-main">
-                  <div className="row">
-                    <strong>{item.name}</strong>
-                    <Badge>{item.includes_attachments ? "完整备份" : "旧版数据库"}</Badge>
-                  </div>
-                  <span className="muted">
-                    {formatBytes(item.size_bytes)} ·{" "}
-                    {new Date(item.created_at).toLocaleString("zh-CN")}
-                  </span>
-                </div>
-                <div className="row">
-                  <Button
-                    variant="ghost"
-                    className="icon-control"
-                    title="下载备份"
-                    aria-label={`下载备份 ${item.name}`}
-                    onClick={() => downloadBackup(item.name)}
-                  >
-                    <Download size={14} />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    className="icon-control"
-                    title="删除备份"
-                    aria-label={`删除备份 ${item.name}`}
-                    disabled={busy}
-                    onClick={() => setDeletingBackup(item)}
-                  >
-                    <Trash2 size={14} />
-                  </Button>
-                </div>
-              </div>
-            ))}
+        {books.length > 0 && selectedExportBook ? (
+          <div className="settings-actions">
+            <Button variant="secondary" onClick={() => downloadBook(selectedExportBook.id, "zip")}>
+              ZIP
+            </Button>
+            <Button variant="secondary" onClick={() => downloadBook(selectedExportBook.id, "md")}>
+              Markdown
+            </Button>
+            <Button variant="secondary" onClick={() => downloadBook(selectedExportBook.id, "txt")}>
+              TXT
+            </Button>
           </div>
         ) : (
-          <p className="muted">暂无备份文件</p>
+          <span className="flat-row-desc">暂无作品</span>
         )}
-      </section>
+      </div>
 
-      <hr className="settings-divider" />
-
-      <section className="settings-block">
-        <div className="settings-section-bar">
-          <div>
-            <h3>本机服务与存储</h3>
-            <p className="muted">当前服务运行状态及数据文件存放位置。</p>
-          </div>
-          <Button disabled={loading || busy} onClick={() => void reload()}>
-            <RefreshCw size={14} />
-            刷新
-          </Button>
+      <div className="settings-sec-head">
+        <div>
+          <h3 className="settings-sec-title">整库本地备份</h3>
+          <p className="settings-sec-sub">
+            打包全部作品、对话与封面为底层快照。如需恢复，请先停止墨匣服务，解压备份覆盖下方数据目录后重启。
+          </p>
         </div>
-        {loading ? (
-          <p className="muted">正在读取状态…</p>
-        ) : (
-          status && (
-            <div className="data-status-grid">
-              <div>
-                <span className="muted">服务地址</span>
-                <strong>
-                  http://{status.host}:{status.port}
-                </strong>
+        <Button variant="primary" disabled={busy} onClick={() => void createBackup()}>
+          <HardDrive size={14} />
+          {busy ? "备份中…" : "立即备份"}
+        </Button>
+      </div>
+
+      {status && status.backups.length > 0 ? (
+        <div>
+          {status.backups.map((item) => (
+            <div className="backup-row" key={item.name}>
+              <div className="flat-row-label">
+                <span className="flat-row-title">{item.name}</span>
+                <span className="flat-row-desc">
+                  {formatBytes(item.size_bytes)} ·{" "}
+                  {new Date(item.created_at).toLocaleString("zh-CN")}
+                </span>
               </div>
-              <div>
-                <span className="muted">内容规模</span>
-                <strong>
-                  {status.books} 部作品 · {status.sessions} 段对话
-                </strong>
-              </div>
-              <div>
-                <span className="muted">数据占用</span>
-                <strong>
-                  {formatBytes(status.database_bytes + status.wal_bytes + status.attachments_bytes)}
-                </strong>
-              </div>
-              <div>
-                <span className="muted">数据结构版本</span>
-                <strong>v{status.schema_version}</strong>
-              </div>
-              <div className="data-status-wide">
-                <div className="row spread">
-                  <span className="muted">数据目录</span>
-                  <button
-                    type="button"
-                    className="copy-path-btn"
-                    onClick={() => void copyDataDir(status.data_dir)}
-                  >
-                    {copiedPath ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedPath ? "已复制" : "复制路径"}</span>
-                  </button>
-                </div>
-                <code>{status.data_dir}</code>
+              <div className="settings-actions settings-actions-tight">
+                <Button
+                  type="button"
+                  variant="icon"
+                  tone="accent"
+                  title="下载备份"
+                  aria-label={`下载备份 ${item.name}`}
+                  onClick={() => downloadBackup(item.name)}
+                >
+                  <Download size={14} />
+                </Button>
+                <Button
+                  type="button"
+                  variant="icon"
+                  tone="danger"
+                  title="删除备份"
+                  aria-label={`删除备份 ${item.name}`}
+                  onClick={() => setDeletingBackup(item)}
+                >
+                  <Trash2 size={14} />
+                </Button>
               </div>
             </div>
-          )
-        )}
-      </section>
+          ))}
+        </div>
+      ) : (
+        <p className="flat-row-desc">暂无本地备份。</p>
+      )}
+
+      <div className="settings-sec-head">
+        <h3 className="settings-sec-title">本机服务与存储</h3>
+        <Button type="button" variant="link" disabled={loading} onClick={() => void reload()}>
+          <RefreshCw size={12} className="spin-icon" />
+          刷新
+        </Button>
+      </div>
+
+      {loading && !status ? (
+        <p className="flat-row-desc">正在读取本机服务状态…</p>
+      ) : status ? (
+        <div>
+          <div className="kv-row">
+            <span className="kv-key">服务地址</span>
+            <span className="kv-val">
+              <span className="kv-code">{`http://${status.host}:${status.port}`}</span>
+            </span>
+          </div>
+          <div className="kv-row">
+            <span className="kv-key">内容规模</span>
+            <span className="kv-val">
+              {status.books} 部作品 · {status.sessions} 段对话
+            </span>
+          </div>
+          <div className="kv-row">
+            <span className="kv-key">数据占用</span>
+            <span className="kv-val">
+              {formatBytes(status.database_bytes + status.wal_bytes + status.attachments_bytes)}
+            </span>
+          </div>
+          <div className="kv-row">
+            <span className="kv-key">数据目录</span>
+            <span className="kv-val">
+              <span className="kv-code" title={status.data_dir}>
+                {status.data_dir}
+              </span>
+              <Button
+                type="button"
+                variant="link"
+                onClick={() => void copyDataDir(status.data_dir)}
+              >
+                {copiedPath ? (
+                  <>
+                    <Check size={12} />
+                    已复制
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} />
+                    复制
+                  </>
+                )}
+              </Button>
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       <Dialog
         open={deletingBackup !== null}
@@ -2405,8 +2723,9 @@ function DataServicePanel({
           if (!value && !busy) setDeletingBackup(null);
         }}
         title="删除备份"
-        description={`确定删除备份文件「${deletingBackup?.name ?? ""}」吗？此操作无法撤销。`}
+        description={`确定删除本地备份「${deletingBackup?.name ?? ""}」吗？删除后无法恢复。`}
       >
+        <Alert>{error}</Alert>
         <div className="dialog-actions">
           <Button disabled={busy} onClick={() => setDeletingBackup(null)}>
             取消

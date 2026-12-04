@@ -12,6 +12,7 @@ import {
   Gauge,
   GitBranch,
   Globe,
+  Info,
   Lightbulb,
   Loader2,
   Lock,
@@ -53,6 +54,7 @@ import {
   compactionSchema,
   messageSchema,
   modelSchema,
+  providerSchema,
   modeSchema,
   rollbackSchema,
   runSchema,
@@ -67,7 +69,9 @@ import {
   type ServerEvent,
   type Session,
 } from "../lib/schema";
+import { modelLabel } from "../lib/modelLabels";
 import "./chat.css";
+type ChatModel = Model & { optionLabel: string };
 
 const REASONING_EFFORT_KEY = "inkwell:reasoning-effort";
 const modes = [
@@ -676,16 +680,16 @@ function CopyButton({ content }: { content: string }) {
   }
 
   return (
-    <button
-      type="button"
-      className="message-action-btn"
+    <Button
+      variant="ghost"
+      size="compact"
       title={copied ? "已复制" : "复制"}
       aria-label="复制消息"
       onClick={() => void copy()}
     >
       {copied ? <Check size={12} /> : <Copy size={12} />}
       <span>{copied ? "已复制" : "复制"}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -713,26 +717,26 @@ function TurnView({
         {!turn.malformed && (
           <div className="message-hover-actions is-right">
             <CopyButton content={turn.text} />
-            <button
-              type="button"
-              className="message-action-btn"
+            <Button
+              variant="ghost"
+              size="compact"
               disabled={locked}
               title="回滚并重改这条提问"
               onClick={() => onRollback(turn.firstMessageId)}
             >
               <RotateCcw size={12} />
               <span>回滚</span>
-            </button>
-            <button
-              type="button"
-              className="message-action-btn"
+            </Button>
+            <Button
+              variant="ghost"
+              size="compact"
               disabled={locked}
               title="从这里分支出新对话"
               onClick={() => onFork(turn.firstMessageId)}
             >
               <GitBranch size={12} />
               <span>分支</span>
-            </button>
+            </Button>
           </div>
         )}
       </article>
@@ -747,16 +751,16 @@ function TurnView({
       {!turn.malformed && (
         <div className="message-hover-actions">
           {turn.finalText && <CopyButton content={turn.finalText} />}
-          <button
-            type="button"
-            className="message-action-btn"
+          <Button
+            variant="ghost"
+            size="compact"
             disabled={locked}
             title="从这里分支出新对话"
             onClick={() => onFork(turn.lastMessageId)}
           >
             <GitBranch size={12} />
             <span>分支</span>
-          </button>
+          </Button>
         </div>
       )}
     </article>
@@ -826,6 +830,7 @@ function ComposerArea({
   visibilityScope,
   onVisibilityChange,
   visibilityPermanent,
+  visibilityHint,
   references,
   onReferencesChange,
   currentFocus,
@@ -849,12 +854,13 @@ function ComposerArea({
   onModeChange: (value: Session["mode"]) => void;
   modelId: string;
   onModelChange: (value: string) => void;
-  models: Model[];
+  models: ChatModel[];
   reasoningEffort: string;
   onReasoningEffortChange: (value: string) => void;
   visibilityScope: Session["visibility_scope"];
   onVisibilityChange: (next: Session["visibility_scope"]) => void;
   visibilityPermanent: boolean;
+  visibilityHint?: string;
   references: EntityReferenceItem[];
   onReferencesChange: (refs: EntityReferenceItem[]) => void;
   currentFocus?: FocusTarget | null;
@@ -935,7 +941,7 @@ function ComposerArea({
         <div className="chat-run-status">
           <span>{runStatusText}</span>
           {canCancel && onCancel && (
-            <Button variant="ghost" disabled={busy} onClick={onCancel}>
+            <Button variant="ghost" size="compact" disabled={busy} onClick={onCancel}>
               <Square size={13} />
               停止生成
             </Button>
@@ -1029,6 +1035,7 @@ function ComposerArea({
           </div>
         )}
         <Textarea
+          baseline="composer"
           ref={inputRef}
           aria-label={running ? "中途补充要求" : "输入消息"}
           placeholder={
@@ -1043,6 +1050,7 @@ function ComposerArea({
           disabled={waiting}
           rows={3}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (mentionOpen && filteredCandidates.length > 0) {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -1107,7 +1115,7 @@ function ComposerArea({
                   .filter((model) => model.enabled)
                   .map((model) => ({
                     value: model.id,
-                    label: model.display_name || model.model_id,
+                    label: model.optionLabel,
                   })),
               ]}
               onChange={onModelChange}
@@ -1166,8 +1174,7 @@ function ComposerArea({
             )}
             {running && onSteer ? (
               <Button
-                variant="primary"
-                className="composer-send"
+                variant="send"
                 aria-label="插话"
                 title="插话"
                 disabled={busy || !text.trim()}
@@ -1177,8 +1184,7 @@ function ComposerArea({
               </Button>
             ) : (
               <Button
-                variant="primary"
-                className="composer-send"
+                variant="send"
                 aria-label="发送"
                 title="发送 · Ctrl+Enter"
                 disabled={locked || !text.trim() || !availableModel}
@@ -1190,6 +1196,7 @@ function ComposerArea({
           </div>
         </div>
       </div>
+      {visibilityHint && <p className="chat-model-warning">{visibilityHint}</p>}
       {!availableModel && !waiting && <p className="chat-model-warning">尚未配置可用模型</p>}
     </div>
   );
@@ -1224,6 +1231,7 @@ function SessionChat({
   currentFocus,
   onDismissFocus,
   initialRuns,
+  initialText,
   onRunsChange,
   onCompactionsChange,
   onUpdated,
@@ -1232,7 +1240,7 @@ function SessionChat({
   inputRef,
 }: {
   session: Session;
-  models: Model[];
+  models: ChatModel[];
   defaultModelId: string | null;
   modelId: string;
   onModelChange: (value: string) => void;
@@ -1245,6 +1253,7 @@ function SessionChat({
   currentFocus: FocusTarget | null;
   onDismissFocus: () => void;
   initialRuns?: Run[];
+  initialText?: string;
   onRunsChange: (runs: Run[]) => void;
   onCompactionsChange: (compactions: Compaction[]) => void;
   onUpdated: (session: Session) => void;
@@ -1257,7 +1266,8 @@ function SessionChat({
   const [runs, setRuns] = useState<Run[]>(initialRuns ?? []);
   const [live, setLive] = useState<LiveTurn>(emptyTurn);
   const [liveElapsedMs, setLiveElapsedMs] = useState(0);
-  const [text, setText] = useState(() => readDraft(draftKey));
+  const [text, setText] = useState(() => initialText ?? readDraft(draftKey));
+  const [pendingGlobal, setPendingGlobal] = useState(false);
   const [answer, setAnswer] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -1277,17 +1287,16 @@ function SessionChat({
   const onCompactionsChangeRef = useRef(onCompactionsChange);
   onCompactionsChangeRef.current = onCompactionsChange;
 
+  const currentInput = useRef({ text, references });
+  currentInput.current = { text, references };
   const updateText = useCallback(
     (next: string) => {
+      currentInput.current.text = next;
       setText(next);
       writeDraft(draftKey, next);
     },
     [draftKey],
   );
-
-  useEffect(() => {
-    setText(readDraft(draftKey));
-  }, [draftKey]);
 
   useEffect(() => {
     const element = historyElement.current;
@@ -1462,9 +1471,12 @@ function SessionChat({
   const effectiveModel = modelId === "default" ? defaultModelId : modelId;
   const availableModel = models.some((model) => model.id === effectiveModel && model.enabled);
 
+  const effectiveVisibility =
+    session.visibility_scope === "global" || pendingGlobal ? "global" : "local";
+
   const candidates = useMemo(
-    () => buildReferenceCandidates(chapters, entries, session.visibility_scope),
-    [chapters, entries, session.visibility_scope],
+    () => buildReferenceCandidates(chapters, entries, effectiveVisibility),
+    [chapters, entries, effectiveVisibility],
   );
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
   const liveSteps: ProcessStep[] = [];
@@ -1504,6 +1516,15 @@ function SessionChat({
     const sent = text;
     const sentRefs = serializeReferences(references);
     await perform(async () => {
+      if (pendingGlobal && session.visibility_scope !== "global") {
+        onUpdated(
+          await request(`/sessions/${session.id}`, sessionSchema, {
+            method: "PATCH",
+            body: { visibility_scope: "global" },
+          }),
+        );
+        setPendingGlobal(false);
+      }
       const run = await request(`/sessions/${session.id}/runs`, runSchema, {
         method: "POST",
         body: {
@@ -1522,8 +1543,10 @@ function SessionChat({
         },
       });
       if (!mounted.current) return;
-      updateText("");
-      onReferencesChange([]);
+      if (currentInput.current.text === sent) {
+        updateText("");
+        if (currentInput.current.references === references) onReferencesChange([]);
+      }
       setRuns((old) => {
         const next = [run, ...old.filter((item) => item.id !== run.id)];
         onRunsChangeRef.current(next);
@@ -1696,19 +1719,17 @@ function SessionChat({
         models={models}
         reasoningEffort={reasoningEffort}
         onReasoningEffortChange={onReasoningEffortChange}
-        visibilityScope={session.visibility_scope}
+        visibilityScope={effectiveVisibility}
         onVisibilityChange={(nextScope) => {
-          if (nextScope !== "global" || session.visibility_scope === "global") return;
-          void perform(async () =>
-            onUpdated(
-              await request(`/sessions/${session.id}`, sessionSchema, {
-                method: "PATCH",
-                body: { visibility_scope: "global" },
-              }),
-            ),
-          );
+          if (session.visibility_scope === "global") return;
+          setPendingGlobal(nextScope === "global");
         }}
-        visibilityPermanent
+        visibilityPermanent={session.visibility_scope === "global"}
+        visibilityHint={
+          pendingGlobal && session.visibility_scope !== "global"
+            ? "发送下条消息后将永久切换为全局资料范围（不可退回），发送前可点击切回仅公开"
+            : undefined
+        }
         references={references}
         onReferencesChange={onReferencesChange}
         currentFocus={currentFocus}
@@ -1734,7 +1755,7 @@ function SessionChat({
                 body: { text: sent },
               },
             );
-            updateText("");
+            if (mounted.current && currentInput.current.text === sent) updateText("");
           });
         }}
         runStatusText={waiting ? "等待你的决定" : running ? "正在生成…" : undefined}
@@ -1805,7 +1826,7 @@ function BookChat({
     {},
   );
   const [compacting, setCompacting] = useState(false);
-  const [models, setModels] = useState<Model[]>([]);
+  const [models, setModels] = useState<ChatModel[]>([]);
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<"rename" | "delete" | "clear_all" | null>(null);
@@ -1829,8 +1850,15 @@ function BookChat({
     }
   }, []);
 
+  const draftInput = useRef({ text: draftText, references: draftRefs });
+  draftInput.current = { text: draftText, references: draftRefs };
+  const [createdDraft, setCreatedDraft] = useState<{ id: string; text: string } | null>(null);
+  useEffect(() => {
+    if (createdDraft && sessionId !== createdDraft.id) setCreatedDraft(null);
+  }, [createdDraft, sessionId]);
   const updateDraftText = useCallback(
     (value: string) => {
+      draftInput.current.text = value;
       setDraftText(value);
       writeDraft(draftKey, value);
     },
@@ -1844,10 +1872,11 @@ function BookChat({
   const refresh = useCallback(async () => {
     const current = ++sequence.current;
     try {
-      const [items, catalogue, settings] = await Promise.all([
+      const [items, catalogue, settings, providers] = await Promise.all([
         request(`/books/${bookId}/sessions`, z.array(sessionSchema)),
         request("/models", z.array(modelSchema)),
         request("/settings", settingsSchema),
+        request("/providers", z.array(providerSchema)).catch(() => []),
       ]);
       if (!mounted.current || current !== sequence.current) return;
       setSessions(items);
@@ -1855,7 +1884,15 @@ function BookChat({
         if (draftingRef.current) return "";
         return items.some((item) => item.id === old) ? old : items[0]?.id || "";
       });
-      setModels(catalogue);
+      setModels(
+        catalogue.map((model) => ({
+          ...model,
+          enabled:
+            model.enabled &&
+            (providers.find((provider) => provider.id === model.provider_id)?.enabled ?? true),
+          optionLabel: modelLabel(model, providers),
+        })),
+      );
       setDefaultModelId(settings.default_model_id);
       setLoaded(true);
     } catch (reason) {
@@ -2075,6 +2112,19 @@ function BookChat({
         },
       });
       if (!mounted.current) return;
+      const remainingDraft = draftInput.current.text;
+      if (remainingDraft !== sent)
+        writeDraft(`inkwell:chat-draft:s:${createdSession.id}`, remainingDraft);
+      setCreatedDraft({
+        id: createdSession.id,
+        text: remainingDraft === sent ? "" : remainingDraft,
+      });
+      if (remainingDraft !== sent || draftInput.current.references !== draftRefs) {
+        setRefsBySession((old) => ({
+          ...old,
+          [createdSession!.id]: draftInput.current.references,
+        }));
+      }
       updateDraftText("");
       setDraftRefs([]);
       setDrafting(false);
@@ -2085,6 +2135,17 @@ function BookChat({
     } catch (reason) {
       if (mounted.current) {
         if (createdSession) {
+          const failedSessionId = createdSession.id;
+          const unsentText = draftInput.current.text;
+          writeDraft(`inkwell:chat-draft:s:${failedSessionId}`, unsentText);
+          setCreatedDraft({ id: failedSessionId, text: unsentText });
+          setRefsBySession((old) => ({ ...old, [failedSessionId]: draftInput.current.references }));
+          setSessions((old) => [
+            createdSession!,
+            ...old.filter((item) => item.id !== failedSessionId),
+          ]);
+          updateDraftText("");
+          setDraftRefs([]);
           setDrafting(false);
           setSessionId(createdSession.id);
           await refresh();
@@ -2121,16 +2182,18 @@ function BookChat({
     (model) => model.id === effectiveDraftModel && model.enabled,
   );
 
-  const canShowCompact = Boolean(
+  const hasUsageData = Boolean(
     selected &&
     ((selectedRuns && selectedRuns.length > 0) || (selectedCompactions?.length ?? 0) > 0),
   );
+  const canShowCompact = Boolean(selected && (selectedRuns?.length ?? 0) > 4);
   const hasActiveRun = (selectedRuns ?? []).some(
     (run) => run.status === "running" || run.status === "waiting_user",
   );
 
-  let usageRow: ReactNode = null;
-  if (canShowCompact && selected) {
+  let usageInfo: ReactNode = null;
+  let highContextAlert: ReactNode = null;
+  if (hasUsageData && selected) {
     const totals = (selectedRuns ?? []).reduce(
       (acc, run) => ({
         input: acc.input + run.input_tokens,
@@ -2150,32 +2213,65 @@ function BookChat({
       const ratio = contextLimit && contextLimit > 0 ? latestInput / contextLimit : null;
       const pct = ratio !== null ? Math.min(100, ratio * 100).toFixed(1) : null;
       const highContext = ratio !== null && ratio >= 0.75;
-      usageRow = (
-        <div className="chat-header-usage">
-          <span>
-            输入 {formatTokenCount(totals.input)} · 输出 {formatTokenCount(totals.output)}
-            {totals.cache > 0 && ` · 缓存 ${formatTokenCount(totals.cache)}`}
-          </span>
-          <div className="chat-header-usage-right">
-            {latestInput > 0 && (
+      if (highContext) {
+        highContextAlert = (
+          <button
+            type="button"
+            className="chat-compact-alert"
+            title="上下文占用已超过 75%，建议压缩早期历史以保持响应质量"
+            disabled={compacting || hasActiveRun}
+            onClick={() => void compactSession()}
+          >
+            <Minimize2 size={10} />
+            <span>{compacting ? "压缩中…" : "建议压缩"}</span>
+          </button>
+        );
+      }
+      usageInfo = (
+        <div className="chat-telemetry-wrap">
+          <Button
+            variant="ghost"
+            size="toolbar-icon"
+            aria-label="会话上下文与用量"
+            title="会话上下文与用量"
+          >
+            <Info size={15} />
+          </Button>
+          <div className="chat-telemetry-popover" role="tooltip">
+            <div className="chat-telemetry-title">上下文与用量</div>
+            {latestModel && (
+              <div className="chat-telemetry-row">
+                <span>模型</span>
+                <span>{latestModel.display_name || latestModel.model_id}</span>
+              </div>
+            )}
+            <div className="chat-telemetry-row">
+              <span>输入 / 输出</span>
               <span>
-                上下文 {formatTokenCount(latestInput)}
-                {contextLimit ? ` / ${formatTokenCount(contextLimit)} (${pct}%)` : ""}
+                {formatTokenCount(totals.input)} · {formatTokenCount(totals.output)}
               </span>
+            </div>
+            {totals.cache > 0 && (
+              <div className="chat-telemetry-row">
+                <span>缓存命中</span>
+                <span>{formatTokenCount(totals.cache)}</span>
+              </div>
             )}
-            {highContext && (
-              <button
-                type="button"
-                className="chat-compact-alert"
-                title="上下文占用已超过 75%，建议压缩早期历史以保持响应质量"
-                disabled={compacting || hasActiveRun}
-                onClick={() => void compactSession()}
-              >
-                <Minimize2 size={10} />
-                <span>{compacting ? "压缩中…" : "建议压缩"}</span>
-              </button>
+            {latestInput > 0 && (
+              <div className="chat-telemetry-row">
+                <span>当前上下文</span>
+                <span>
+                  {formatTokenCount(latestInput)}
+                  {contextLimit ? ` / ${formatTokenCount(contextLimit)} (${pct}%)` : ""}
+                </span>
+              </div>
             )}
-            {(selectedCompactions?.length ?? 0) > 0 && <Badge>已压缩</Badge>}
+            {(selectedCompactions?.length ?? 0) > 0 && (
+              <div className="chat-telemetry-row">
+                <span>状态</span>
+                <Badge>已压缩</Badge>
+              </div>
+            )}
           </div>
         </div>
       );
@@ -2196,7 +2292,7 @@ function BookChat({
               create={
                 <Button
                   variant="ghost"
-                  className="icon-control"
+                  size="toolbar-icon"
                   aria-label="新对话"
                   title="新对话"
                   onClick={openNewBlankChat}
@@ -2205,7 +2301,7 @@ function BookChat({
                 </Button>
               }
               more={
-                <Menu label="对话列表操作" iconOnly triggerClassName="icon-control">
+                <Menu label="对话列表操作" iconOnly size="toolbar-icon">
                   <MenuItem onSelect={() => setSortBy("updated")}>
                     <Check
                       size={14}
@@ -2326,10 +2422,12 @@ function BookChat({
                 <span className="chat-empty-title">新对话</span>
               )}
             </div>
+            {highContextAlert}
+            {usageInfo}
             {canShowCompact && (
               <Button
                 variant="ghost"
-                className="icon-control"
+                size="toolbar-icon"
                 aria-label="压缩上下文"
                 title={
                   compacting
@@ -2344,15 +2442,14 @@ function BookChat({
             )}
             <Button
               variant="ghost"
-              className="icon-control"
+              size="toolbar-icon"
               aria-label="新对话"
               title="新对话"
               onClick={openNewBlankChat}
             >
-              <SquarePen size={16} />
+              <SquarePen size={15} />
             </Button>
           </div>
-          {usageRow}
         </header>
         {connection !== "已连接" && connection !== "连接中" && (
           <p className="chat-connection-error" role="status">
@@ -2379,6 +2476,7 @@ function BookChat({
             currentFocus={activeSessionFocus}
             onDismissFocus={() => setDismissedFocusKey(currentFocusKey)}
             initialRuns={runsBySession[selected.id]}
+            initialText={createdDraft?.id === selected.id ? createdDraft.text : undefined}
             onRunsChange={(records) =>
               setRunsBySession((old) => ({ ...old, [selected.id]: records }))
             }
@@ -2408,32 +2506,34 @@ function BookChat({
                 </EmptyState>
               )}
             </div>
-            <ComposerArea
-              text={draftText}
-              onTextChange={updateDraftText}
-              mode={draftMode}
-              onModeChange={setDraftMode}
-              modelId={draftModelId}
-              onModelChange={setDraftModelId}
-              models={models}
-              reasoningEffort={reasoningEffort}
-              onReasoningEffortChange={updateReasoningEffort}
-              visibilityScope={draftVisibility}
-              onVisibilityChange={setDraftVisibility}
-              visibilityPermanent={false}
-              references={draftRefs}
-              onReferencesChange={setDraftRefs}
-              currentFocus={draftFocus}
-              onDismissFocus={() => setDismissedFocusKey(currentFocusKey)}
-              candidates={draftCandidates}
-              running={false}
-              waiting={false}
-              locked={busy || !loaded}
-              busy={busy}
-              availableModel={availableDraftModel}
-              inputRef={composerInputRef}
-              onSend={() => void sendBlankDraft()}
-            />
+            {loaded && (
+              <ComposerArea
+                text={draftText}
+                onTextChange={updateDraftText}
+                mode={draftMode}
+                onModeChange={setDraftMode}
+                modelId={draftModelId}
+                onModelChange={setDraftModelId}
+                models={models}
+                reasoningEffort={reasoningEffort}
+                onReasoningEffortChange={updateReasoningEffort}
+                visibilityScope={draftVisibility}
+                onVisibilityChange={setDraftVisibility}
+                visibilityPermanent={false}
+                references={draftRefs}
+                onReferencesChange={setDraftRefs}
+                currentFocus={draftFocus}
+                onDismissFocus={() => setDismissedFocusKey(currentFocusKey)}
+                candidates={draftCandidates}
+                running={false}
+                waiting={false}
+                locked={busy || !loaded}
+                busy={busy}
+                availableModel={availableDraftModel}
+                inputRef={composerInputRef}
+                onSend={() => void sendBlankDraft()}
+              />
+            )}
           </>
         )}
         <Dialog
