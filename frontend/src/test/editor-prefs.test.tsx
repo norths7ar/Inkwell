@@ -1,14 +1,14 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { EditorPrefsSection } from "../features/EditorPrefsSection";
+import { EditorReadingSettings } from "../features/settings/EditorReadingSettings";
 import { DEFAULT_EDITOR_PREFS, loadEditorPrefs, saveEditorPrefs } from "../lib/editorPrefs";
 
 it("编辑排版时保留数值草稿，仅保存有效值，并可恢复默认后撤销", async () => {
   const user = userEvent.setup();
-  render(<EditorPrefsSection />);
+  render(<EditorReadingSettings />);
 
-  const size = screen.getByRole("textbox", { name: "自定义正文字号" });
+  const size = screen.getByRole("textbox", { name: "字号" });
   await user.clear(size);
   await user.type(size, "1");
   expect(size).toHaveValue("1");
@@ -17,7 +17,7 @@ it("编辑排版时保留数值草稿，仅保存有效值，并可恢复默认�
   expect(loadEditorPrefs().fontSize).toBe(17);
   expect(document.documentElement.style.getPropertyValue("--editor-font-size")).toBe("17px");
 
-  const lineHeight = screen.getByRole("textbox", { name: "自定义正文行高" });
+  const lineHeight = screen.getByRole("textbox", { name: "行高" });
   await user.clear(lineHeight);
   await user.type(lineHeight, "2.");
   expect(lineHeight).toHaveValue("2.");
@@ -26,13 +26,14 @@ it("编辑排版时保留数值草稿，仅保存有效值，并可恢复默认�
   expect(loadEditorPrefs().lineHeight).toBe(2.25);
   expect(document.documentElement.style.getPropertyValue("--editor-line-height")).toBe("2.25");
 
-  const paragraphSpacing = within(screen.getByRole("group", { name: "正文段距" }));
-  await user.click(paragraphSpacing.getByRole("button", { name: "12" }));
+  const paragraphSpacing = screen.getByRole("textbox", { name: "段距" });
+  await user.clear(paragraphSpacing);
+  await user.type(paragraphSpacing, "12{Enter}");
   expect(document.documentElement.style.getPropertyValue("--editor-paragraph-spacing")).toBe(
     "12px",
   );
 
-  const width = screen.getByRole("textbox", { name: "自定义正文栏宽" });
+  const width = screen.getByRole("textbox", { name: "正文最大宽度" });
   await user.clear(width);
   await user.type(width, "90{Enter}");
   expect(width).toHaveValue("90");
@@ -66,7 +67,7 @@ it("显示所选内置字体的加载失败，且不会因字体加载失败而�
   Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
 
   try {
-    render(<EditorPrefsSection />);
+    render(<EditorReadingSettings />);
     await act(async () => {
       saveEditorPrefs({ ...DEFAULT_EDITOR_PREFS, fontId: "noto-serif-sc" });
     });

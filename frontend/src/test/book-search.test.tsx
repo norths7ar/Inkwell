@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { BookSearch } from "../features/BookSearch";
+import { BookSearch } from "../features/search/BookSearch";
 import { registerCreativeEditor } from "../lib/documentSaving";
 import type { SearchHit } from "../lib/schema";
 

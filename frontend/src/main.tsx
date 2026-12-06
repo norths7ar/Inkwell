@@ -1,11 +1,11 @@
 import { createRoot } from "react-dom/client";
+import "./styles/global.css";
 import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-serif-sc";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-regular.css";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-bold.css";
-import App from "./App";
+import App from "./app/App";
 import { applyEditorPrefs, loadEditorPrefs } from "./lib/editorPrefs";
-import "./styles.css";
 
 applyEditorPrefs(loadEditorPrefs());
 

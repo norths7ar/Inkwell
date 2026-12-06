@@ -86,6 +86,29 @@ it("双栏对照保留行内改动标记", () => {
   expect(screen.getByLabelText("待采用版本").textContent).toBe("雨落在长街上，行人带着新伞归来。");
 });
 
+it("双栏之间滚动两份稿件，稿件内的滚轮保持原生独立滚动", () => {
+  render(<ContentDiff before={prefix} after={suffix} mode="split" />);
+  const before = screen.getByLabelText("提出建议时的内容");
+  const after = screen.getByLabelText("待采用版本");
+  for (const column of [before, after]) {
+    Object.defineProperties(column, {
+      scrollHeight: { value: 400 },
+      clientHeight: { value: 120 },
+    });
+  }
+  const wheel = { bubbles: true, cancelable: true, deltaY: 24 };
+  const outside = new WheelEvent("wheel", wheel);
+  fireEvent(screen.getByText("正文对照"), outside);
+  expect(outside.defaultPrevented).toBe(true);
+  expect(before.scrollTop).toBe(24);
+  expect(after.scrollTop).toBe(24);
+
+  const inside = new WheelEvent("wheel", wheel);
+  fireEvent(before, inside);
+  expect(inside.defaultPrevented).toBe(false);
+  expect(after.scrollTop).toBe(24);
+});
+
 it.each(["split", "unified"] as const)(
   "%s 差异计算超时仍显示两份全文并说明，不能伪装无变化",
   (mode) => {

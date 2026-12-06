@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Settings } from "../features/Settings";
+import { Settings } from "./SettingsHarness";
 import { modelSchema, type Model } from "../lib/schema";
 
 const provider = {
@@ -331,7 +331,7 @@ it("可用未保存的连接发现新模型并直接选为默认模型", async (
   await user.clear(screen.getByLabelText("名称"));
   await user.type(screen.getByLabelText("名称"), "新服务商");
   await user.type(screen.getByLabelText("API Key"), "key-in-memory");
-  const newProvider = screen.getByRole("button", { name: "停用 新服务商" }).closest("section");
+  const newProvider = screen.getByRole("button", { name: "停用 新服务商" }).closest("li");
   if (!newProvider) throw new Error("Missing provider section");
   await user.click(within(newProvider).getByRole("button", { name: "发现模型" }));
   expect(write).toHaveBeenCalledExactlyOnceWith(

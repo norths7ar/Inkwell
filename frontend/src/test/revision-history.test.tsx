@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { RevisionDialog } from "../features/RevisionDialog";
+import { RevisionDialog } from "../features/editor/RevisionDialog";
 import { writeDocumentDraft } from "../lib/documentDrafts";
 import { registerCreativeEditor } from "../lib/documentSaving";
 import { chapterSchema, type Revision } from "../lib/schema";

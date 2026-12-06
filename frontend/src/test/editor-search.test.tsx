@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { GFM } from "@lezer/markdown";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { Editor } from "../features/Editor";
+import { Editor } from "../features/editor/Editor";
 import { DEFAULT_EDITOR_PREFS, saveEditorPrefs } from "../lib/editorPrefs";
 import { markdownPreview } from "../lib/markdownPreview";
 import {

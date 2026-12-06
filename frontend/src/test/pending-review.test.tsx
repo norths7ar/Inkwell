@@ -2,7 +2,7 @@ import { useState } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { PendingPanel } from "../features/PendingPanel";
+import { PendingPanel } from "../features/review/PendingPanel";
 import { pendingSchema, type PendingChange } from "../lib/schema";
 
 const proposal = pendingSchema.parse({

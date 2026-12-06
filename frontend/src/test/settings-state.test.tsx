@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { Settings } from "../features/Settings";
+import { Settings } from "./SettingsHarness";
 import { modelSchema } from "../lib/schema";
 
 const provider = {
@@ -101,7 +101,7 @@ beforeEach(() => {
 });
 
 async function openModels(user: ReturnType<typeof userEvent.setup>) {
-  const section = screen.getByRole("button", { name: "模型配置" });
+  const section = screen.getByRole("button", { name: /模型配置/ });
   await waitFor(() => expect(section).toBeEnabled());
   await user.click(section);
 }
@@ -176,7 +176,7 @@ it("收起、切换和关闭会保留原样草稿；凭据不写入任何浏览�
     return (
       <>
         <button onClick={() => setOpen(true)}>打开设置</button>
-        <Settings open={open} onOpenChange={setOpen} />
+        <Settings open={open} onOpenChange={setOpen} standalone />
       </>
     );
   }
@@ -187,7 +187,7 @@ it("收起、切换和关闭会保留原样草稿；凭据不写入任何浏览�
   await user.click(screen.getByRole("button", { name: "编辑模型 second" }));
   await user.click(screen.getByRole("button", { name: "编辑模型 first" }));
   expect(screen.getByRole("textbox", { name: "上下文窗口（可选）" })).toHaveValue("not-a-number");
-  await user.click(screen.getByRole("button", { name: "收起" }));
+  await user.click(screen.getByRole("button", { name: "编辑模型 first" }));
 
   await user.click(screen.getByRole("button", { name: "配置" }));
   await user.click(screen.getByRole("button", { name: "更换" }));
@@ -196,16 +196,16 @@ it("收起、切换和关闭会保留原样草稿；凭据不写入任何浏览�
   fireEvent.change(screen.getByLabelText("自定义请求头"), {
     target: { value: '{"X-Token":"secret-header"}' },
   });
-  await user.click(screen.getByRole("button", { name: "收起" }));
-  await user.click(screen.getByRole("button", { name: "AI 写作" }));
-  await user.click(screen.getByRole("button", { name: "关闭设置" }));
-  expect(screen.queryByRole("dialog", { name: "设置" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "配置" }));
+  await user.click(screen.getByRole("button", { name: /AI 写作/ }));
+  await user.click(screen.getByRole("button", { name: "返回书架" }));
+  expect(screen.getByRole("region", { name: "全局设置" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /模型配置/ })).toHaveAttribute("aria-current", "page");
   const unload = new Event("beforeunload", { cancelable: true });
   expect(window.dispatchEvent(unload)).toBe(false);
   expect(JSON.stringify(localStorage)).not.toMatch(/secret-key|secret-header/);
   expect(JSON.stringify(sessionStorage)).not.toMatch(/secret-key|secret-header/);
-  await user.click(screen.getByRole("button", { name: "打开设置" }));
-  await openModels(user);
+
   await user.click(screen.getByRole("button", { name: "配置" }));
   expect(screen.getByLabelText("API Key")).toHaveValue("secret-key-must-stay-in-memory");
 
@@ -235,22 +235,26 @@ it("规则与各模式分别保存，切换模式及刷新保留其它草稿，�
   );
   mockApi(write);
   const mounted = render(<Settings open onOpenChange={() => {}} />);
-  const nav = screen.getByRole("button", { name: "AI 写作" });
+  const nav = screen.getByRole("button", { name: /AI 写作/ });
   await waitFor(() => expect(nav).toBeEnabled());
   await user.click(nav);
-  await user.type(screen.getByLabelText("全局写作规则"), "新的");
-  await user.type(screen.getByLabelText("讨论模式提示词"), " 讨论修改");
-  await user.click(screen.getByRole("tab", { name: "写作" }));
-  await user.clear(screen.getByLabelText("写作模式提示词"));
-  await user.type(screen.getByLabelText("写作模式提示词"), "write updated");
+  await user.type(screen.getByRole("textbox", { name: "全局写作规则" }), "新的");
+  await user.type(screen.getByRole("textbox", { name: "讨论模式提示词" }), " 讨论修改");
+  await user.clear(screen.getByRole("textbox", { name: "写作模式提示词" }));
+  await user.type(screen.getByRole("textbox", { name: "写作模式提示词" }), "write updated");
   expect(write).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "保存提示词" }));
+  await user.click(
+    within(screen.getByRole("region", { name: "写作模式提示词" })).getByRole("button", {
+      name: "保存提示词",
+    }),
+  );
   expect(write).toHaveBeenCalledExactlyOnceWith(
     "/api/settings/prompts/write",
     expect.objectContaining({ method: "PUT", body: JSON.stringify({ markdown: "write updated" }) }),
   );
-  await user.click(screen.getByRole("tab", { name: "讨论" }));
-  expect(screen.getByLabelText("讨论模式提示词")).toHaveValue("discuss custom 讨论修改");
+  expect(screen.getByRole("textbox", { name: "讨论模式提示词" })).toHaveValue(
+    "discuss custom 讨论修改",
+  );
   await user.click(screen.getByRole("button", { name: "保存规则" }));
   expect(write).toHaveBeenLastCalledWith(
     "/api/settings",
@@ -259,17 +263,22 @@ it("规则与各模式分别保存，切换模式及刷新保留其它草稿，�
       body: JSON.stringify({ global_rules_markdown: "规则新的" }),
     }),
   );
-  await user.click(screen.getByRole("button", { name: "恢复默认" }));
+  const discuss = within(screen.getByRole("region", { name: "讨论模式提示词" }));
+  await user.click(discuss.getByRole("button", { name: "恢复默认" }));
   await user.click(screen.getByRole("button", { name: "确认恢复" }));
-  expect(screen.getByLabelText("讨论模式提示词")).toHaveValue("discuss");
+  expect(screen.getByRole("textbox", { name: "讨论模式提示词" })).toHaveValue("discuss");
   expect(write).toHaveBeenCalledTimes(2);
   mounted.unmount();
   render(<Settings open onOpenChange={() => {}} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "AI 写作" })).toBeEnabled());
-  await user.click(screen.getByRole("button", { name: "AI 写作" }));
-  expect(screen.getByLabelText("讨论模式提示词")).toHaveValue("discuss");
-  expect(screen.getByRole("button", { name: "保存提示词" })).toBeEnabled();
-  await user.click(screen.getByRole("button", { name: "保存提示词" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /AI 写作/ })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: /AI 写作/ }));
+  expect(screen.getByRole("textbox", { name: "讨论模式提示词" })).toHaveValue("discuss");
+  const discussSave = within(screen.getByRole("region", { name: "讨论模式提示词" })).getByRole(
+    "button",
+    { name: "保存提示词" },
+  );
+  expect(discussSave).toBeEnabled();
+  await user.click(discussSave);
   expect(write).toHaveBeenLastCalledWith(
     "/api/settings/prompts/discuss",
     expect.objectContaining({ method: "DELETE" }),

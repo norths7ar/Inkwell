@@ -7,6 +7,28 @@ Object.defineProperty(Range.prototype, "getClientRects", { value: () => [] });
 Object.defineProperty(Range.prototype, "getBoundingClientRect", { value: () => new DOMRect() });
 
 beforeEach(() => {
+  // Layout and motion are exercised in the browser; jsdom has neither engine.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => true,
+    })),
+  );
   localStorage.clear();
   sessionStorage.clear();
   window.history.replaceState(null, "", "/");

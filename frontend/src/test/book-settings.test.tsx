@@ -2,11 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { type ReactNode } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import App from "../App";
+import App from "../app/App";
 import { registerCreativeEditor } from "../lib/documentSaving";
 
-vi.mock("../features/ChatPanel", () => ({ ChatPanel: () => null }));
-vi.mock("../features/Settings", () => ({ Settings: () => null }));
+vi.mock("../features/chat/ChatPanel", () => ({ ChatPanel: () => null }));
+
 vi.mock("../lib/events", () => ({
   EventsProvider: ({ children }: { children: ReactNode }) => children,
   useEvents: () => undefined,
@@ -26,6 +26,13 @@ function workspaceLists(url: string) {
   return Response.json(url.endsWith("/trash") ? { chapters: [], entries: [] } : []);
 }
 
+async function openBookSettings(user: ReturnType<typeof userEvent.setup>, title: string) {
+  await user.click(await screen.findByRole("button", { name: `选择作品 ${title}` }));
+  await user.click(await screen.findByRole("button", { name: `管理作品 ${title}` }));
+  await user.click(screen.getByRole("menuitem", { name: "作品设置" }));
+  await screen.findByRole("region", { name: "作品设置" });
+}
+
 describe("作品设置", () => {
   it("关闭或换作品不会清除草稿，刷新后从作品菜单恢复", async () => {
     const user = userEvent.setup();
@@ -38,39 +45,31 @@ describe("作品设置", () => {
     );
 
     const app = render(<App />);
-    await user.click(await screen.findByRole("button", { name: `编辑 ${first.title}` }));
-    const dialog = () => within(screen.getByRole("dialog", { name: "作品设置" }));
-    const title = () => dialog().getByRole("textbox", { name: "作品名称" });
-    const rules = () => dialog().getByRole("textbox", { name: "写作规则" });
-    expect(dialog().queryByRole("textbox", { name: "简介" })).not.toBeInTheDocument();
+    await openBookSettings(user, first.title);
+    const page = () => within(screen.getByRole("region", { name: "作品设置" }));
+    const title = () => page().getByRole("textbox", { name: "作品名称" });
+    const rules = () => page().getByRole("textbox", { name: "写作规则" });
+    expect(page().queryByRole("textbox", { name: "简介" })).not.toBeInTheDocument();
     expect(rules()).toHaveValue(first.rules_markdown);
     fireEvent.change(title(), { target: { value: "改后的作品名" } });
     fireEvent.change(rules(), { target: { value: "写作规则草稿" } });
 
-    const overlay = document.querySelector(".dialog-overlay");
-    expect(overlay).not.toBeNull();
-    if (overlay) fireEvent.pointerDown(overlay, { pointerType: "mouse", button: 0 });
-    expect(rules()).toHaveValue("写作规则草稿");
-    await user.click(dialog().getByRole("button", { name: "关闭作品设置" }));
-
-    await user.click(screen.getByRole("button", { name: `编辑 ${second.title}` }));
+    await user.click(await screen.findByRole("button", { name: "返回书架" }));
+    await openBookSettings(user, second.title);
     expect(title()).toHaveValue(second.title);
     expect(rules()).toHaveValue("");
-    await user.keyboard("{Escape}");
     app.unmount();
 
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: `打开作品 ${first.title}` }));
-    await user.click(await screen.findByRole("button", { name: "展开目录" }));
-    await user.click(screen.getByRole("button", { name: "切换分区或返回书架" }));
-    await user.click(screen.getByRole("menuitem", { name: "作品设置" }));
+    await user.click(await screen.findByRole("button", { name: "返回书架" }));
+    await openBookSettings(user, first.title);
     expect(title()).toHaveValue("改后的作品名");
     expect(rules()).toHaveValue("写作规则草稿");
 
-    await user.click(dialog().getByRole("button", { name: "清除草稿" }));
+    await user.click(page().getByRole("button", { name: "清除草稿" }));
     expect(title()).toHaveValue(first.title);
     expect(rules()).toHaveValue(first.rules_markdown);
-    expect(dialog().getByRole("button", { name: "保存作品" })).toBeDisabled();
+    expect(page().getByRole("button", { name: "保存作品" })).toBeDisabled();
   });
 
   it("新建作品一次提交名称、规则和封面，保存失败后可以关闭并重试", async () => {
@@ -97,9 +96,11 @@ describe("作品设置", () => {
     );
 
     render(<App />);
-    const open = () => user.click(screen.getByRole("button", { name: "新建作品" }));
+    const open = async () => {
+      await user.click(await screen.findByRole("button", { name: "添加第一本书" }));
+      await user.click(screen.getByRole("menuitem", { name: "新建作品" }));
+    };
     const dialog = () => within(screen.getByRole("dialog", { name: "新建作品" }));
-    await screen.findByRole("button", { name: "新建作品" });
     await open();
     fireEvent.change(dialog().getByRole("textbox", { name: "作品名称" }), {
       target: { value: created.title },
@@ -164,15 +165,11 @@ describe("作品设置", () => {
     );
 
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: `编辑 ${first.title}` }));
+    await openBookSettings(user, first.title);
     fireEvent.change(screen.getByRole("textbox", { name: "写作规则" }), {
       target: { value: "未保存的规则" },
     });
-    screen.getByRole("combobox", { name: "导出格式" }).focus();
-    await user.keyboard("{Enter}");
-    await screen.findByRole("option", { name: "TXT 正文" });
-    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
-    await user.click(screen.getByRole("button", { name: "导出" }));
+    await user.click(screen.getByRole("button", { name: "导出 TXT 正文" }));
     await waitFor(() =>
       expect(events).toEqual(["save", `/api/books/${first.id}/export?format=txt`]),
     );

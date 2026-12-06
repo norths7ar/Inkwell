@@ -1,0 +1,154 @@
+.global-settings-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-canvas);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.global-settings-page-header {
+  min-height: 72px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  padding: 12px 40px;
+  border-bottom: 1px solid var(--line);
+}
+.global-settings-page-header h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.global-settings-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  position: relative;
+}
+.global-settings-save-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.global-settings-save-actions .settings-save-action {
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-leave-hint {
+  position: absolute;
+  right: 0;
+  top: calc(100% - 2px);
+  color: var(--ink-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.global-settings-tabs .tab-modified-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d98a2b;
+}
+.global-settings-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 22px;
+}
+.global-settings-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--ink-2);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.global-settings-tabs > button[aria-current="page"] {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+}
+.global-settings-tabs > button:hover {
+  color: var(--accent);
+}
+.global-settings-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 28px 40px 36px;
+}
+.global-settings-editor {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 20px 40px 24px;
+}
+.home-settings-layout {
+  position: absolute;
+  inset: 0;
+  /* Sit above the retained HomeScene (3), not behind its inert surface. */
+  z-index: 4;
+  display: block;
+  background: var(--bg-sidebar-solid);
+  padding: 12px;
+}
+.home-settings-layout > .global-settings-page {
+  transform-origin: top right;
+  animation: settings-enter 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.settings-home-return {
+  margin-left: -12px;
+  margin-right: -16px;
+}
+@keyframes settings-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-settings-layout > .global-settings-page {
+    animation: none;
+  }
+}
+@media (max-width: 1000px) {
+  .global-settings-page-header {
+    gap: 20px;
+    padding-inline: 24px;
+  }
+  .global-settings-tabs {
+    gap: 16px;
+  }
+  .global-settings-content {
+    padding-inline: 24px;
+  }
+}
+
+@media (max-width: 720px) {
+  .global-settings-page-header {
+    flex-wrap: wrap;
+    gap: 6px 20px;
+    padding-inline: 16px;
+  }
+  .global-settings-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .global-settings-content {
+    padding-inline: 16px;
+  }
+}

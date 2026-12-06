@@ -1,0 +1,123 @@
+.model-settings-tree {
+  width: min(100%, 960px);
+  margin-inline: auto;
+  --model-tree-indent: clamp(16px, 3vw, 32px);
+}
+
+.model-tree-defaults {
+  max-width: 720px;
+  margin-bottom: 32px;
+}
+
+.model-settings-tree .model-tree-providers,
+.model-settings-tree .provider-models-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-settings-tree .provider-section {
+  margin: 0;
+  padding: 8px 0 12px;
+}
+
+.model-settings-tree .provider-head {
+  padding: 0;
+  min-height: 44px;
+}
+
+.model-settings-tree .provider-head-left {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.model-settings-tree .provider-name,
+.model-settings-tree .provider-key-mono {
+  overflow-wrap: anywhere;
+}
+
+.model-settings-tree .provider-head-actions [aria-expanded] svg {
+  transition: transform 140ms ease;
+}
+
+.model-settings-tree .provider-head-actions [aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.model-tree-children {
+  margin-inline-start: 10px;
+  padding-inline-start: 18px;
+  border-inline-start: 1px solid var(--line);
+}
+
+.model-settings-tree .provider-models-list {
+  margin-inline-start: 16px;
+}
+
+.model-settings-tree .provider-models-list:empty {
+  display: none;
+}
+
+.model-tree-model + .model-tree-model {
+  border-top: 1px solid var(--line);
+}
+
+.model-settings-tree .model-row-a {
+  padding: 8px 0;
+}
+
+.model-settings-tree .model-row-a-meta {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.model-settings-tree .settings-model-empty {
+  margin: 6px 0 2px var(--model-tree-indent);
+}
+
+.model-settings-tree .model-tree-editor {
+  max-width: 720px;
+  margin: 0 0 20px;
+  padding: 12px 0 4px;
+  border: 0;
+}
+
+.model-settings-tree .model-tree-model .model-tree-editor {
+  max-width: 676px;
+  margin-inline-start: 10px;
+  padding: 10px 0 10px 18px;
+  border-inline-start: 1px solid var(--line);
+}
+
+/* The object row owns enablement and disclosure. */
+.model-tree-editor > .settings-form > .dialog-actions,
+.model-tree-editor > .settings-stack > .dialog-actions,
+.model-tree-editor > .settings-stack > .switch-row {
+  display: none;
+}
+
+.model-settings-tree .model-tree-toggle {
+  gap: 2px;
+  color: var(--ink-2);
+}
+
+.model-settings-tree .model-tree-toggle svg:last-child {
+  transition: transform 140ms ease;
+}
+
+.model-settings-tree .model-tree-toggle[aria-expanded="true"],
+.model-settings-tree .provider-head-actions [aria-expanded="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.model-settings-tree .model-tree-toggle[aria-expanded="true"] svg:last-child {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-settings-tree .provider-head-actions [aria-expanded] svg,
+  .model-settings-tree .model-tree-toggle svg:last-child {
+    transition: none;
+  }
+}

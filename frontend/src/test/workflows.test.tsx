@@ -5,10 +5,10 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { Editor } from "../features/Editor";
+import { Editor } from "../features/editor/Editor";
 import { toggleMarkdownFormat } from "../lib/markdownPreview";
-import { ChatPanel } from "../features/ChatPanel";
-import { Settings } from "../features/Settings";
+import { ChatPanel } from "../features/chat/ChatPanel";
+import { Settings } from "./SettingsHarness";
 import { DEFAULT_EDITOR_PREFS, loadEditorPrefs } from "../lib/editorPrefs";
 import { request } from "../lib/api";
 import { EventsProvider, useEvents } from "../lib/events";
@@ -133,6 +133,7 @@ describe("日常写作核心闭环", () => {
             onSave={async () => {}}
           />
           <button onClick={() => setOpen(true)}>打开设置</button>
+          <button onClick={() => setOpen(false)}>返回编辑</button>
           <Settings open={open} onOpenChange={setOpen} />
         </>
       );
@@ -158,7 +159,7 @@ describe("日常写作核心闭环", () => {
     await user.click(screen.getByRole("button", { name: "源码" }));
     expect(screen.getByRole("button", { name: "源码" })).toHaveAttribute("aria-pressed", "true");
     expect(editorElement.querySelector(".cm-md-strong")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "关闭设置" }));
+    await user.click(screen.getByRole("button", { name: "返回编辑" }));
     mounted.rerender(<PreferenceWorkflow documentKey="second" />);
     expect(bodyEditor().dom.querySelector(".cm-md-strong")).toBeNull();
     expect(loadEditorPrefs().mode).toBe("source");

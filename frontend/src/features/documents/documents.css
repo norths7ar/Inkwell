@@ -1,0 +1,155 @@
+@layer components {
+  .document-content,
+  .pending-content,
+  .trash-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .pending-content {
+    overflow-y: auto;
+  }
+
+  .trash-content > .empty-state {
+    flex: 1;
+  }
+
+  .trash-preview {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    width: 100%;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 28px 40px 40px;
+  }
+
+  .trash-preview-title {
+    font-size: 24px;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0 0 8px;
+  }
+
+  .trash-preview-meta {
+    font-size: 12px;
+    color: var(--ink-3);
+    margin: 0 0 24px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .trash-preview-body {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: Georgia, "Noto Serif SC", "Microsoft YaHei", serif;
+    font-size: 16px;
+    line-height: 2;
+    color: var(--ink);
+  }
+
+  .document-content > .empty-state {
+    flex: 1;
+  }
+
+  .document-content {
+    position: relative;
+    isolation: isolate;
+    margin: 0 4px 8px;
+  }
+  .paper-silhouette {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+    fill: #fff;
+    filter: drop-shadow(0 3px 3px #182b4009) drop-shadow(0 10px 12px #182b4014);
+    z-index: -1;
+  }
+  .document-content .editor-panel {
+    position: relative;
+    background: transparent;
+    padding-bottom: 30px;
+  }
+  .workspace-document .panel-toolbar {
+    background: transparent;
+    border: 0;
+    padding: 8px 8px 0;
+  }
+  .editor-info {
+    gap: 3px;
+  }
+  .editor-actions {
+    gap: 1px;
+  }
+  .editor-actions > .editor-word-count {
+    position: absolute;
+    left: 15px;
+    bottom: 8px;
+    height: 22px;
+    font-size: 11px;
+  }
+  .toolbar-divider {
+    background: transparent;
+    margin: 0;
+    width: 3px;
+  }
+  .editor-page {
+    padding: 34px clamp(24px, 3vw, 48px) 12px;
+    max-width: var(--editor-max-width, 760px);
+    background: transparent;
+  }
+  .field-title input {
+    font-family: var(--editor-font-family, "Noto Serif SC Variable", serif);
+    font-size: 27px;
+    font-weight: 500;
+  }
+  .editor-save-icon.is-dirty {
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: none;
+  }
+  .markdown-input .cm-scroller {
+    overscroll-behavior: contain;
+  }
+  .pending-content,
+  .trash-content {
+    margin: 8px;
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: var(--shadow-float);
+    overflow: auto;
+  }
+  .pending-content.is-parked {
+    /* Retain the two diff scrollboxes while the author checks the current document. */
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .review-toolbar {
+    flex: none;
+  }
+  .review-chat-toggle {
+    flex: none;
+    margin-inline-start: auto;
+  }
+  .trash-preview-title,
+  .trash-preview-body {
+    font-family: var(--editor-font-family, "Noto Serif SC Variable", serif);
+  }
+  .trash-content .editor-actions > .button {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  .trash-content .editor-actions > .button:hover {
+    background: var(--bg-hover);
+  }
+}

@@ -2,9 +2,9 @@ import { useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import App from "../App";
+import App from "../app/App";
 import { writeDocumentDraft } from "../lib/documentDrafts";
-import type { EditorHandle } from "../features/Editor";
+import type { EditorHandle } from "../features/editor/Editor";
 import type { SearchNavigation } from "../lib/searchNavigation";
 import {
   DEFAULT_EDITOR_VIEW_STATE,
@@ -16,25 +16,30 @@ import {
   type EditorViewState,
 } from "../lib/workspaceSession";
 
-vi.mock("../features/ChatPanel", () => ({ ChatPanel: () => null }));
-vi.mock("../features/Settings", () => ({ Settings: () => null }));
-vi.mock("../features/RevisionDialog", () => ({ RevisionDialog: () => null }));
+vi.mock("../features/chat/ChatPanel", () => ({ ChatPanel: () => null }));
+vi.mock("../features/settings/GlobalSettingsPage", () => ({
+  useGlobalSettingsPage: () => ({ page: null, allowLeave: () => true }),
+}));
+vi.mock("../features/home/HomeBackdrop", () => ({ HomeBackdrop: () => null }));
+vi.mock("../features/editor/RevisionDialog", () => ({ RevisionDialog: () => null }));
 vi.mock("../lib/events", () => ({
   EventsProvider: ({ children }: { children: ReactNode }) => children,
   useEvents: () => undefined,
 }));
-vi.mock("../features/Editor", () => ({
+vi.mock("../features/editor/Editor", () => ({
   Editor: ({
     value,
     viewState,
     ref,
     tabsBar,
+    toolbarStart,
     searchNavigation,
   }: {
     value: { title: string };
     viewState: EditorViewState;
     ref: Ref<EditorHandle>;
     tabsBar?: ReactNode;
+    toolbarStart?: ReactNode;
     searchNavigation?: SearchNavigation;
   }) => {
     const [initialView] = useState(viewState);
@@ -47,6 +52,7 @@ vi.mock("../features/Editor", () => ({
     }));
     return (
       <>
+        {toolbarStart}
         {tabsBar}
         <output aria-label="搜索定位">{JSON.stringify(searchNavigation ?? null)}</output>
         <output aria-label="编辑器状态">
@@ -158,6 +164,7 @@ describe("工作区会话", () => {
       default_visibility: "local",
       updated_at: "",
     };
+    const context = Array.from({ length: 20 }, (_, index) => `原稿第 ${index + 1} 行`).join("\n");
     const change = {
       id: "change-1",
       book_id: book.id,
@@ -167,13 +174,26 @@ describe("工作区会话", () => {
       target_id: first.id,
       action: "update",
       title: "第1章",
-      before_content: "正文",
-      after_content: "建议",
+      before_content: `${context}\n正文`,
+      after_content: `${context}\n建议`,
       status: "pending",
     };
     const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
       const url = String(input);
       if (url === "/api/books") return Response.json([book]);
+      if (url.endsWith("/chapters"))
+        return Response.json([
+          {
+            id: first.id,
+            book_id: book.id,
+            title: change.title,
+            content: change.before_content,
+            summary: "",
+            volume_id: null,
+            sort_order: 0,
+            word_count: 100,
+          },
+        ]);
       if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
       if (url.includes("pending-changes?")) return Response.json([change]);
       if (url.endsWith("/apply") && options?.method === "POST")
@@ -200,6 +220,23 @@ describe("工作区会话", () => {
     fireEvent.click(apply);
     expect(await screen.findByRole("alert")).toHaveTextContent("请先打开并保存后再操作");
     expect(fetchMock.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: /^提出建议时的内容：展开/ }));
+    const before = screen.getByLabelText("提出建议时的内容");
+    const after = screen.getByLabelText("待采用版本");
+    before.scrollTop = 120;
+    after.scrollTop = 230;
+    fireEvent.click(screen.getByRole("button", { name: "打开当前文档" }));
+    const returnToReview = await screen.findByRole("button", { name: "返回待审变更" });
+    expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();
+    fireEvent.click(returnToReview);
+    expect(await screen.findByRole("button", { name: /^提出建议时的内容：收起/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByLabelText("提出建议时的内容").scrollTop).toBe(120);
+    expect(screen.getByLabelText("待采用版本").scrollTop).toBe(230);
+
     act(() => writeDocumentDraft("book-1:chapter:chapter-1", null));
     fireEvent.click(apply);
     await waitFor(() =>
@@ -281,8 +318,7 @@ describe("工作区会话", () => {
       render(<App />);
       await screen.findByRole("combobox", { name: "建议状态" });
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: "切换分区或返回书架" })).toHaveAttribute(
-          "title",
+        expect(screen.getByRole("complementary", { name: "作品目录" })).toHaveTextContent(
           book.title,
         ),
       );
@@ -315,7 +351,7 @@ describe("工作区会话", () => {
           window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
         });
         await waitFor(() =>
-          expect(screen.getByRole("button", { name: "切换分区或返回书架" })).toHaveTextContent(
+          expect(screen.getByRole("complementary", { name: "作品目录" })).toHaveTextContent(
             otherBook.title,
           ),
         );

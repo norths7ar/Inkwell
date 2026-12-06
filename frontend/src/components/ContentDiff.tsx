@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { diffChars, diffLines, type Change } from "diff";
 import { Button } from "./ui";
 
@@ -86,10 +86,38 @@ export function ContentDiff({
   afterLabel?: string;
 }) {
   const comparison = useMemo(() => compare(before, after), [before, after]);
+  const areaRef = useRef<HTMLDivElement>(null);
+  const beforeRef = useRef<HTMLPreElement>(null);
+  const afterRef = useRef<HTMLPreElement>(null);
   const [expansion, setExpansion] = useState<{
     comparison: typeof comparison;
     indices: Set<number>;
   } | null>(null);
+
+  useEffect(() => {
+    const area = areaRef.current;
+    const left = beforeRef.current;
+    const right = afterRef.current;
+    if (!area || !left || !right) return;
+    const columns = [left, right];
+
+    function scrollTogether(event: WheelEvent) {
+      const target = event.target;
+      if (!(target instanceof Node) || event.ctrlKey || event.shiftKey) return;
+      if (columns.some((column) => column.contains(target))) return;
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      if (!columns.some((column) => column.scrollHeight > column.clientHeight)) return;
+
+      event.preventDefault();
+      for (const column of columns) {
+        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? column.clientHeight : 1;
+        column.scrollTop += event.deltaY * unit;
+      }
+    }
+
+    area.addEventListener("wheel", scrollTogether, { passive: false });
+    return () => area.removeEventListener("wheel", scrollTogether);
+  }, [mode]);
 
   function unchanged(part: Change, index: number, side?: Side) {
     const lines = linesOf(part.value);
@@ -146,7 +174,7 @@ export function ContentDiff({
     return nodes;
   }
 
-  return (
+  const notices = (
     <>
       {comparison.timedOut && (
         <p className="muted" role="status">
@@ -154,32 +182,54 @@ export function ContentDiff({
         </p>
       )}
       {comparison.equal && <p className="muted">正文没有变化。</p>}
-      {mode === "split" ? (
-        <div className="diff-grid">
+    </>
+  );
+
+  if (mode === "split") {
+    return (
+      <div className="review-diff-area" ref={areaRef}>
+        <div className="pending-legend-row">
+          <span className="pending-legend-label">正文对照</span>
+          <div className="pending-legend-pills">
+            <span className="legend-pill legend-pill-added">新增</span>
+            <span className="legend-pill legend-pill-removed">删除</span>
+          </div>
+        </div>
+        {notices}
+        <div className="diff-grid review-diff-grid">
           <div className="diff-before">
             <h4>{beforeLabel}</h4>
-            <pre aria-label={beforeLabel}>{before ? renderSide("before") : "（空）"}</pre>
+            <pre ref={beforeRef} aria-label={beforeLabel} tabIndex={0}>
+              {before ? renderSide("before") : "（空）"}
+            </pre>
           </div>
           <div className="diff-after">
             <h4>{afterLabel}</h4>
-            <pre aria-label={afterLabel}>{after ? renderSide("after") : "（空）"}</pre>
+            <pre ref={afterRef} aria-label={afterLabel} tabIndex={0}>
+              {after ? renderSide("after") : "（空）"}
+            </pre>
           </div>
         </div>
-      ) : (
-        <pre className="revision-diff-pre" aria-label="正文差异">
-          {!before && !after
-            ? "（空白）"
-            : comparison.parts.map((part, index) =>
-                !part.added && !part.removed ? (
-                  unchanged(part, index)
-                ) : (
-                  <span key={index} className={part.added ? "diff-added" : "diff-removed"}>
-                    {part.value}
-                  </span>
-                ),
-              )}
-        </pre>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {notices}
+      <pre className="revision-diff-pre" aria-label="正文差异">
+        {!before && !after
+          ? "（空白）"
+          : comparison.parts.map((part, index) =>
+              !part.added && !part.removed ? (
+                unchanged(part, index)
+              ) : (
+                <span key={index} className={part.added ? "diff-added" : "diff-removed"}>
+                  {part.value}
+                </span>
+              ),
+            )}
+      </pre>
     </>
   );
 }

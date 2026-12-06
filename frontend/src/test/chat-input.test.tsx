@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatPanel } from "../features/ChatPanel";
-import { chatDraftKey, getChatDraft, setChatDraft } from "../features/chatDrafts";
+import { ChatPanel } from "../features/chat/ChatPanel";
+import { chatDraftKey, getChatDraft, setChatDraft } from "../features/chat/chatDrafts";
 import { registerCreativeEditor } from "../lib/documentSaving";
 import { EventsProvider } from "../lib/events";
 import {
@@ -578,11 +578,35 @@ describe("聊天输入保留", () => {
     }
   });
 
-  it("重开对话也能按运行显示待审与已处理状态", async () => {
+  it("重开对话时将真实待审记录关联到提案回复，隐藏提案工具原始数据", async () => {
     const onPending = vi.fn();
+    const proposalTool = { call_id: "tool-call-id", name: "propose_chapter_edit" };
     mockChat(false, (url) => {
       if (url.endsWith("/messages"))
-        return Response.json([textMessage("answer", "assistant", 1, "写作建议")]);
+        return Response.json([
+          textMessage("proposal", "assistant", 1, "写作建议", [
+            {
+              ...proposalTool,
+              type: "tool_call",
+              arguments_json: JSON.stringify({
+                action: "update",
+                target_id: "private-chapter-id",
+                edits: [{ search: "原文片段", replace: "替换片段" }],
+              }),
+            },
+          ]),
+          textMessage("result", "tool", 2, "", [
+            {
+              ...proposalTool,
+              type: "tool_result",
+              content: JSON.stringify({ ok: true, pending_change_id: "p1" }),
+              is_error: false,
+            },
+          ]),
+          textMessage("answer", "assistant", 3, "已提出修改。"),
+          textMessage("steer", "user", 4, "再看下措辞。"),
+          textMessage("later", "assistant", 5, "我再考虑一下。"),
+        ]);
       if (url.endsWith("/sessions/session-1/pending-changes"))
         return Response.json([
           { id: "p1", title: "建议甲", run_id: run.id, status: "pending" },
@@ -591,9 +615,16 @@ describe("聊天输入保留", () => {
         ]);
     });
     render(<ChatPanel bookId={session.book_id} onPending={onPending} />);
-    fireEvent.click(await screen.findByRole("button", { name: "建议甲 · 去审阅" }));
+    const proposalLink = await screen.findByRole("button", { name: "建议甲 · 去审阅" });
+    const proposalTurn = proposalLink.closest<HTMLElement>(".chat-history-item")!;
+    expect(within(proposalTurn).getByText("已提出修改。")).toBeInTheDocument();
+    fireEvent.click(proposalLink);
     expect(onPending).toHaveBeenCalledWith("p1");
     expect(screen.getByText("建议乙 · 已应用")).toBeInTheDocument();
     expect(screen.getByText("建议丙 · 已拒绝")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "已调用 1 项工具" }));
+    expect(screen.getByText("提出章节修改")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "提出章节修改" })).not.toBeInTheDocument();
+    expect(proposalTurn).not.toHaveTextContent(/private-chapter-id|tool-call-id|原文片段|替换片段/);
   });
 });

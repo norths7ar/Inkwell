@@ -1,0 +1,247 @@
+@layer components {
+  .workspace-shell {
+    display: grid;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    background: var(--bg-sidebar-solid);
+    transition: grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .workspace-shell.is-resizing,
+  .workspace-shell.is-resizing .workspace-body {
+    transition: none;
+  }
+
+  .workspace-shell.is-resizing {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  .directory-sidebar {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+    opacity: 1;
+    transition: opacity 180ms ease;
+  }
+
+  .sidebar-resize-handle {
+    position: absolute;
+    top: var(--rail-h);
+    right: 0;
+    bottom: 0;
+    width: 5px;
+    cursor: col-resize;
+    z-index: 4;
+    transition: background-color 140ms ease;
+  }
+
+  .sidebar-resize-handle:hover,
+  .workspace-shell.is-resizing .sidebar-resize-handle {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .workspace-shell.sidebar-collapsed .directory-sidebar {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .workspace-rail {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+  .activity-region {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: var(--bg-sidebar-solid);
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .rail-header {
+    height: var(--rail-h);
+    flex: none;
+    display: grid;
+    place-items: center;
+  }
+  .rail-logo {
+    border: 0;
+    padding: 5px;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .rail-logo img,
+  .rail-logo svg {
+    width: 27px;
+    height: 27px;
+  }
+  .rail-primary,
+  .rail-secondary {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+  }
+  .rail-primary {
+    padding-top: 12px;
+  }
+  .rail-space {
+    min-height: 18px;
+  }
+  .rail-action {
+    position: relative;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 7px;
+    color: var(--ink-3);
+    background: transparent;
+    cursor: pointer;
+  }
+  .rail-action:hover {
+    background: var(--bg-hover);
+    color: var(--accent);
+  }
+  .rail-action[aria-current="page"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .rail-bottom {
+    margin-top: auto;
+    margin-bottom: 12px;
+    flex-shrink: 0;
+  }
+  .rail-badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    font-size: 10px;
+    min-width: 15px;
+    height: 15px;
+    background: #fff;
+    color: var(--accent);
+    border-radius: 8px;
+  }
+
+  .workspace-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 0px;
+    gap: 0px;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    transition: grid-template-columns 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .workspace-document,
+  .workspace-chat {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    transition: opacity 180ms ease;
+  }
+
+  .companion-resize-handle {
+    position: absolute;
+    top: var(--rail-h);
+    left: 0;
+    bottom: 0;
+    width: 5px;
+    cursor: col-resize;
+    z-index: 5;
+    transition: background-color 140ms ease;
+  }
+
+  .companion-resize-handle:hover,
+  .workspace-shell.is-resizing .companion-resize-handle {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .workspace-document {
+    z-index: 2;
+    overflow: visible;
+  }
+
+  .workspace-document.is-collapsed {
+    overflow: hidden;
+    opacity: 0;
+    border: 0;
+    pointer-events: none;
+  }
+
+  .workspace-chat {
+    z-index: 1;
+    opacity: 1;
+    padding: 4px 8px 8px 12px;
+    overflow: visible;
+  }
+
+  .workspace-chat.is-collapsed {
+    padding: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .workspace-chat > .chat-panel {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .workspace-document > .alert {
+    flex-shrink: 0;
+    margin: 10px 12px 0;
+  }
+
+  .review-view .workspace-chat {
+    --chat-padding-start: 12px;
+    --chat-padding-end: 8px;
+    padding-inline: var(--chat-padding-start) var(--chat-padding-end);
+    overflow: hidden;
+  }
+  .review-view .workspace-chat.is-collapsed {
+    padding: 0;
+  }
+  /* Keep message wrapping and the history scroll position stable while the rail closes. */
+  .review-view .workspace-chat > .chat-panel {
+    inline-size: calc(
+      var(--workspace-companion-width) - var(--chat-padding-start) - var(--chat-padding-end)
+    );
+  }
+
+  .settings-view {
+    padding: 8px 12px 12px 4px;
+  }
+  .settings-view .book-settings-page {
+    border-radius: 9px;
+    overflow: hidden;
+    box-shadow: var(--shadow-float);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .workspace-shell,
+    .directory-sidebar,
+    .workspace-body,
+    .workspace-document,
+    .workspace-chat {
+      transition: none;
+    }
+  }
+}

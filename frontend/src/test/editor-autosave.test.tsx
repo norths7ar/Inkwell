@@ -1,7 +1,7 @@
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { Editor, type DocumentValue } from "../features/Editor";
+import { Editor, type DocumentValue } from "../features/editor/Editor";
 import { readDocumentDraft } from "../lib/documentDrafts";
 import { flushCreativeDocuments, type DocumentSaveMode } from "../lib/documentSaving";
 

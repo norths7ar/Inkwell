@@ -1,0 +1,38 @@
+.book-cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.book-cover-editor {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.book-cover-thumb {
+  width: 76px;
+  height: 114px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 3px 8px 8px 3px;
+  border: 1px solid var(--line);
+  background: linear-gradient(145deg, var(--cover-dark) 0%, var(--cover-light) 100%);
+}
+
+.book-cover-thumb-empty {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--ink-inverse) 72%, transparent);
+}
+
+.book-cover-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}

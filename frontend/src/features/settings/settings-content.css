@@ -1,0 +1,154 @@
+.writing-settings,
+.data-about {
+  width: min(100%, 880px);
+  margin-inline: auto;
+}
+
+.writing-section {
+  padding-block: 0 30px;
+  scroll-margin-block-start: 24px;
+}
+
+.writing-section + .writing-section {
+  border-top: 1px solid var(--line);
+  padding-block-start: 26px;
+}
+
+.writing-header,
+.writing-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.writing-header {
+  justify-content: space-between;
+  gap: 4px 20px;
+}
+
+.writing-actions {
+  gap: 4px 16px;
+}
+
+.writing-state:empty {
+  display: none;
+}
+
+.writing-header h2,
+.data-about .settings-sec-head > .settings-sec-title,
+.data-about .settings-sec-head > div > .settings-sec-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.writing-description,
+.writing-hint,
+.writing-state {
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.writing-description {
+  margin: 4px 0 12px;
+}
+
+.writing-hint {
+  margin: 8px 0 0;
+}
+
+.writing-section textarea {
+  display: block;
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+}
+
+.data-about {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.data-about .settings-sec-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.data-about .settings-sec-head > div {
+  flex: 1 1 280px;
+}
+
+.data-about .settings-sec-sub {
+  max-width: 42em;
+  margin: 4px 0 0;
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+
+.data-about .settings-sec-head > .button-primary {
+  min-height: 30px;
+  padding: 4px 8px;
+  color: var(--accent);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.data-about .settings-sec-head > .button-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.data-about .flat-row-title,
+.data-about .kv-code {
+  overflow-wrap: anywhere;
+}
+
+.about-brand {
+  margin-top: auto;
+  padding-block: 62px 12px;
+  text-align: center;
+}
+
+.about-brand img {
+  display: block;
+  margin: 0 auto 10px;
+}
+
+.about-brand h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.about-version,
+.about-meta {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.about-version {
+  margin: 3px 0 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
+  margin: 0;
+}
+
+.about-meta a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
+.about-meta a:hover {
+  color: var(--accent);
+}

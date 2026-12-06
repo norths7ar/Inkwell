@@ -1,0 +1,123 @@
+@layer components {
+  .pending-panel {
+    @apply flex h-full min-h-0 flex-col;
+  }
+  .pending-review {
+    @apply flex flex-1 min-h-0 flex-col;
+  }
+  .pending-review-header {
+    @apply flex shrink-0 items-center justify-between gap-4 border-b border-ui-line px-5 py-3;
+    min-height: 54px;
+  }
+  .pending-review-title {
+    @apply flex min-w-0 items-center gap-2;
+  }
+  .pending-review-title h3 {
+    @apply truncate text-base font-semibold text-ui-ink;
+  }
+  .pending-review-actions {
+    @apply flex shrink-0 items-center gap-2;
+  }
+  .button-secondary.button-tone-success {
+    @apply bg-ui-success text-ui-inverse hover:bg-ui-success-hover;
+  }
+  .button-secondary.button-tone-danger {
+    @apply border-ui-danger-line bg-ui-danger-soft/70 text-ui-danger-ink hover:bg-ui-danger-soft;
+  }
+  .pending-meta-strip {
+    @apply flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b border-ui-line bg-ui-bg-muted/60 px-5 py-2.5 text-xs text-ui-ink-2;
+  }
+  .pending-meta-item {
+    @apply inline-flex items-center gap-1.5;
+  }
+  .pending-meta-item strong {
+    @apply font-medium text-ui-ink-2;
+  }
+  .pending-review-body {
+    @apply min-h-0 flex-1 overflow-y-auto px-5 py-4;
+  }
+  .pending-legend-row {
+    @apply mb-3 flex items-center justify-between gap-4;
+  }
+  .pending-legend-label {
+    @apply text-xs font-medium text-ui-ink-2;
+  }
+  .pending-legend-pills {
+    @apply flex items-center gap-2;
+  }
+  .legend-pill {
+    @apply inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium;
+  }
+  .legend-pill-added {
+    @apply bg-ui-success-soft text-ui-success-ink;
+  }
+  .legend-pill-removed {
+    @apply bg-ui-danger-soft text-ui-danger-ink;
+  }
+  .diff-grid {
+    @apply grid grid-cols-2 overflow-hidden rounded-xl border border-ui-line/80 bg-ui-surface;
+  }
+  .diff-grid h4 {
+    @apply border-b border-ui-line bg-ui-bg-muted/80 px-4 py-2.5 text-xs font-medium text-ui-ink-2;
+  }
+  .diff-grid pre {
+    @apply min-h-32 whitespace-pre-wrap break-words px-4 py-3.5 text-sm leading-7 text-ui-ink;
+    font-family: inherit;
+    overflow-wrap: anywhere;
+  }
+  .diff-before {
+    @apply border-r border-ui-line;
+  }
+  .diff-after {
+    @apply bg-ui-surface;
+  }
+  .diff-line-changed-old {
+    background: color-mix(in srgb, var(--diff-removed) 35%, transparent);
+  }
+  .diff-line-changed-new {
+    background: color-mix(in srgb, var(--diff-added) 35%, transparent);
+  }
+  .diff-removed {
+    @apply rounded bg-ui-danger-soft/90 px-0.5 text-ui-danger-ink;
+  }
+  .diff-added {
+    @apply rounded bg-ui-success-soft/90 px-0.5 text-ui-success-ink;
+  }
+  .pending-feedback {
+    @apply flex items-center justify-between gap-3 border-b border-ui-line px-5 py-2.5 text-xs;
+  }
+  .diff-context-toggle {
+    display: block;
+    margin-block: 0.5rem;
+    white-space: normal;
+  }
+  .review-fields {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-block: 0 1rem;
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .review-fields caption {
+    text-align: left;
+    padding-block: 0.5rem;
+    font-weight: 500;
+  }
+  .review-fields th,
+  .review-fields td {
+    padding: 0.5rem;
+    text-align: left;
+    vertical-align: top;
+    white-space: pre-wrap;
+    border-bottom: 1px solid var(--line);
+  }
+  .revision-diff-description {
+    margin: 0;
+    padding: 10px 14px;
+    overflow-wrap: anywhere;
+  }
+  .diff-grid > div {
+    min-width: 0;
+  }
+}

@@ -1,0 +1,41 @@
+.app-scenes {
+  position: relative;
+  height: 100svh;
+  overflow: hidden;
+}
+.app-scenes > .home-scene,
+.workspace-scene {
+  position: absolute;
+  inset: 0;
+}
+.app-scenes > .home-scene {
+  z-index: 3;
+}
+.app-scenes > .home-scene > main {
+  height: 100%;
+  min-height: 0;
+}
+.workspace-scene {
+  z-index: 2;
+  background: var(--bg-sidebar-solid);
+}
+.app-scenes[data-phase="home"] > .workspace-scene,
+.app-scenes[data-phase="preparing"] > .workspace-scene,
+.app-scenes[data-phase="workspace"] > .home-scene {
+  visibility: hidden;
+}
+.app-scenes[data-phase="entering"] > .home-scene,
+.app-scenes[data-phase="preparing"] > .home-scene,
+.app-scenes[data-phase="leaving"] > .home-scene {
+  pointer-events: none;
+}
+.app-scenes .reset-to-desk *,
+.app-scenes .reset-to-desk *::before,
+.app-scenes .reset-to-desk *::after {
+  transition: none !important;
+  animation: none !important;
+}
+.app-scenes:not([data-phase="workspace"]) .workspace-shell,
+.app-scenes:not([data-phase="workspace"]) .workspace-body {
+  transition: none !important;
+}

@@ -1,0 +1,133 @@
+.book-settings-page {
+  container-type: inline-size;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-canvas);
+  color: var(--ink);
+}
+
+.book-settings-page-form {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100%;
+}
+
+.book-settings-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  min-height: 72px;
+  padding: 10px clamp(24px, 4cqi, 40px);
+  border-block-end: 1px solid var(--line);
+}
+
+.book-settings-page-header h1 {
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.book-settings-page-actions,
+.book-settings-page-cover-actions,
+.book-settings-page-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.book-settings-page-discard {
+  margin-inline-end: 4px;
+}
+
+.book-settings-page-scroll {
+  grid-row: 3;
+  overflow: auto;
+}
+
+.book-settings-page-content {
+  width: min(100%, 920px);
+  margin-inline: auto;
+  padding: 32px clamp(24px, 4cqi, 40px) 44px;
+}
+
+.book-settings-page-details {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  align-items: start;
+  gap: 24px clamp(24px, 5cqi, 56px);
+}
+
+.book-settings-page-fields {
+  display: grid;
+  gap: 20px;
+}
+
+.book-settings-page-exports {
+  display: grid;
+  gap: 12px;
+  margin-top: 32px;
+  padding-top: 22px;
+  border-block-start: 1px solid var(--line);
+}
+
+.book-settings-page-exports h2 {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.book-settings-page-cover-controls {
+  margin-block-start: 8px;
+}
+
+.book-settings-page-cover-controls > .muted {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.book-settings-page-export-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: start;
+}
+
+.book-settings-page-cover-actions {
+  gap: 4px;
+  margin-inline: -4px;
+}
+
+.book-settings-page-cover-actions .button {
+  gap: 4px;
+  padding-inline: 4px;
+}
+
+.book-settings-page .book-cover-thumb {
+  width: 180px;
+  max-width: 100%;
+  height: auto;
+  aspect-ratio: 2 / 3;
+}
+
+.book-settings-page .book-cover-thumb-empty {
+  color: var(--ink-2);
+  background: var(--bg-subtle);
+}
+
+.book-settings-page-form > [role="alert"] {
+  grid-row: 2;
+  margin: 10px clamp(24px, 4cqi, 40px) 0;
+}
+
+@container (width < 550px) {
+  .book-settings-page-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .book-settings-page-export-actions {
+    display: flex;
+  }
+}
