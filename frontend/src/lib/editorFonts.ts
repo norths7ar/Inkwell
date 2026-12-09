@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const EDITOR_FONT_IDS = ["wenkai", "noto-serif-sc", "noto-sans-sc"] as const;
+export const EDITOR_FONT_IDS = ["wenkai", "noto-serif-sc", "noto-sans-sc", "misans"] as const;
 export type EditorFontId = (typeof EDITOR_FONT_IDS)[number];
 
 export const EDITOR_FONTS: Record<
@@ -21,6 +21,11 @@ export const EDITOR_FONTS: Record<
     label: "Noto 黑体（简体中文）",
     family: "Noto Sans SC Variable",
     fallback: '"LXGW WenKai Lite", sans-serif',
+  },
+  misans: {
+    label: "MiSans（小米）",
+    family: "MiSans",
+    fallback: '"Noto Sans SC Variable", sans-serif',
   },
 };
 

@@ -152,3 +152,19 @@
 .about-meta a:hover {
   color: var(--accent);
 }
+
+.about-fonts {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.about-fonts summary {
+  width: fit-content;
+  margin-inline: auto;
+  cursor: pointer;
+}
+
+.about-fonts[open] .about-meta {
+  margin-top: 8px;
+}

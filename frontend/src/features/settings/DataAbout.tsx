@@ -21,6 +21,24 @@ export function DataAbout() {
           </a>
           <span>© 2026 norths7ar</span>
         </p>
+        <details className="about-fonts">
+          <summary>字体与许可</summary>
+          <p className="about-meta">
+            <span>本软件使用</span>
+            <a href="/licenses/lxgw-wenkai-lite-OFL.txt" target="_blank" rel="noreferrer">
+              霞鹜文楷
+            </a>
+            <a href="/licenses/noto-serif-sc-OFL.txt" target="_blank" rel="noreferrer">
+              Noto 宋体
+            </a>
+            <a href="/licenses/noto-sans-sc-OFL.txt" target="_blank" rel="noreferrer">
+              Noto 黑体
+            </a>
+            <a href="/licenses/MiSans-license.pdf" target="_blank" rel="noreferrer">
+              MiSans（小米）
+            </a>
+          </p>
+        </details>
       </footer>
     </div>
   );

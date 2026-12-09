@@ -4,6 +4,8 @@ import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-serif-sc";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-regular.css";
 import "lxgw-wenkai-lite-webfont/lxgwwenkailite-bold.css";
+import "misans/lib/Normal/MiSans-Regular.min.css";
+import "misans/lib/Normal/MiSans-Bold.min.css";
 import App from "./app/App";
 import { applyEditorPrefs, loadEditorPrefs } from "./lib/editorPrefs";
 
