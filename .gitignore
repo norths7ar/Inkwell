@@ -15,3 +15,4 @@ data/
 frontend/node_modules/
 frontend/dist/
 /AGENTS.md
+/scripts/document-backups.json

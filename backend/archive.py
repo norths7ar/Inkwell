@@ -34,6 +34,7 @@ class ArchiveRecord(BaseModel):
 
 
 class ArchiveBook(ArchiveRecord):
+    id: str | None = None
     description: str
     rules_markdown: str
     default_visibility: Visibility
@@ -46,6 +47,7 @@ class ArchiveVolume(ArchiveRecord):
 
 
 class ArchiveChapter(ArchiveRecord):
+    id: str | None = None
     path: str
     volume_key: str | None
     summary: str = ""
@@ -53,11 +55,19 @@ class ArchiveChapter(ArchiveRecord):
 
 
 class ArchiveEntry(ArchiveRecord):
+    id: str | None = None
     path: str
     kind: EntryKind
     category: str
     visibility: Visibility
     meta_json: str
+    sort_order: int
+
+
+class ArchiveFolder(ArchiveRecord):
+    id: str
+    kind: EntryKind
+    description: str
     sort_order: int
 
 
@@ -68,6 +78,7 @@ class Manifest(BaseModel):
     book: ArchiveBook
     volumes: list[ArchiveVolume] = Field(default_factory=list)
     chapters: list[ArchiveChapter] = Field(default_factory=list)
+    folders: list[ArchiveFolder] = Field(default_factory=list)
     entries: list[ArchiveEntry] = Field(default_factory=list)
     cover: str | None = None
 
@@ -118,6 +129,7 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
     }
     manifest = Manifest(
         book=ArchiveBook(
+            id=book.id,
             title=book.title,
             description=book.description,
             rules_markdown=book.rules_markdown,
@@ -136,6 +148,18 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
             )
             for volume in volumes
         ],
+        folders=[
+            ArchiveFolder(
+                id=folder.id,
+                kind=folder.kind,
+                title=folder.title,
+                description=folder.description,
+                sort_order=folder.sort_order,
+                created_at=folder.created_at,
+                updated_at=folder.updated_at,
+            )
+            for folder in content.list_entry_folders(conn, book.id)
+        ],
     )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -145,6 +169,7 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
             archive.writestr(path, chapter.content.encode("utf-8"))
             manifest.chapters.append(
                 ArchiveChapter(
+                    id=chapter.id,
                     path=path,
                     title=chapter.title,
                     volume_key=chapter.volume_id,
@@ -160,6 +185,7 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
             archive.writestr(path, entry.content.encode("utf-8"))
             manifest.entries.append(
                 ArchiveEntry(
+                    id=entry.id,
                     path=path,
                     title=entry.title,
                     kind=entry.kind,
@@ -230,6 +256,9 @@ def import_zip(conn: sqlite3.Connection, raw: bytes, covers_dir: Path) -> Book:
         volume_keys = [volume.key for volume in manifest.volumes]
         if len(set(volume_keys)) != len(volume_keys):
             raise ValueError("Duplicate volume keys")
+        folder_keys = {(folder.kind, folder.title.strip()) for folder in manifest.folders}
+        if len(folder_keys) != len(manifest.folders) or any(not title for _, title in folder_keys):
+            raise ValueError("Duplicate or empty folder names")
         paths = [item.path for item in [*manifest.chapters, *manifest.entries]]
         if len(set(paths)) != len(paths):
             raise ValueError("Duplicate content references")
@@ -284,6 +313,18 @@ def import_zip(conn: sqlite3.Connection, raw: bytes, covers_dir: Path) -> Book:
                     else None,
                 )
                 _restore_times(conn, "chapters", item.id, chapter)
+            # Older archives rely on create_entry to infer folders from categories.
+            # Restore explicit folders first so empty folders and their metadata survive.
+            for folder in manifest.folders:
+                item = content.create_entry_folder(
+                    conn,
+                    book_id=book.id,
+                    kind=folder.kind,
+                    title=folder.title,
+                    description=folder.description,
+                    sort_order=folder.sort_order,
+                )
+                _restore_times(conn, "entry_folders", item.id, folder)
             for entry in manifest.entries:
                 item = content.create_entry(
                     conn,
