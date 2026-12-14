@@ -66,6 +66,11 @@ class ChapterInput(Input):
     sort_order: int = 0
 
 
+class ChapterMoveInput(Input):
+    volume_id: str | None
+    before_id: str | None = None
+
+
 class EntryInput(Input):
     title: str = Field(default="未命名设定", min_length=1)
     kind: EntryKind = EntryKind.NOTE
@@ -378,6 +383,19 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     @router.get("/chapters/{chapter_id}")
     async def chapter(chapter_id: str) -> Chapter:
         return required(content.get_chapter(runtime.conn, chapter_id))
+
+    @router.post("/chapters/{chapter_id}/move", status_code=204)
+    async def move_chapter(chapter_id: str, body: ChapterMoveInput) -> Response:
+        with ensure_transaction(runtime.conn, immediate=True):
+            chapter = required(content.get_chapter(runtime.conn, chapter_id))
+            check_volume(chapter.book_id, body.volume_id)
+            try:
+                moved = content.move_chapter(runtime.conn, chapter, body.volume_id, body.before_id)
+            except ValueError as exc:
+                raise HTTPException(409, "Chapter is no longer in the target volume") from exc
+        if moved:
+            changed(chapter.book_id, "chapter", chapter_id)
+        return Response(status_code=204)
 
     @router.put("/chapters/{chapter_id}/document", response_model=Chapter)
     async def save_chapter_document(chapter_id: str, body: DocumentSaveInput) -> Chapter | Entry:

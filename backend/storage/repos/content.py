@@ -451,6 +451,53 @@ def list_deleted_chapters(conn: sqlite3.Connection, book_id: str) -> list[Chapte
     return [_chapter_from_row(row) for row in rows]
 
 
+def move_chapter(
+    conn: sqlite3.Connection, chapter: Chapter, volume_id: str | None, before_id: str | None
+) -> bool:
+    """Move within the caller's transaction without editing the manuscript."""
+    same_volume = chapter.volume_id == volume_id
+    if before_id is None:
+        if same_volume:
+            return False
+        conn.execute("UPDATE chapters SET volume_id = ? WHERE id = ?", (volume_id, chapter.id))
+        return True
+
+    rows = conn.execute(
+        """
+        SELECT id, sort_order FROM chapters
+        WHERE book_id = ? AND volume_id IS ? AND deleted_at IS NULL
+        ORDER BY sort_order, created_at
+        """,
+        (chapter.book_id, volume_id),
+    )
+    orders = {row["id"]: row["sort_order"] for row in rows}
+    ids = list(orders)
+    if same_volume:
+        if before_id == chapter.id:
+            return False
+        ids.remove(chapter.id)
+    index = ids.index(before_id)
+    ids.insert(index, chapter.id)
+    if ids == list(orders):
+        return False
+
+    # Reuse existing positions, resolving ties and making room for a new chapter.
+    positions = list(orders.values())
+    if not same_volume:
+        positions.insert(index, positions[index])
+    for i in range(1, len(positions)):
+        positions[i] = max(positions[i], positions[i - 1] + 1)
+    conn.executemany(
+        "UPDATE chapters SET volume_id = ?, sort_order = ? WHERE id = ?",
+        [
+            (volume_id, position, item_id)
+            for item_id, position in zip(ids, positions, strict=True)
+            if orders.get(item_id) != position
+        ],
+    )
+    return True
+
+
 def update_chapter(
     conn: sqlite3.Connection,
     chapter_id: str,

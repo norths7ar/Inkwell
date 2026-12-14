@@ -153,9 +153,12 @@ type DirectoryProps = {
   createChapterDirect: (volumeId?: string | null) => void;
   createEntryDirect: (kind: EntryKind, category?: string) => void;
   moveEntry: (item: Entry, nextKind: EntryKind, nextCategory: string) => Promise<boolean>;
-  moveChapterToVolume: (item: Chapter, nextVolumeId: string | null) => Promise<void>;
+  moveChapterToVolume: (
+    item: Chapter,
+    nextVolumeId: string | null,
+    beforeId?: string,
+  ) => Promise<void>;
   dropEntryOnEntry: (dragId: string, target: Entry) => Promise<void>;
-  dropChapterOnChapter: (dragId: string, target: Chapter) => Promise<void>;
   toggleEntryVisibility: (item: Entry) => Promise<void>;
   renderChapterMenuItems: (item: Chapter) => ReactNode;
   renderEntryMenuItems: (item: Entry) => ReactNode;
@@ -185,7 +188,6 @@ export function DocumentDirectory({
   moveEntry,
   moveChapterToVolume,
   dropEntryOnEntry,
-  dropChapterOnChapter,
   toggleEntryVisibility,
   renderChapterMenuItems,
   renderEntryMenuItems,
@@ -207,9 +209,20 @@ export function DocumentDirectory({
   } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
-  function draggedRowId(kind: "chapter" | "entry", targetId: string) {
-    if (!dragItem || dragItem.kind !== kind || dragItem.id === targetId) return null;
-    if (kind === "entry" && entrySort !== "order") return null;
+  const draggedIndex =
+    dragItem?.kind === "chapter"
+      ? data.chapters.findIndex((chapter) => chapter.id === dragItem.id)
+      : -1;
+  const draggedChapter = data.chapters[draggedIndex];
+  const nextSibling =
+    draggedChapter &&
+    data.chapters.find(
+      (chapter, index) => index > draggedIndex && chapter.volume_id === draggedChapter.volume_id,
+    );
+
+  function draggedEntryId(targetId: string) {
+    if (dragItem?.kind !== "entry" || dragItem.id === targetId || entrySort !== "order")
+      return null;
     return dragItem.id;
   }
 
@@ -220,6 +233,8 @@ export function DocumentDirectory({
   }
 
   function renderChapterRow(item: Chapter) {
+    const canMoveBefore =
+      draggedChapter && draggedChapter.id !== item.id && nextSibling?.id !== item.id;
     const dropKey = `chapter:${item.id}`;
     const isSelected = selected?.kind === "chapter" && selected.id === item.id;
     const relTime = formatRelativeTime(item.updated_at || item.created_at);
@@ -228,6 +243,9 @@ export function DocumentDirectory({
         key={item.id}
         className={`${dropTarget === dropKey ? "is-drop-before" : ""}`}
         draggable
+        onMouseDown={(event) => {
+          if (event.button === 0 && event.detail > 1) event.preventDefault();
+        }}
         onContextMenu={(event) => {
           event.preventDefault();
           setDirMenu({
@@ -242,7 +260,7 @@ export function DocumentDirectory({
         }}
         onDragOver={(event) => {
           event.stopPropagation();
-          if (draggedRowId("chapter", item.id)) {
+          if (canMoveBefore) {
             event.preventDefault();
             setDropTarget(dropKey);
           } else {
@@ -254,8 +272,7 @@ export function DocumentDirectory({
           event.preventDefault();
           event.stopPropagation();
           setDropTarget(null);
-          const dragId = draggedRowId("chapter", item.id);
-          if (dragId) void dropChapterOnChapter(dragId, item);
+          if (canMoveBefore) void moveChapterToVolume(draggedChapter, item.volume_id, item.id);
           setDragItem(null);
         }}
         onDragEnd={() => {
@@ -312,7 +329,7 @@ export function DocumentDirectory({
         }}
         onDragOver={(event) => {
           event.stopPropagation();
-          if (draggedRowId("entry", item.id)) {
+          if (draggedEntryId(item.id)) {
             event.preventDefault();
             setDropTarget(dropKey);
           } else {
@@ -324,7 +341,7 @@ export function DocumentDirectory({
           event.preventDefault();
           event.stopPropagation();
           setDropTarget(null);
-          const dragId = draggedRowId("entry", item.id);
+          const dragId = draggedEntryId(item.id);
           if (dragId) void dropEntryOnEntry(dragId, item);
           setDragItem(null);
         }}
@@ -684,7 +701,7 @@ export function DocumentDirectory({
             <div
               className={`directory-uncategorized ${dropTarget === uncategorizedDropKey ? "is-drop-target" : ""}`}
               onDragOver={(event) => {
-                if (dragItem?.kind === "chapter") {
+                if (draggedChapter && draggedChapter.volume_id !== null) {
                   event.preventDefault();
                   setDropTarget(uncategorizedDropKey);
                 }
@@ -693,10 +710,7 @@ export function DocumentDirectory({
               onDrop={(event) => {
                 event.preventDefault();
                 setDropTarget(null);
-                if (dragItem?.kind === "chapter") {
-                  const ch = data.chapters.find((c) => c.id === dragItem.id);
-                  if (ch) void moveChapterToVolume(ch, null);
-                }
+                if (draggedChapter) void moveChapterToVolume(draggedChapter, null);
                 setDragItem(null);
               }}
             >
@@ -729,7 +743,7 @@ export function DocumentDirectory({
                       });
                     }}
                     onDragOver={(event) => {
-                      if (dragItem?.kind === "chapter") {
+                      if (draggedChapter && draggedChapter.volume_id !== volume.id) {
                         event.preventDefault();
                         setDropTarget(dropKey);
                       }
@@ -738,10 +752,7 @@ export function DocumentDirectory({
                     onDrop={(event) => {
                       event.preventDefault();
                       setDropTarget(null);
-                      if (dragItem?.kind === "chapter") {
-                        const ch = data.chapters.find((c) => c.id === dragItem.id);
-                        if (ch) void moveChapterToVolume(ch, volume.id);
-                      }
+                      if (draggedChapter) void moveChapterToVolume(draggedChapter, volume.id);
                       setDragItem(null);
                     }}
                   >

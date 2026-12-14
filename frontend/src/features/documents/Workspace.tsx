@@ -1024,12 +1024,16 @@ export function Workspace({
     );
   }
 
-  async function moveChapterToVolume(item: Chapter, nextVolumeId: string | null) {
-    if (item.volume_id === nextVolumeId) return;
+  async function moveChapterToVolume(
+    item: Chapter,
+    nextVolumeId: string | null,
+    beforeId?: string,
+  ) {
+    if (item.volume_id === nextVolumeId && beforeId === undefined) return;
     await mutate(() =>
-      request(`/chapters/${item.id}`, chapterSchema, {
-        method: "PATCH",
-        body: { volume_id: nextVolumeId },
+      request(`/chapters/${item.id}/move`, z.null(), {
+        method: "POST",
+        body: { volume_id: nextVolumeId, before_id: beforeId },
       }),
     );
   }
@@ -1063,31 +1067,6 @@ export function Workspace({
                     category: targetCategory,
                     sort_order: order,
                   }
-                : { sort_order: order },
-          }),
-        ),
-      ),
-    );
-  }
-
-  async function dropChapterOnChapter(dragId: string, target: Chapter) {
-    if (dragId === target.id) return;
-    const dragged = data.chapters.find((item) => item.id === dragId);
-    if (!dragged) return;
-    const bucket = data.chapters.filter(
-      (item) => item.id !== dragId && item.volume_id === target.volume_id,
-    );
-    const targetIndex = bucket.findIndex((item) => item.id === target.id);
-    const insertAt = targetIndex >= 0 ? targetIndex : bucket.length;
-    bucket.splice(insertAt, 0, { ...dragged, volume_id: target.volume_id });
-    await mutate(() =>
-      Promise.all(
-        bucket.map((item, order) =>
-          request(`/chapters/${item.id}`, chapterSchema, {
-            method: "PATCH",
-            body:
-              item.id === dragId
-                ? { volume_id: target.volume_id, sort_order: order }
                 : { sort_order: order },
           }),
         ),
@@ -1568,7 +1547,6 @@ export function Workspace({
             moveEntry={moveEntry}
             moveChapterToVolume={moveChapterToVolume}
             dropEntryOnEntry={dropEntryOnEntry}
-            dropChapterOnChapter={dropChapterOnChapter}
             toggleEntryVisibility={toggleEntryVisibility}
             renderChapterMenuItems={renderChapterMenuItems}
             renderEntryMenuItems={renderEntryMenuItems}
