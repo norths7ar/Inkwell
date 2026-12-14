@@ -22,7 +22,7 @@ const failureSchema = z.object({
   error: z.object({ message: z.string(), category: z.string() }).optional(),
 });
 
-async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+async function checkResponse(response: Response): Promise<void> {
   if (!response.ok) {
     const raw: unknown = await response.json().catch(() => null);
     const parsed = failureSchema.safeParse(raw);
@@ -39,6 +39,16 @@ async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promi
     }
     throw new ApiError(response.status, message);
   }
+}
+
+export async function head(path: string, signal: AbortSignal): Promise<Headers> {
+  const response = await fetch(`/api${path}`, { method: "HEAD", signal });
+  await checkResponse(response);
+  return response.headers;
+}
+
+async function parseResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+  await checkResponse(response);
   const data: unknown = response.status === 204 ? null : await response.json();
   return schema.parse(data);
 }

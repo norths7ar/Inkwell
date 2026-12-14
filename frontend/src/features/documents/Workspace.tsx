@@ -6,6 +6,7 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  FileClock,
   FilePlus2,
   FileText,
   Folder,
@@ -33,7 +34,6 @@ import {
   MenuItem,
   MenuSeparator,
   MenuSub,
-  Select,
 } from "../../components/ui";
 import { ApiError, errorText, remove, request } from "../../lib/api";
 import {
@@ -63,7 +63,6 @@ import {
   entryFolderSchema,
   entrySchema,
   pendingSchema,
-  trashSchema,
   volumeSchema,
   type Book,
   type Chapter,
@@ -75,7 +74,8 @@ import {
   type PendingChange,
 } from "../../lib/schema";
 import { Editor, type DocumentValue, type EditorHandle } from "../editor/Editor";
-import { PendingPanel } from "../review/PendingPanel";
+import { PendingPanel, SuggestionPreview } from "../review/PendingPanel";
+import { useTrash } from "./useTrash";
 import { ChatPanel, type ExcerptReferenceInput, type ChatDocument } from "../chat/ChatPanel";
 import { RevisionDialog } from "../editor/RevisionDialog";
 import { type TabCloseAction } from "./DocumentTabMenu";
@@ -101,7 +101,9 @@ export type { AppRoute } from "../../lib/workspaceSession";
 type BookRoute = Exclude<AppRoute, "shelf">;
 type PendingSortMode = "newest" | "oldest";
 type Selection = DocumentSelection;
-type TrashTarget = { kind: "chapter" | "entry"; id: string; title: string };
+type TrashTarget = { id: string; title: string } & (
+  { kind: "chapter" | "entry" } | { kind: "suggestion"; change: PendingChange }
+);
 type GroupForm = {
   target: "volume" | "folder";
   id?: string;
@@ -121,8 +123,6 @@ type WorkspaceData = {
   entries: Entry[];
   folders: EntryFolder[];
   changes: z.infer<typeof pendingSchema>[];
-  trashChapters: Chapter[];
-  trashEntries: Entry[];
 };
 
 const emptyData: WorkspaceData = {
@@ -131,8 +131,6 @@ const emptyData: WorkspaceData = {
   entries: [],
   folders: [],
   changes: [],
-  trashChapters: [],
-  trashEntries: [],
 };
 
 function routeForEntryKind(kind: EntryKind): EntryRoute {
@@ -207,18 +205,16 @@ export function Workspace({
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const [pendingFilter, setPendingFilter] = useState("");
-  const [pendingStatus, setPendingStatus] = useState<"pending" | "rejected">("pending");
-  const [rejectedChanges, setRejectedChanges] = useState<PendingChange[]>([]);
-  const [rejectedLoading, setRejectedLoading] = useState(false);
-  const [rejectedError, setRejectedError] = useState("");
-  const [reviewRefresh, setReviewRefresh] = useState(0);
+  const {
+    count: trashTotalCount,
+    contents: trash,
+    error: trashError,
+    refresh: refreshTrash,
+  } = useTrash(bookId, route === "trash");
   const [reviewReturnBook, setReviewReturnBook] = useState<string | null>(null);
   const [trashFilter, setTrashFilter] = useState("");
   const [pendingSort, setPendingSort] = useState<PendingSortMode>("newest");
-  const [selectedTrash, setSelectedTrash] = useState<{
-    kind: "chapter" | "entry";
-    id: string;
-  } | null>(null);
+  const [selectedTrash, setSelectedTrash] = useState<Pick<TrashTarget, "kind" | "id"> | null>(null);
 
   const editing = route === "chapters" || isEntryRoute(route);
   const [reviewChatBook, setReviewChatBook] = useState<string | null>(null);
@@ -286,14 +282,6 @@ export function Workspace({
   useEvents((event) => {
     if (
       event.type === "resync_required" ||
-      (event.type === "content_changed" &&
-        event.book_id === bookId &&
-        event.resource === "pending_change")
-    ) {
-      setReviewRefresh((value) => value + 1);
-    }
-    if (
-      event.type === "resync_required" ||
       (bookId &&
         event.type === "content_changed" &&
         event.book_id === bookId &&
@@ -316,9 +304,7 @@ export function Workspace({
     editorViews.current = savedSession?.views ?? {};
     setHistoryOpen(false);
     setPendingFilter("");
-    setPendingStatus("pending");
     setReviewReturnBook(null);
-    setRejectedChanges([]);
     setTrashFilter("");
     setSelectedTrash(null);
     setError("");
@@ -341,13 +327,12 @@ export function Workspace({
       }
       running = true;
       try {
-        const [volumes, chapters, entries, folders, changes, trash] = await Promise.all([
+        const [volumes, chapters, entries, folders, changes] = await Promise.all([
           request(`/books/${currentBookId}/volumes`, z.array(volumeSchema)),
           request(`/books/${currentBookId}/chapters`, z.array(chapterSchema)),
           request(`/books/${currentBookId}/entries`, z.array(entrySchema)),
           request(`/books/${currentBookId}/folders`, z.array(entryFolderSchema)),
           request(`/books/${currentBookId}/pending-changes?status=pending`, z.array(pendingSchema)),
-          request(`/books/${currentBookId}/trash`, trashSchema),
         ]);
         if (disposed) return;
         volumes.sort((a, b) => a.sort_order - b.sort_order);
@@ -360,8 +345,6 @@ export function Workspace({
           entries,
           folders,
           changes,
-          trashChapters: trash.chapters,
-          trashEntries: trash.entries,
         });
         setLoadedBookId(currentBookId);
         const exists = (tab: Selection) =>
@@ -431,7 +414,10 @@ export function Workspace({
     function schedule() {
       if (disposed) return;
       clearTimeout(timer);
-      timer = setTimeout(() => void load(), 60);
+      timer = setTimeout(() => {
+        refreshTrash();
+        void load();
+      }, 60);
     }
     refreshRequest.current = schedule;
     void load();
@@ -440,7 +426,7 @@ export function Workspace({
       clearTimeout(timer);
       refreshRequest.current = () => undefined;
     };
-  }, [bookId]);
+  }, [bookId, refreshTrash]);
 
   useEffect(() => {
     if (bookId && loadedBookId === bookId) {
@@ -1077,13 +1063,28 @@ export function Workspace({
 
   async function restoreTrashItem(target: TrashTarget) {
     if (!bookId) return;
-    const ok = await mutate(() =>
-      request(`/books/${bookId}/trash/restore`, z.union([chapterSchema, entrySchema]), {
-        method: "POST",
-        body: { target_type: target.kind, target_id: target.id },
-      }),
-    );
-    if (ok && selectedTrash?.kind === target.kind && selectedTrash.id === target.id) {
+    const ok = await mutate(async () => {
+      const path = `/books/${bookId}/trash/restore`;
+      const body = { target_type: target.kind, target_id: target.id };
+      if (target.kind === "suggestion") {
+        const change = await request(path, pendingSchema, {
+          method: "POST",
+          body: { ...body, expected_revision: target.change.revision_token },
+        });
+        if (editorViewsBookId.current === bookId && routeRef.current === "trash") {
+          reviewChanged(change);
+          onRouteChange("pending");
+        }
+      } else {
+        await request(path, z.union([chapterSchema, entrySchema]), { method: "POST", body });
+      }
+    });
+    if (
+      ok &&
+      editorViewsBookId.current === bookId &&
+      selectedTrash?.kind === target.kind &&
+      selectedTrash.id === target.id
+    ) {
       setSelectedTrash(null);
     }
   }
@@ -1390,26 +1391,6 @@ export function Workspace({
     );
   }
 
-  useEffect(() => {
-    if (!bookId || route !== "pending" || pendingStatus !== "rejected") return;
-    const controller = new AbortController();
-    setRejectedLoading(true);
-    setRejectedError("");
-    void request(`/books/${bookId}/pending-changes?status=rejected`, z.array(pendingSchema), {
-      signal: controller.signal,
-    })
-      .then((items) => {
-        if (!controller.signal.aborted) setRejectedChanges(items);
-      })
-      .catch((failure: unknown) => {
-        if (!controller.signal.aborted) setRejectedError(errorText(failure));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setRejectedLoading(false);
-      });
-    return () => controller.abort();
-  }, [bookId, route, pendingStatus, reviewRefresh]);
-
   function reviewChanged(change?: PendingChange) {
     if (editorViewsBookId.current !== bookId || (change && change.book_id !== bookId)) return;
     if (change) {
@@ -1420,24 +1401,17 @@ export function Workspace({
             ? [...current.changes.filter((item) => item.id !== change.id), change]
             : current.changes.filter((item) => item.id !== change.id),
       }));
-      setRejectedChanges((current) =>
-        change.status === "rejected"
-          ? [...current.filter((item) => item.id !== change.id), change]
-          : current.filter((item) => item.id !== change.id),
-      );
       if (change.status === "pending") {
-        setPendingStatus("pending");
         setPendingFilter("");
         setFocusPending(change.id);
       }
     }
-    setReviewRefresh((value) => value + 1);
     refresh();
   }
 
   const visiblePending = useMemo(() => {
     const q = pendingFilter.trim().toLowerCase();
-    const filtered = (pendingStatus === "pending" ? data.changes : rejectedChanges).filter(
+    const filtered = data.changes.filter(
       (change) =>
         !q ||
         change.title.toLowerCase().includes(q) ||
@@ -1449,45 +1423,63 @@ export function Workspace({
       return pendingSort === "newest" ? tb.localeCompare(ta) : ta.localeCompare(tb);
     });
     return filtered;
-  }, [data.changes, rejectedChanges, pendingStatus, pendingFilter, pendingSort]);
+  }, [data.changes, pendingFilter, pendingSort]);
 
   const currentPending =
     visiblePending.find((change) => change.id === focusPending) ?? visiblePending[0];
 
   const trashItems = useMemo(() => {
+    if (!trash) return [];
     const combined = [
-      ...data.trashChapters.map((c) => ({
+      ...trash.chapters.map((c) => ({
         kind: "chapter" as const,
         id: c.id,
         title: c.title,
         content: c.content,
         kindLabel: "章节",
+        icon: "chapter" as const,
         deletedAt: c.deleted_at ?? c.updated_at,
       })),
-      ...data.trashEntries.map((e) => ({
+      ...trash.entries.map((e) => ({
         kind: "entry" as const,
         id: e.id,
         title: e.title,
         content: e.content,
         kindLabel: entryKindLabel(e.kind),
+        icon: e.kind,
         deletedAt: e.deleted_at ?? e.updated_at,
+      })),
+      ...trash.rejected_changes.map((change) => ({
+        kind: "suggestion" as const,
+        id: change.id,
+        title: change.title || "正文变更",
+        kindLabel: "已拒绝建议",
+        deletedAt: change.resolved_at ?? change.created_at ?? "",
+        change,
       })),
     ];
     combined.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
     const q = trashFilter.trim().toLowerCase();
     return q
       ? combined.filter(
-          (item) => item.title.toLowerCase().includes(q) || item.content.toLowerCase().includes(q),
+          (item) =>
+            item.title.toLowerCase().includes(q) ||
+            item.kindLabel.includes(q) ||
+            (item.kind === "suggestion"
+              ? [item.change.before_content, item.change.after_content].some((text) =>
+                  text.toLowerCase().includes(q),
+                )
+              : item.content.toLowerCase().includes(q)),
         )
       : combined;
-  }, [data.trashChapters, data.trashEntries, trashFilter]);
+  }, [trash, trashFilter]);
 
   const activeTrashItem =
     trashItems.find((item) => item.kind === selectedTrash?.kind && item.id === selectedTrash.id) ??
     trashItems[0] ??
     null;
 
-  const trashTotalCount = data.trashChapters.length + data.trashEntries.length;
+  const trashEmptyTitle = trashFilter.trim() ? "没有匹配的项目" : "回收站为空";
   const reviewReturn = bookId !== null && reviewReturnBook === bookId;
 
   const currentDocPending = useMemo(
@@ -1627,7 +1619,7 @@ export function Workspace({
               ))}
               {visiblePending.length === 0 && (
                 <p className="directory-empty">
-                  {pendingStatus === "rejected" ? "暂无已拒绝建议" : "暂无待审变更"}
+                  {pendingFilter ? "没有匹配的建议" : "暂无待审变更"}
                 </p>
               )}
             </>
@@ -1644,7 +1636,7 @@ export function Workspace({
                   <Menu label="回收站操作" iconOnly size="toolbar-icon">
                     <MenuItem
                       danger
-                      disabled={busy || trashTotalCount === 0}
+                      disabled={busy || !trash || trashTotalCount === 0}
                       onSelect={() => setTrashConfirm("empty")}
                     >
                       <Trash2 size={14} />
@@ -1657,29 +1649,27 @@ export function Workspace({
                 const isSelected =
                   activeTrashItem?.kind === item.kind && activeTrashItem.id === item.id;
                 const deletedTime = formatRelativeTime(item.deletedAt);
+                const restoreLabel = item.kind === "suggestion" ? "放回待审" : "还原";
                 return (
                   <BrowserItem
                     key={`${item.kind}:${item.id}`}
                     className="trash-row"
                     selected={isSelected}
                     title={item.title || "无标题"}
-                    meta={`${item.kindLabel}${deletedTime ? ` · 删除于 ${deletedTime}` : ""}`}
+                    leading={
+                      item.kind === "suggestion" ? <FileClock size={14} /> : docIcon(item.icon, 14)
+                    }
+                    meta={`${item.kindLabel}${deletedTime ? ` · ${deletedTime}` : ""}`}
                     onActivate={() => setSelectedTrash({ kind: item.kind, id: item.id })}
                     actions={
                       <div className="directory-actions">
                         <Button
                           variant="ghost"
                           size="small-icon"
-                          title="还原"
-                          aria-label={`还原 ${item.title}`}
+                          title={restoreLabel}
+                          aria-label={`${restoreLabel} ${item.title}`}
                           disabled={busy}
-                          onClick={() =>
-                            void restoreTrashItem({
-                              kind: item.kind,
-                              id: item.id,
-                              title: item.title,
-                            })
-                          }
+                          onClick={() => void restoreTrashItem(item)}
                         >
                           <RotateCcw size={14} />
                         </Button>
@@ -1688,7 +1678,9 @@ export function Workspace({
                   />
                 );
               })}
-              {trashItems.length === 0 && <p className="directory-empty">回收站为空</p>}
+              {trash && trashItems.length === 0 && (
+                <p className="directory-empty">{trashEmptyTitle}</p>
+              )}
             </>
           )}
         </ItemBrowser>
@@ -1777,7 +1769,6 @@ export function Workspace({
                     onHistory={() => navigate(() => setHistoryOpen(true))}
                     pendingCount={currentDocPending.length}
                     onOpenPending={() => {
-                      setPendingStatus("pending");
                       setPendingFilter("");
                       const first = currentDocPending[0];
                       if (first) setFocusPending(first.id);
@@ -1902,25 +1893,8 @@ export function Workspace({
               inert={!reviewing}
             >
               <div className="panel-toolbar review-toolbar">
-                <Select
-                  label="建议状态"
-                  baseline="toolbar"
-                  value={pendingStatus}
-                  options={[
-                    { value: "pending", label: "待审建议" },
-                    { value: "rejected", label: "已拒绝" },
-                  ]}
-                  onChange={(value) => {
-                    setPendingStatus(value === "rejected" ? "rejected" : "pending");
-                    setPendingFilter("");
-                    setFocusPending(null);
-                  }}
-                />
-                <span className="muted">
-                  {pendingStatus === "pending"
-                    ? `${data.changes.length} 项待确认`
-                    : "重新放回待审后，仍需检查并应用"}
-                </span>
+                <h2>待审建议</h2>
+                <span className="muted">{data.changes.length} 项待确认</span>
                 <Button
                   variant="ghost"
                   size="toolbar-icon"
@@ -1935,30 +1909,13 @@ export function Workspace({
                   {reviewChatOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
                 </Button>
               </div>
-              {pendingStatus === "rejected" && <Alert>{rejectedError}</Alert>}
-              {pendingStatus === "rejected" && rejectedLoading && (
-                <p role="status">正在读取已拒绝建议…</p>
-              )}
-              {pendingStatus === "rejected" && rejectedError && (
-                <Button variant="link" onClick={() => setReviewRefresh((value) => value + 1)}>
-                  重新读取
-                </Button>
-              )}
               <PendingPanel
                 key={bookId}
                 showHeading={false}
                 toolbarStart={sidebarToggle}
                 changes={currentPending ? [currentPending] : []}
                 totalCount={data.changes.length}
-                emptyTitle={
-                  pendingFilter
-                    ? "没有匹配的建议"
-                    : pendingStatus === "rejected"
-                      ? rejectedLoading
-                        ? "正在读取"
-                        : "暂无已拒绝建议"
-                      : "暂无待审变更"
-                }
+                emptyTitle={pendingFilter ? "没有匹配的建议" : "暂无待审变更"}
                 onChanged={reviewChanged}
                 volumes={data.volumes}
                 canOpenTarget={(change) =>
@@ -2012,29 +1969,14 @@ export function Workspace({
                 </div>
                 {activeTrashItem && (
                   <div className="row editor-actions">
-                    <Button
-                      disabled={busy}
-                      onClick={() =>
-                        void restoreTrashItem({
-                          kind: activeTrashItem.kind,
-                          id: activeTrashItem.id,
-                          title: activeTrashItem.title,
-                        })
-                      }
-                    >
+                    <Button disabled={busy} onClick={() => void restoreTrashItem(activeTrashItem)}>
                       <RotateCcw size={14} />
-                      还原
+                      {activeTrashItem.kind === "suggestion" ? "重新放回待审" : "还原"}
                     </Button>
                     <Button
                       tone="danger"
                       disabled={busy}
-                      onClick={() =>
-                        setTrashConfirm({
-                          kind: activeTrashItem.kind,
-                          id: activeTrashItem.id,
-                          title: activeTrashItem.title,
-                        })
-                      }
+                      onClick={() => setTrashConfirm(activeTrashItem)}
                     >
                       <Trash2 size={14} />
                       彻底删除
@@ -2042,7 +1984,35 @@ export function Workspace({
                   </div>
                 )}
               </div>
-              {activeTrashItem ? (
+              {trashError ? (
+                <>
+                  <Alert>{trashError}</Alert>
+                  <Button variant="link" onClick={refreshTrash}>
+                    重新读取
+                  </Button>
+                </>
+              ) : !trash ? (
+                <p className="directory-empty" role="status">
+                  正在读取回收站…
+                </p>
+              ) : activeTrashItem?.kind === "suggestion" ? (
+                <section className="pending-panel" aria-label="已拒绝建议">
+                  <div className="pending-review-header">
+                    <div className="pending-review-title">
+                      <h3>
+                        {activeTrashItem.change.target_type === "chapter" ? "章节" : "设定"}：
+                        {activeTrashItem.title}
+                      </h3>
+                    </div>
+                  </div>
+                  <SuggestionPreview
+                    key={activeTrashItem.id}
+                    change={activeTrashItem.change}
+                    volumes={data.volumes}
+                    rejectedRetentionDays={trash.rejected_retention_days}
+                  />
+                </section>
+              ) : activeTrashItem ? (
                 <div className="trash-preview">
                   <h2 className="trash-preview-title">{activeTrashItem.title || "无标题"}</h2>
                   <p className="trash-preview-meta">
@@ -2054,8 +2024,9 @@ export function Workspace({
                   <pre className="trash-preview-body">{activeTrashItem.content || "（空白）"}</pre>
                 </div>
               ) : (
-                <EmptyState title="回收站为空">
-                  删除的章节和设定会暂存在这里，支持还原或彻底清除。
+                <EmptyState title={trashEmptyTitle}>
+                  {!trashFilter.trim() &&
+                    `删除的章节和设定可在这里还原。已拒绝建议保留 ${trash.rejected_retention_days} 天。`}
                 </EmptyState>
               )}
             </div>
@@ -2079,7 +2050,6 @@ export function Workspace({
             toolbarStart={sidebarToggle}
             sidebarTarget={sessionSidebar}
             onPending={(id) => {
-              setPendingStatus("pending");
               setPendingFilter("");
               setFocusPending(id);
               navigate(() => onRouteChange("pending"));

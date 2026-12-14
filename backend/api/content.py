@@ -99,14 +99,20 @@ class EntryFolderInput(Input):
     sort_order: int = 0
 
 
+type TrashKind = Literal["chapter", "entry", "suggestion"]
+
+
 class TrashRestoreInput(Input):
-    target_type: TargetType
+    target_type: TrashKind
     target_id: str = Field(min_length=1)
+    expected_revision: str | None = None
 
 
 class TrashPayload(BaseModel):
     chapters: list[Chapter]
     entries: list[Entry]
+    rejected_changes: list[PendingChange]
+    rejected_retention_days: int = changes.REJECTED_RETENTION_DAYS
 
 
 class BatchChangesInput(Input):
@@ -541,17 +547,38 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         changed(existing.book_id, "folder", folder_id)
         return Response(status_code=204)
 
+    @router.head("/books/{book_id}/trash")
+    async def trash_count(book_id: str) -> Response:
+        required(content.get_book(runtime.conn, book_id))
+        count = changes.count_trash(runtime.conn, book_id)
+        return Response(headers={"X-Trash-Count": str(count)})
+
     @router.get("/books/{book_id}/trash")
     async def trash(book_id: str) -> TrashPayload:
         required(content.get_book(runtime.conn, book_id))
         return TrashPayload(
             chapters=content.list_deleted_chapters(runtime.conn, book_id),
             entries=content.list_deleted_entries(runtime.conn, book_id),
+            rejected_changes=changes.list_pending_changes(
+                runtime.conn, book_id, status=PendingStatus.REJECTED
+            ),
         )
 
     @router.post("/books/{book_id}/trash/restore")
-    async def restore_from_trash(book_id: str, body: TrashRestoreInput) -> Chapter | Entry:
+    async def restore_from_trash(
+        book_id: str, body: TrashRestoreInput
+    ) -> Chapter | Entry | PendingChange:
         required(content.get_book(runtime.conn, book_id))
+        if body.target_type == "suggestion":
+            with review_errors(), ensure_transaction(runtime.conn, immediate=True):
+                proposal = required(changes.get_pending_change(runtime.conn, body.target_id))
+                if proposal.book_id != book_id:
+                    raise HTTPException(404, "Suggestion not found")
+                reopened = changes.reopen_pending_change(
+                    runtime.conn, body.target_id, expected_revision=body.expected_revision
+                )
+            publish_pending(reopened)
+            return reopened
         if body.target_type == TargetType.CHAPTER:
             existing = required(
                 content.get_chapter(runtime.conn, body.target_id, include_deleted=True)
@@ -566,13 +593,16 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
                 raise HTTPException(404, "Deleted entry not found")
             restored = content.restore_entry(runtime.conn, body.target_id)
-        changed(book_id, body.target_type.value, body.target_id)
+        changed(book_id, body.target_type, body.target_id)
         return restored
 
     @router.delete("/books/{book_id}/trash/{target_type}/{target_id}", status_code=204)
-    async def purge_trash_item(book_id: str, target_type: TargetType, target_id: str) -> Response:
+    async def purge_trash_item(book_id: str, target_type: TrashKind, target_id: str) -> Response:
         required(content.get_book(runtime.conn, book_id))
-        if target_type == TargetType.CHAPTER:
+        if target_type == "suggestion":
+            if not changes.purge_rejected_changes(runtime.conn, book_id, change_id=target_id):
+                raise HTTPException(404, "Rejected suggestion not found")
+        elif target_type == TargetType.CHAPTER:
             existing = required(content.get_chapter(runtime.conn, target_id, include_deleted=True))
             if existing.book_id != book_id or existing.deleted_at is None:
                 raise HTTPException(404, "Deleted chapter not found")
@@ -590,7 +620,9 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     @router.delete("/books/{book_id}/trash", status_code=204)
     async def purge_trash(book_id: str) -> Response:
         required(content.get_book(runtime.conn, book_id))
-        content.empty_trash(runtime.conn, book_id)
+        with ensure_transaction(runtime.conn, immediate=True):
+            content.empty_trash(runtime.conn, book_id)
+            changes.purge_rejected_changes(runtime.conn, book_id)
         changed(book_id, "trash", book_id)
         return Response(status_code=204)
 

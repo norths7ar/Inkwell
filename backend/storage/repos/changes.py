@@ -40,6 +40,7 @@ from backend.storage.repos.content import (
     update_entry,
 )
 
+REJECTED_RETENTION_DAYS = 30
 _NEW_ENTRY_TITLES = {
     EntryKind.CHARACTER: "新人物",
     EntryKind.WORLD: "新条目",
@@ -604,6 +605,47 @@ def reject_pending_change(
     if updated is None:
         raise LookupError(f"Pending change not found after reject: {change_id}")
     return updated
+
+
+def count_trash(conn: sqlite3.Connection, book_id: str) -> int:
+    row = conn.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM chapters WHERE book_id = :book AND deleted_at IS NOT NULL)
+             + (SELECT COUNT(*) FROM entries WHERE book_id = :book AND deleted_at IS NOT NULL)
+             + (SELECT COUNT(*) FROM pending_changes WHERE book_id = :book AND status = 'rejected')
+        """,
+        {"book": book_id},
+    ).fetchone()
+    return int(row[0])
+
+
+def purge_rejected_changes(
+    conn: sqlite3.Connection, book_id: str, *, change_id: str | None = None
+) -> int:
+    """Permanently delete one rejected suggestion or all of them in this book."""
+    with ensure_transaction(conn):
+        return conn.execute(
+            """
+            DELETE FROM pending_changes
+            WHERE book_id = ? AND status = 'rejected' AND (? IS NULL OR id = ?)
+            """,
+            (book_id, change_id, change_id),
+        ).rowcount
+
+
+def purge_expired_rejections(conn: sqlite3.Connection) -> set[str]:
+    """Expire suggestions from their latest rejection and report affected books."""
+    cutoff = datetime.fromisoformat(utc_now()) - timedelta(days=REJECTED_RETENTION_DAYS)
+    with ensure_transaction(conn):
+        rows = conn.execute(
+            """
+            DELETE FROM pending_changes
+            WHERE status = 'rejected' AND resolved_at <= ?
+            RETURNING book_id
+            """,
+            (cutoff.isoformat(),),
+        )
+        return {str(row[0]) for row in rows}
 
 
 def reopen_pending_change(

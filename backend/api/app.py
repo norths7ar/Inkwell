@@ -1,6 +1,8 @@
 """FastAPI composition and application lifespan."""
 
+import asyncio
 import hmac
+import logging
 import os
 import sqlite3
 from collections.abc import AsyncIterator, Callable, MutableMapping
@@ -23,6 +25,27 @@ from backend.config import AppConfig, load_config
 from backend.errors import exception_error
 from backend.llm.client import LLMClient
 from backend.llm.errors import LLMError
+from backend.storage.repos.changes import purge_expired_rejections
+
+logger = logging.getLogger(__name__)
+
+
+def _expire_rejections(runtime: ApiRuntime) -> None:
+    try:
+        books = purge_expired_rejections(runtime.conn)
+    except sqlite3.Error:
+        logger.exception("Unable to expire rejected suggestions; will retry next hour")
+        return
+    for book_id in books:
+        runtime.events.publish(
+            "content_changed", {"book_id": book_id, "resource": "trash", "resource_id": book_id}
+        )
+
+
+async def _maintain_trash(runtime: ApiRuntime) -> None:
+    while True:
+        await asyncio.sleep(3600)
+        _expire_rejections(runtime)
 
 
 class FrontendFiles(StaticFiles):
@@ -51,8 +74,10 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         nonlocal ready
         runtime.open()
-        ready = True
         try:
+            _expire_rejections(runtime)
+            runtime.background_tasks.add(asyncio.create_task(_maintain_trash(runtime)))
+            ready = True
             yield
         finally:
             ready = False

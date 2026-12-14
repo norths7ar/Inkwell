@@ -248,7 +248,7 @@ describe("工作区会话", () => {
   });
 
   it.each([false, true])(
-    "按需读取并放回待审，不自动应用或污染其他作品（请求期间换书：%s）",
+    "按需读取回收站并放回待审，不自动应用或污染其他作品（请求期间换书：%s）",
     async (switchBook) => {
       const user = userEvent.setup();
       Object.defineProperty(Element.prototype, "scrollIntoView", {
@@ -285,6 +285,7 @@ describe("工作区会话", () => {
         before_content: "提出建议时的旧正文",
         after_content: "曾拒绝的建议正文",
         revision_token: "rejected-revision",
+        resolved_at: "2026-12-03T00:00:00Z",
         status: "rejected",
       };
       const rejectedResponse = deferredResponse();
@@ -296,13 +297,18 @@ describe("工作区会话", () => {
         if (url === "/api/books") return Response.json([book, otherBook]);
         if (url.endsWith("/chapters"))
           return Response.json(url.includes(otherBook.id) ? [] : [chapter]);
-        if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
-        if (url.endsWith("/pending-changes?status=rejected")) return rejectedResponse.promise;
+        if (url.endsWith("/trash")) {
+          if (options?.method === "HEAD")
+            return new Response(null, {
+              headers: { "X-Trash-Count": url.includes(book.id) && !reopened ? "1" : "0" },
+            });
+          return rejectedResponse.promise;
+        }
         if (url.endsWith("/pending-changes?status=pending"))
           return Response.json(
             reopened && url.includes(book.id) ? [{ ...change, status: "pending" }] : [],
           );
-        if (url === "/api/pending-changes/rejected-1/reopen" && options?.method === "POST") {
+        if (url === "/api/books/book-1/trash/restore" && options?.method === "POST") {
           reopened = true;
           return reopenedResponse.promise;
         }
@@ -316,7 +322,7 @@ describe("工作区会话", () => {
         workspaceUrl({ bookId: book.id, route: "pending", document: null }),
       );
       render(<App />);
-      await screen.findByRole("combobox", { name: "建议状态" });
+      await screen.findByText("0 项待确认");
       await waitFor(() =>
         expect(screen.getByRole("complementary", { name: "作品目录" })).toHaveTextContent(
           book.title,
@@ -333,10 +339,26 @@ describe("工作区会话", () => {
         fetchMock.mock.calls.some(([input]) => String(input).includes("status=rejected")),
       ).toBe(false);
 
-      fireEvent.keyDown(screen.getByRole("combobox", { name: "建议状态" }), { key: "ArrowDown" });
-      await user.click(await screen.findByRole("option", { name: "已拒绝" }));
-      expect(await screen.findByRole("status")).toHaveTextContent("正在读取已拒绝建议");
-      await act(async () => rejectedResponse.resolve(Response.json([change])));
+      expect(screen.queryByRole("combobox", { name: "建议状态" })).not.toBeInTheDocument();
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, options]) => String(input).endsWith("/trash") && options?.method === "GET",
+        ),
+      ).toBe(false);
+      await user.click(await screen.findByRole("button", { name: "回收站（1）" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("正在读取回收站");
+      await act(async () =>
+        rejectedResponse.resolve(
+          Response.json({
+            chapters: [],
+            entries: [],
+            rejected_changes: [change],
+            rejected_retention_days: 30,
+          }),
+        ),
+      );
+      expect(await screen.findByText(/拒绝 30 天后自动删除/)).toBeInTheDocument();
+      expect(screen.getByLabelText("待采用版本")).toHaveTextContent(change.after_content);
       expect(await screen.findByRole("button", { name: "重新放回待审" })).toBeEnabled();
       expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();
 
@@ -374,14 +396,18 @@ describe("工作区会话", () => {
         reopenedResponse.resolve(Response.json({ ...change, status: "pending" })),
       );
       expect(await screen.findByRole("button", { name: "应用变更" })).toBeEnabled();
-      expect(screen.getByRole("combobox", { name: "建议状态" })).toHaveTextContent("待审建议");
+      expect(readWorkspaceLocation().route).toBe("pending");
       expect(screen.getByText("1 项待确认")).toBeInTheDocument();
       expect(fetchMock.mock.calls.filter(([, options]) => options?.method === "POST")).toEqual([
         [
-          "/api/pending-changes/rejected-1/reopen",
+          "/api/books/book-1/trash/restore",
           expect.objectContaining({
             method: "POST",
-            body: JSON.stringify({ expected_revision: "rejected-revision" }),
+            body: JSON.stringify({
+              target_type: "suggestion",
+              target_id: change.id,
+              expected_revision: "rejected-revision",
+            }),
           }),
         ],
       ]);

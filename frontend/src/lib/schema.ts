@@ -64,10 +64,6 @@ export const entryFolderSchema = z.object({
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
 });
-export const trashSchema = z.object({
-  chapters: z.array(chapterSchema),
-  entries: z.array(entrySchema),
-});
 export const pendingSchema = z.object({
   id: z.string(),
   book_id: z.string(),
@@ -92,6 +88,13 @@ export const pendingSchema = z.object({
   revision_token: z.string().optional(),
   status: z.enum(["pending", "applied", "rejected"]),
   created_at: z.string().optional(),
+  resolved_at: z.string().nullish(),
+});
+export const trashSchema = z.object({
+  chapters: z.array(chapterSchema),
+  entries: z.array(entrySchema),
+  rejected_changes: z.array(pendingSchema),
+  rejected_retention_days: z.number(),
 });
 export const sessionSchema = z.object({
   id: z.string(),

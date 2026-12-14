@@ -1680,7 +1680,10 @@ function SessionHistory({
         if (event.session_id === sessionId && event.resource === "session_history") {
           void refresh();
           void refreshPending();
-        } else if (event.session_id === sessionId && event.resource === "pending_change") {
+        } else if (
+          (event.session_id === sessionId && event.resource === "pending_change") ||
+          (event.book_id === session.book_id && event.resource === "trash")
+        ) {
           void refreshPending();
         }
         return;
@@ -1763,7 +1766,7 @@ function SessionHistory({
         void refresh();
       }
     },
-    [refresh, refreshPending, sessionId],
+    [refresh, refreshPending, sessionId, session.book_id],
   );
   useEvents(receive);
 

@@ -37,6 +37,77 @@ function actionLabel(action: PendingChange["action"]) {
   return action === "create" ? "新增" : action === "delete" ? "删除" : "修改";
 }
 
+export function SuggestionPreview({
+  change,
+  volumes,
+  rejectedRetentionDays,
+}: {
+  change: PendingChange;
+  volumes: Volume[];
+  rejectedRetentionDays?: number;
+}) {
+  return (
+    <>
+      <div className="pending-meta-strip">
+        <span className="pending-meta-item">
+          操作 <strong>{actionLabel(change.action)}</strong>
+        </span>
+        {rejectedRetentionDays !== undefined && (
+          <span>
+            {change.resolved_at &&
+              `拒绝于 ${new Date(change.resolved_at).toLocaleString("zh-CN")} · `}
+            拒绝 {rejectedRetentionDays} 天后自动删除
+          </span>
+        )}
+        {change.created_at && (
+          <span className="pending-meta-item">
+            创建时间 <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
+          </span>
+        )}
+      </div>
+      <div className="pending-review-body">
+        {change.baseline_available === false && (
+          <p className="muted">
+            这条旧建议未记录完整的修改基线，无法安全应用。请让 AI 根据当前文档重新提出建议。
+          </p>
+        )}
+        {change.action === "delete" && (
+          <p>应用后，文档将移入回收站。仍用默认标题、从未填写过内容的空白文档会直接删除。</p>
+        )}
+        {!!change.field_changes?.length && (
+          <table className="review-fields">
+            <caption>文档信息变化</caption>
+            <thead>
+              <tr>
+                <th scope="col">项目</th>
+                <th scope="col">提出建议时</th>
+                <th scope="col">应用后</th>
+              </tr>
+            </thead>
+            <tbody>
+              {change.field_changes.map((field) => (
+                <tr key={field.field}>
+                  <th scope="row">{fieldLabels[field.field] ?? field.field}</th>
+                  <td>{fieldValue(field.field, field.before, volumes)}</td>
+                  <td>{fieldValue(field.field, field.after, volumes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <ContentDiff
+          key={change.id}
+          before={change.before_content}
+          after={change.action === "delete" ? "" : change.after_content}
+          mode="split"
+          beforeLabel="提出建议时的内容"
+          afterLabel={change.action === "delete" ? "删除后" : "待采用版本"}
+        />
+      </div>
+    </>
+  );
+}
+
 export function PendingPanel({
   changes,
   totalCount,
@@ -125,7 +196,9 @@ export function PendingPanel({
       {resolved && (
         <div className="pending-feedback" role="status">
           <span>
-            已{resolved.status === "rejected" ? "拒绝" : "应用"}“{resolved.title || "正文变更"}”。
+            {resolved.status === "rejected"
+              ? `已将“${resolved.title || "正文变更"}”移入回收站。`
+              : `已应用“${resolved.title || "正文变更"}”。`}
           </span>
           {resolved.status === "rejected" ? (
             <Button
@@ -178,87 +251,27 @@ export function PendingPanel({
               </div>
               <div className="pending-review-actions">
                 {openButton(change)}
-                {change.status === "rejected" ? (
-                  <Button
-                    variant="ghost"
-                    disabled={busy !== null}
-                    onClick={() => void resolve(change, "reopen")}
-                  >
-                    <RotateCcw size={14} />
-                    重新放回待审
-                  </Button>
-                ) : (
-                  <>
-                    <Button
-                      variant="primary"
-                      size="compact"
-                      disabled={busy !== null || change.baseline_available === false}
-                      onClick={() => void resolve(change, "apply")}
-                    >
-                      <Check size={14} />
-                      {busy === change.id ? "处理中" : "应用变更"}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="compact"
-                      disabled={busy !== null}
-                      onClick={() => void resolve(change, "reject")}
-                    >
-                      <X size={14} />
-                      拒绝
-                    </Button>
-                  </>
-                )}
+                <Button
+                  variant="primary"
+                  size="compact"
+                  disabled={busy !== null || change.baseline_available === false}
+                  onClick={() => void resolve(change, "apply")}
+                >
+                  <Check size={14} />
+                  {busy === change.id ? "处理中" : "应用变更"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="compact"
+                  disabled={busy !== null}
+                  onClick={() => void resolve(change, "reject")}
+                >
+                  <X size={14} />
+                  拒绝
+                </Button>
               </div>
             </div>
-            <div className="pending-meta-strip">
-              <span className="pending-meta-item">
-                操作 <strong>{actionLabel(change.action)}</strong>
-              </span>
-              {change.status === "rejected" && <span>已拒绝</span>}
-              {change.created_at && (
-                <span className="pending-meta-item">
-                  创建时间 <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
-                </span>
-              )}
-            </div>
-            <div className="pending-review-body">
-              {change.baseline_available === false && (
-                <p className="muted">
-                  这条旧建议未记录完整的修改基线，无法安全应用。请让 AI 根据当前文档重新提出建议。
-                </p>
-              )}
-              {change.action === "delete" && <p>应用后，此文档将移入回收站，可从回收站恢复。</p>}
-              {!!change.field_changes?.length && (
-                <table className="review-fields">
-                  <caption>文档信息变化</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">项目</th>
-                      <th scope="col">提出建议时</th>
-                      <th scope="col">应用后</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {change.field_changes.map((field) => (
-                      <tr key={field.field}>
-                        <th scope="row">{fieldLabels[field.field] ?? field.field}</th>
-                        <td>{fieldValue(field.field, field.before, volumes)}</td>
-                        <td>{fieldValue(field.field, field.after, volumes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              <ContentDiff
-                key={change.id}
-                before={change.before_content}
-                after={change.action === "delete" ? "" : change.after_content}
-                mode="split"
-                beforeLabel="提出建议时的内容"
-                afterLabel={change.action === "delete" ? "删除后" : "待采用版本"}
-              />
-            </div>
+            <SuggestionPreview change={change} volumes={volumes} />
           </article>
         ))
       )}
