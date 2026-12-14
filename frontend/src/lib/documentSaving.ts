@@ -5,7 +5,7 @@ import { chapterSchema, entrySchema, type Chapter, type Entry } from "./schema";
 export type DocumentSaveMode = "auto" | "manual";
 type DocumentKind = "chapter" | "entry";
 
-function documentPath(kind: DocumentKind, id: string) {
+export function documentPath(kind: DocumentKind, id: string) {
   return `/${kind === "chapter" ? "chapters" : "entries"}/${encodeURIComponent(id)}`;
 }
 

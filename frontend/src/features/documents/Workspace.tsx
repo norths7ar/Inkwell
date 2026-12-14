@@ -35,8 +35,9 @@ import {
   MenuSub,
   Select,
 } from "../../components/ui";
-import { errorText, remove, request } from "../../lib/api";
+import { ApiError, errorText, remove, request } from "../../lib/api";
 import {
+  documentPath,
   flushCreativeDocuments,
   saveCreativeDocument,
   type DocumentSaveMode,
@@ -1143,6 +1144,38 @@ export function Workspace({
     }
   }
 
+  function requestDocumentDeletion(kind: "chapter" | "entry", item: Chapter | Entry) {
+    const target = { kind, id: item.id, title: item.title, path: documentPath(kind, item.id) };
+    if (item.content.trim()) {
+      setDeletion(target);
+      return;
+    }
+    void deleteItem(target, true);
+  }
+
+  async function deleteItem(item: NonNullable<typeof deletion>, emptyOnly = false) {
+    await mutate(async () => {
+      const document = item.kind === "chapter" || item.kind === "entry";
+      if (document) {
+        await flushCreativeDocuments(bookId ?? undefined, [`${bookId}:${item.kind}:${item.id}`]);
+      }
+      try {
+        await remove(emptyOnly ? `${item.path}?empty_only=true` : item.path);
+      } catch (failure) {
+        if (emptyOnly && failure instanceof ApiError && failure.status === 409) {
+          setDeletion(item);
+          return;
+        }
+        throw failure;
+      }
+      if (document) {
+        setOpenTabs((prev) => prev.filter((t) => !(t.kind === item.kind && t.id === item.id)));
+        if (selected?.id === item.id) setSelected(null);
+      }
+      setDeletion(null);
+    });
+  }
+
   function renderChapterMenuItems(item: Chapter) {
     return (
       <>
@@ -1168,16 +1201,7 @@ export function Workspace({
           重命名
         </MenuItem>
         <MenuSeparator />
-        <MenuItem
-          onSelect={() =>
-            setDeletion({
-              path: `/chapters/${item.id}`,
-              title: item.title,
-              id: item.id,
-              kind: "chapter",
-            })
-          }
-        >
+        <MenuItem onSelect={() => requestDocumentDeletion("chapter", item)}>
           <Trash2 size={14} />
           删除
         </MenuItem>
@@ -1229,16 +1253,7 @@ export function Workspace({
           重命名
         </MenuItem>
         <MenuSeparator />
-        <MenuItem
-          onSelect={() =>
-            setDeletion({
-              path: `/entries/${item.id}`,
-              title: item.title,
-              id: item.id,
-              kind: "entry",
-            })
-          }
-        >
+        <MenuItem onSelect={() => requestDocumentDeletion("entry", item)}>
           <Trash2 size={14} />
           删除
         </MenuItem>
@@ -2241,23 +2256,7 @@ export function Workspace({
             tone={deletion?.kind === "volume" || deletion?.kind === "folder" ? "danger" : undefined}
             disabled={busy}
             onClick={() => {
-              const item = deletion;
-              if (item)
-                void mutate(async () => {
-                  if (item.kind === "chapter" || item.kind === "entry") {
-                    await flushCreativeDocuments(bookId ?? undefined, [
-                      `${bookId}:${item.kind}:${item.id}`,
-                    ]);
-                  }
-                  await remove(item.path);
-                  if (item.kind === "chapter" || item.kind === "entry") {
-                    setOpenTabs((prev) =>
-                      prev.filter((t) => !(t.kind === item.kind && t.id === item.id)),
-                    );
-                    if (selected?.id === item.id) setSelected(null);
-                  }
-                  setDeletion(null);
-                });
+              if (deletion) void deleteItem(deletion);
             }}
           >
             {deletion?.kind === "chapter" || deletion?.kind === "entry" ? "移入回收站" : "删除"}

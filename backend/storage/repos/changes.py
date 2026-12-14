@@ -25,6 +25,7 @@ from backend.storage.models import (
     RevisionSource,
     TargetType,
     Visibility,
+    validate_entry_meta,
 )
 from backend.storage.repos.content import (
     UNSET,
@@ -39,6 +40,12 @@ from backend.storage.repos.content import (
     update_entry,
 )
 
+_NEW_ENTRY_TITLES = {
+    EntryKind.CHARACTER: "新人物",
+    EntryKind.WORLD: "新条目",
+    EntryKind.OUTLINE: "新提纲",
+    EntryKind.NOTE: "新笔记",
+}
 _AUTOSAVE_REVISION_INTERVAL = timedelta(minutes=5)
 _FIELD_LABELS = {
     "title": "标题",
@@ -144,6 +151,8 @@ def record_content_revision(
     item: Chapter | Entry,
     *,
     source: RevisionSource = RevisionSource.USER,
+    pending_change_id: str | None = None,
+    deleted: bool = False,
 ) -> Revision:
     return create_revision(
         conn,
@@ -151,10 +160,89 @@ def record_content_revision(
         target_type=TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY,
         target_id=item.id,
         source=source,
+        pending_change_id=pending_change_id,
         title=item.title,
         content=item.content,
-        snapshot_json=content_snapshot(item),
+        snapshot_json=content_snapshot(item, deleted=deleted),
     )
+
+
+def _is_empty_placeholder(conn: sqlite3.Connection, item: Chapter | Entry) -> bool:
+    """Require both the current document and every saved version to be disposable."""
+    if item.content.strip():
+        return False
+    if isinstance(item, Chapter):
+        target_type = TargetType.CHAPTER
+        default_title = "新章节"
+        if item.summary.strip():
+            return False
+    else:
+        target_type = TargetType.ENTRY
+        default_title = _NEW_ENTRY_TITLES[item.kind]
+        if (
+            item.category.strip()
+            or item.visibility != Visibility.LOCAL
+            or item.meta_json != validate_entry_meta(item.kind, "{}")
+        ):
+            return False
+    if item.title != default_title:
+        return False
+
+    rows = conn.execute(
+        """
+        SELECT title, content, snapshot_json FROM revisions
+        WHERE book_id = ? AND target_type = ? AND target_id = ?
+        """,
+        (item.book_id, target_type.value, item.id),
+    )
+    # Organization alone (ordering or volume membership) carries no writing.
+    defaults = _document_fields(item)
+    snapshot_fields = TypeAdapter(dict[str, JsonValue])
+    for row in rows:
+        if row["title"] != default_title or row["content"].strip():
+            return False
+        try:
+            snapshot = snapshot_fields.validate_json(row["snapshot_json"])
+        except ValueError:
+            return False
+        for key, value in snapshot.items():
+            if key not in {"volume_id", "sort_order", "deleted"} and (
+                key not in defaults or defaults[key] != value
+            ):
+                return False
+    return True
+
+
+def delete_document(
+    conn: sqlite3.Connection,
+    item: Chapter | Entry,
+    *,
+    empty_only: bool = False,
+    pending_change_id: str | None = None,
+) -> bool:
+    """Discard unused placeholders, otherwise preserve the document for recovery."""
+    with ensure_transaction(conn, immediate=True):
+        permanent = _is_empty_placeholder(conn, item)
+        if empty_only and not permanent:
+            return False
+        if permanent:
+            target_type = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
+            conn.execute(
+                "DELETE FROM revisions WHERE book_id = ? AND target_type = ? AND target_id = ?",
+                (item.book_id, target_type.value, item.id),
+            )
+        elif pending_change_id is None:
+            record_content_revision(conn, item)
+        else:
+            record_content_revision(
+                conn,
+                item,
+                source=RevisionSource.PENDING_APPLY,
+                pending_change_id=pending_change_id,
+                deleted=True,
+            )
+        delete = delete_chapter if isinstance(item, Chapter) else delete_entry
+        return delete(conn, item.id, permanent=permanent)
 
 
 def save_document(
@@ -583,10 +671,10 @@ def _apply_chapter_change(
     conn: sqlite3.Connection,
     change: PendingChange,
     affected: set[str],
-) -> tuple[str, str, str, str]:
+) -> Chapter:
     payload = _ChapterChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
-        chapter = create_chapter(
+        return create_chapter(
             conn,
             book_id=change.book_id,
             volume_id=payload.volume_id,
@@ -595,8 +683,6 @@ def _apply_chapter_change(
             summary=payload.summary or "",
             sort_order=payload.sort_order if payload.sort_order is not None else 0,
         )
-        snapshot = content_snapshot(chapter)
-        return chapter.id, chapter.title, chapter.content, snapshot
 
     if change.target_id is None:
         raise ValueError(f"Pending change {change.id} is missing target_id")
@@ -606,7 +692,7 @@ def _apply_chapter_change(
 
     if change.action == PendingAction.UPDATE:
         _preserve_current_document(conn, existing)
-        chapter = update_chapter(
+        return update_chapter(
             conn,
             existing.id,
             volume_id=payload.volume_id if "volume_id" in affected else UNSET,
@@ -619,22 +705,17 @@ def _apply_chapter_change(
             if "sort_order" in affected and payload.sort_order is not None
             else UNSET,
         )
-        snapshot = content_snapshot(chapter)
-        return chapter.id, chapter.title, chapter.content, snapshot
-
-    delete_chapter(conn, existing.id)
-    snapshot = content_snapshot(existing, deleted=True)
-    return existing.id, existing.title, existing.content, snapshot
+    return existing
 
 
 def _apply_entry_change(
     conn: sqlite3.Connection,
     change: PendingChange,
     affected: set[str],
-) -> tuple[str, str, str, str]:
+) -> Entry:
     payload = _EntryChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
-        entry = create_entry(
+        return create_entry(
             conn,
             book_id=change.book_id,
             kind=payload.kind or EntryKind.NOTE,
@@ -645,8 +726,6 @@ def _apply_entry_change(
             meta_json=payload.meta_json or "{}",
             sort_order=payload.sort_order if payload.sort_order is not None else 0,
         )
-        snapshot = content_snapshot(entry)
-        return entry.id, entry.title, entry.content, snapshot
 
     if change.target_id is None:
         raise ValueError(f"Pending change {change.id} is missing target_id")
@@ -656,7 +735,7 @@ def _apply_entry_change(
 
     if change.action == PendingAction.UPDATE:
         _preserve_current_document(conn, existing)
-        entry = update_entry(
+        return update_entry(
             conn,
             existing.id,
             kind=payload.kind if "kind" in affected and payload.kind is not None else UNSET,
@@ -675,12 +754,7 @@ def _apply_entry_change(
             if "sort_order" in affected and payload.sort_order is not None
             else UNSET,
         )
-        snapshot = content_snapshot(entry)
-        return entry.id, entry.title, entry.content, snapshot
-
-    delete_entry(conn, existing.id)
-    snapshot = content_snapshot(existing, deleted=True)
-    return existing.id, existing.title, existing.content, snapshot
+    return existing
 
 
 def apply_pending_change(
@@ -696,29 +770,24 @@ def apply_pending_change(
             raise ValueError("这项建议已处理，请刷新列表。")
         affected = check_pending_change(conn, existing)
 
-        if existing.target_type == TargetType.CHAPTER:
-            target_id, title, content, snapshot = _apply_chapter_change(conn, existing, affected)
-        else:
-            target_id, title, content, snapshot = _apply_entry_change(conn, existing, affected)
-
-        create_revision(
-            conn,
-            book_id=existing.book_id,
-            target_type=existing.target_type,
-            target_id=target_id,
-            source=RevisionSource.PENDING_APPLY,
-            pending_change_id=existing.id,
-            title=title,
-            content=content,
-            snapshot_json=snapshot,
+        item = (
+            _apply_chapter_change(conn, existing, affected)
+            if existing.target_type == TargetType.CHAPTER
+            else _apply_entry_change(conn, existing, affected)
         )
+        if existing.action == PendingAction.DELETE:
+            delete_document(conn, item, pending_change_id=existing.id)
+        else:
+            record_content_revision(
+                conn, item, source=RevisionSource.PENDING_APPLY, pending_change_id=existing.id
+            )
         conn.execute(
             """
             UPDATE pending_changes
             SET status = ?, target_id = ?, resolved_at = ?
             WHERE id = ?
             """,
-            (PendingStatus.APPLIED.value, target_id, utc_now(), change_id),
+            (PendingStatus.APPLIED.value, item.id, utc_now(), change_id),
         )
 
     updated = get_pending_change(conn, change_id)

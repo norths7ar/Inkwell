@@ -421,12 +421,19 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return item
 
     @router.delete("/chapters/{chapter_id}", status_code=204)
-    async def remove_chapter(chapter_id: str) -> Response:
-        item = required(content.get_chapter(runtime.conn, chapter_id))
-        with ensure_transaction(runtime.conn):
-            revision(item)
-            content.delete_chapter(runtime.conn, chapter_id)
-        changed(item.book_id, "chapter", item.id)
+    async def remove_chapter(chapter_id: str, empty_only: bool = False) -> Response:
+        return remove_document(TargetType.CHAPTER, chapter_id, empty_only)
+
+    def remove_document(kind: TargetType, target_id: str, empty_only: bool) -> Response:
+        with ensure_transaction(runtime.conn, immediate=True):
+            item = required(
+                content.get_chapter(runtime.conn, target_id)
+                if kind == TargetType.CHAPTER
+                else content.get_entry(runtime.conn, target_id)
+            )
+            if not changes.delete_document(runtime.conn, item, empty_only=empty_only):
+                raise HTTPException(409, "文档有内容或历史记录，请确认移入回收站。")
+        changed(item.book_id, kind.value, item.id)
         return Response(status_code=204)
 
     @router.get("/books/{book_id}/entries")
@@ -482,13 +489,8 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return item
 
     @router.delete("/entries/{entry_id}", status_code=204)
-    async def remove_entry(entry_id: str) -> Response:
-        item = required(content.get_entry(runtime.conn, entry_id))
-        with ensure_transaction(runtime.conn):
-            revision(item)
-            content.delete_entry(runtime.conn, entry_id)
-        changed(item.book_id, "entry", item.id)
-        return Response(status_code=204)
+    async def remove_entry(entry_id: str, empty_only: bool = False) -> Response:
+        return remove_document(TargetType.ENTRY, entry_id, empty_only)
 
     @router.get("/books/{book_id}/folders")
     async def entry_folders(book_id: str, kind: EntryKind | None = None) -> list[EntryFolder]:
