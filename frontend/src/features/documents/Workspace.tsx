@@ -1536,7 +1536,7 @@ export function Workspace({
         )
       }
       directory={
-        <ItemBrowser title={book?.title}>
+        <ItemBrowser title={book?.title} section={layout.sidebarClosed ? null : route}>
           <DocumentDirectory
             bookId={bookId}
             route={route}

@@ -19,6 +19,12 @@
     scrollbar-width: thin;
   }
 
+  .directory-outgoing {
+    position: absolute;
+    inset: var(--rail-h) 0 0;
+    pointer-events: none;
+  }
+
   .directory-toolbar {
     position: sticky;
     top: 0;
