@@ -1,5 +1,14 @@
 import { flushCreativeDocuments } from "../../lib/documentSaving";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -661,7 +670,7 @@ function ToolStepRow({ step }: { step: ToolStep }) {
   );
 }
 
-function ProcessDisclosure({
+const ProcessDisclosure = memo(function ProcessDisclosure({
   steps,
   durationMs = 0,
   streaming = false,
@@ -673,12 +682,14 @@ function ProcessDisclosure({
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [hasOpened, setHasOpened] = useState(defaultOpen || streaming);
   const timelineId = useId();
   const wasStreamingRef = useRef(streaming);
   const userToggledRef = useRef(false);
 
   useEffect(() => {
     if (streaming) {
+      setHasOpened(true);
       wasStreamingRef.current = true;
       if (!userToggledRef.current) setOpen(true);
       return;
@@ -724,6 +735,7 @@ function ProcessDisclosure({
         aria-controls={timelineId}
         onClick={() => {
           userToggledRef.current = true;
+          setHasOpened(true);
           setOpen((value) => !value);
         }}
       >
@@ -732,33 +744,36 @@ function ProcessDisclosure({
         <ChevronRight size={13} className={`process-chevron ${open ? "is-open" : ""}`} />
       </button>
       <Expandable id={timelineId} open={open}>
-        <div className="process-timeline">
-          {steps.map((step) => {
-            if (step.kind === "reasoning") {
-              return (
-                <div className="process-reasoning" key={step.id}>
-                  <Markdown content={step.text} />
-                </div>
+        {/* Defer history until first expansion and preserve its state on collapse. */}
+        {hasOpened && (
+          <div className="process-timeline">
+            {steps.map((step) => {
+              if (step.kind === "reasoning") {
+                return (
+                  <div className="process-reasoning" key={step.id}>
+                    <Markdown content={step.text} />
+                  </div>
+                );
+              }
+              if (step.kind === "note") {
+                return (
+                  <div className="process-note" key={step.id}>
+                    <Markdown content={step.text} />
+                  </div>
+                );
+              }
+              return privateProposalTools.has(step.name) ? (
+                <ProposalToolStep key={step.callId} step={step} />
+              ) : (
+                <ToolStepRow key={step.callId} step={step} />
               );
-            }
-            if (step.kind === "note") {
-              return (
-                <div className="process-note" key={step.id}>
-                  <Markdown content={step.text} />
-                </div>
-              );
-            }
-            return privateProposalTools.has(step.name) ? (
-              <ProposalToolStep key={step.callId} step={step} />
-            ) : (
-              <ToolStepRow key={step.callId} step={step} />
-            );
-          })}
-        </div>
+            })}
+          </div>
+        )}
       </Expandable>
     </div>
   );
-}
+});
 
 function CopyButton({ content }: { content: string }) {
   const [copied, setCopied] = useState(false);
@@ -831,7 +846,7 @@ function HistoricalReferences({ references }: { references: EntityReferenceItem[
   );
 }
 
-function TurnView({
+const TurnView = memo(function TurnView({
   turn,
   locked,
   onRollback,
@@ -906,7 +921,7 @@ function TurnView({
       )}
     </article>
   );
-}
+});
 
 type ToolState = { id: string; name: string; status: "running" | "done" | "error" };
 type LiveTurn = {
@@ -1794,14 +1809,14 @@ function SessionHistory({
     }
   }
   const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
-  const recordedIds = new Set(messages.map((message) => message.id));
+  const recordedIds = useMemo(() => new Set(messages.map((message) => message.id)), [messages]);
   const outgoing = steers.filter((item) => !recordedIds.has(item.id));
   const hasLiveStream = Boolean(
     live.text || live.reasoning || live.tools.some((tool) => tool.status === "running"),
   );
   const pendingLinks = useMemo(() => placePendingLinks(turns, pending), [turns, pending]);
 
-  async function perform(action: () => Promise<void>) {
+  const perform = useCallback(async (action: () => Promise<void>) => {
     setBusy(true);
     setError("");
     try {
@@ -1811,7 +1826,7 @@ function SessionHistory({
     } finally {
       if (mounted.current) setBusy(false);
     }
-  }
+  }, []);
 
   function handleRollback() {
     if (!rollback || locked) return;
@@ -1836,16 +1851,19 @@ function SessionHistory({
     });
   }
 
-  function handleFork(messageId: string) {
-    void perform(async () => {
-      const branch = await request(`/sessions/${session.id}/fork`, sessionSchema, {
-        method: "POST",
-        body: { message_id: messageId },
+  const handleFork = useCallback(
+    (messageId: string) => {
+      void perform(async () => {
+        const branch = await request(`/sessions/${session.id}/fork`, sessionSchema, {
+          method: "POST",
+          body: { message_id: messageId },
+        });
+        if (!mounted.current) return;
+        onForked(branch);
       });
-      if (!mounted.current) return;
-      onForked(branch);
-    });
-  }
+    },
+    [onForked, perform, session.id],
+  );
 
   return (
     <>
@@ -2247,13 +2265,13 @@ function BookChat({
     focusComposer();
   }
 
-  function selectExistingSession(id: string) {
+  const selectExistingSession = useCallback((id: string) => {
     actionGeneration.current += 1;
     setRestoration(null);
     setError("");
     setDrafting(false);
     setSessionId(id);
-  }
+  }, []);
 
   function editSession(action: "rename" | "delete", session: Session) {
     setEditingId(session.id);
@@ -2322,11 +2340,20 @@ function BookChat({
     if (mounted.current) setSendErrors((old) => ({ ...old, [key]: message }));
   }
 
-  function addSession(session: Session) {
+  const addSession = useCallback((session: Session) => {
     // Ignore responses from list fetches that predate this new session.
     sequence.current += 1;
     setSessions((old) => [session, ...old.filter((item) => item.id !== session.id)]);
-  }
+  }, []);
+
+  const handleForked = useCallback(
+    (branch: Session) => {
+      addSession(branch);
+      selectExistingSession(branch.id);
+      void refresh();
+    },
+    [addSession, selectExistingSession, refresh],
+  );
 
   function markPosted(run: Run) {
     setPostedRuns((old) => ({ ...old, [run.session_id]: run }));
@@ -2884,11 +2911,7 @@ function BookChat({
             onRunsChange={updateRuns}
             onActivity={updateActivity}
             onCompactionsChange={updateCompactions}
-            onForked={(branch) => {
-              addSession(branch);
-              selectExistingSession(branch.id);
-              void refresh();
-            }}
+            onForked={handleForked}
             onPending={onPending}
             onAnswerOption={(option) => {
               const previous = draft.text.trim();

@@ -223,7 +223,7 @@ export function WorkspaceLayout({
     updateCompanionWidth,
   } = layout;
   const discussion = mode === "discussion";
-  const bodyClass = mode === "settings" ? "settings-view" : mode === "review" ? "review-view" : "";
+  const bodyClass = mode === "settings" ? "settings-view" : "";
   return (
     <div
       className={`app-shell workspace-shell ${sidebarClosed ? "sidebar-collapsed" : ""} ${resizing || resizingCompanion ? "is-resizing" : ""}`}

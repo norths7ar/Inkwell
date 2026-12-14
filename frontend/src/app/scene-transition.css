@@ -35,7 +35,6 @@
   transition: none !important;
   animation: none !important;
 }
-.app-scenes:not([data-phase="workspace"]) .workspace-shell,
-.app-scenes:not([data-phase="workspace"]) .workspace-body {
+.app-scenes:not([data-phase="workspace"]) .workspace-shell {
   transition: none !important;
 }

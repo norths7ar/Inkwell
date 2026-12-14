@@ -1,4 +1,5 @@
 import type { PhrasingContent, Root } from "mdast";
+import { memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -41,7 +42,13 @@ function remarkUnderline() {
 
 const remarkPlugins = [remarkGfm, remarkBreaks, remarkUnderline];
 
-export function Markdown({ content, className }: { content: string; className?: string }) {
+export const Markdown = memo(function Markdown({
+  content,
+  className,
+}: {
+  content: string;
+  className?: string;
+}) {
   return (
     <div className={`md-prose ${className ?? ""}`.trim()}>
       <ReactMarkdown
@@ -75,4 +82,4 @@ export function Markdown({ content, className }: { content: string; className?: 
       </ReactMarkdown>
     </div>
   );
-}
+});
