@@ -281,11 +281,13 @@ def save_document(
             return item, False
 
         source = RevisionSource.USER if manual else RevisionSource.AUTOSAVE
+        # Revisions are append-only. Compare against the last write even if
+        # the clock moved backwards or two saves share a timestamp.
         latest = conn.execute(
             """
             SELECT source, title, content, snapshot_json, created_at FROM revisions
             WHERE book_id = ? AND target_type = ? AND target_id = ? AND (? OR source = ?)
-            ORDER BY created_at DESC, id DESC LIMIT 1
+            ORDER BY rowid DESC LIMIT 1
             """,
             (item.book_id, target_type.value, target_id, manual, source.value),
         ).fetchone()
