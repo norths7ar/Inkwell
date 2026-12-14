@@ -18,6 +18,8 @@ from backend.api.runtime import ApiRuntime
 from backend.storage.ids import new_id
 from backend.storage.migrations import ensure_transaction
 from backend.storage.models import (
+    NEW_CHAPTER_TITLE,
+    NEW_ENTRY_TITLES,
     Book,
     Chapter,
     Entry,
@@ -59,7 +61,7 @@ class VolumeInput(Input):
 
 
 class ChapterInput(Input):
-    title: str = Field(default="未命名章节", min_length=1)
+    title: str = Field(default=NEW_CHAPTER_TITLE, min_length=1)
     content: str = ""
     summary: str = ""
     volume_id: str | None = None
@@ -72,8 +74,8 @@ class ChapterMoveInput(Input):
 
 
 class EntryInput(Input):
-    title: str = Field(default="未命名设定", min_length=1)
     kind: EntryKind = EntryKind.NOTE
+    title: str = Field(default_factory=lambda data: NEW_ENTRY_TITLES[data["kind"]], min_length=1)
     category: str = ""
     content: str = ""
     visibility: Visibility = Visibility.LOCAL

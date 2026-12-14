@@ -13,6 +13,8 @@ from pydantic import BaseModel, JsonValue, TypeAdapter
 from backend.storage.ids import new_id, utc_now
 from backend.storage.migrations import ensure_transaction
 from backend.storage.models import (
+    NEW_CHAPTER_TITLE,
+    NEW_ENTRY_TITLES,
     Chapter,
     Entry,
     EntryKind,
@@ -41,12 +43,7 @@ from backend.storage.repos.content import (
 )
 
 REJECTED_RETENTION_DAYS = 30
-_NEW_ENTRY_TITLES = {
-    EntryKind.CHARACTER: "新人物",
-    EntryKind.WORLD: "新条目",
-    EntryKind.OUTLINE: "新提纲",
-    EntryKind.NOTE: "新笔记",
-}
+_SNAPSHOT_FIELDS = TypeAdapter(dict[str, JsonValue])
 _AUTOSAVE_REVISION_INTERVAL = timedelta(minutes=5)
 _FIELD_LABELS = {
     "title": "标题",
@@ -174,12 +171,12 @@ def _is_empty_placeholder(conn: sqlite3.Connection, item: Chapter | Entry) -> bo
         return False
     if isinstance(item, Chapter):
         target_type = TargetType.CHAPTER
-        default_title = "新章节"
+        default_title = NEW_CHAPTER_TITLE
         if item.summary.strip():
             return False
     else:
         target_type = TargetType.ENTRY
-        default_title = _NEW_ENTRY_TITLES[item.kind]
+        default_title = NEW_ENTRY_TITLES[item.kind]
         if (
             item.category.strip()
             or item.visibility != Visibility.LOCAL
@@ -198,12 +195,11 @@ def _is_empty_placeholder(conn: sqlite3.Connection, item: Chapter | Entry) -> bo
     )
     # Organization alone (ordering or volume membership) carries no writing.
     defaults = _document_fields(item)
-    snapshot_fields = TypeAdapter(dict[str, JsonValue])
     for row in rows:
         if row["title"] != default_title or row["content"].strip():
             return False
         try:
-            snapshot = snapshot_fields.validate_json(row["snapshot_json"])
+            snapshot = _SNAPSHOT_FIELDS.validate_json(row["snapshot_json"])
         except ValueError:
             return False
         for key, value in snapshot.items():
@@ -722,7 +718,7 @@ def _apply_chapter_change(
             conn,
             book_id=change.book_id,
             volume_id=payload.volume_id,
-            title=change.title or "未命名章节",
+            title=change.title or NEW_CHAPTER_TITLE,
             content=change.after_content,
             summary=payload.summary or "",
             sort_order=payload.sort_order if payload.sort_order is not None else 0,
@@ -759,11 +755,12 @@ def _apply_entry_change(
 ) -> Entry:
     payload = _EntryChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
+        kind = payload.kind or EntryKind.NOTE
         return create_entry(
             conn,
             book_id=change.book_id,
-            kind=payload.kind or EntryKind.NOTE,
-            title=change.title or "未命名设定",
+            kind=kind,
+            title=change.title or NEW_ENTRY_TITLES[kind],
             category=payload.category or "",
             content=change.after_content,
             visibility=payload.visibility or Visibility.LOCAL,

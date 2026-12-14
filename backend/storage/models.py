@@ -18,6 +18,15 @@ class EntryKind(StrEnum):
     NOTE = "note"
 
 
+NEW_CHAPTER_TITLE = "新章节"
+NEW_ENTRY_TITLES = {
+    EntryKind.CHARACTER: "新人物",
+    EntryKind.WORLD: "新条目",
+    EntryKind.OUTLINE: "新提纲",
+    EntryKind.NOTE: "新笔记",
+}
+
+
 class Visibility(StrEnum):
     LOCAL = "local"
     GLOBAL = "global"

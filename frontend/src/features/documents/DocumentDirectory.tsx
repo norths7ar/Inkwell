@@ -45,7 +45,6 @@ export const entryRouteConfig: Record<
     kind: EntryKind;
     label: string;
     itemLabel: string;
-    newTitle: string;
     searchLabel: string;
     searchPlaceholder: string;
     emptyTitle: string;
@@ -55,7 +54,6 @@ export const entryRouteConfig: Record<
     kind: "character",
     label: "角色",
     itemLabel: "人物",
-    newTitle: "新人物",
     searchLabel: "筛选角色",
     searchPlaceholder: "筛选角色…",
     emptyTitle: "暂无角色",
@@ -64,7 +62,6 @@ export const entryRouteConfig: Record<
     kind: "world",
     label: "背景设定",
     itemLabel: "条目",
-    newTitle: "新条目",
     searchLabel: "筛选背景设定",
     searchPlaceholder: "筛选背景设定…",
     emptyTitle: "暂无背景设定",
@@ -73,7 +70,6 @@ export const entryRouteConfig: Record<
     kind: "outline",
     label: "提纲",
     itemLabel: "提纲",
-    newTitle: "新提纲",
     searchLabel: "筛选提纲",
     searchPlaceholder: "筛选提纲…",
     emptyTitle: "暂无提纲",
@@ -82,7 +78,6 @@ export const entryRouteConfig: Record<
     kind: "note",
     label: "笔记",
     itemLabel: "笔记",
-    newTitle: "新笔记",
     searchLabel: "筛选笔记",
     searchPlaceholder: "筛选笔记…",
     emptyTitle: "暂无笔记",

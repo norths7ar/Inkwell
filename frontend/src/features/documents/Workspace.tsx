@@ -775,7 +775,6 @@ export function Workspace({
           const created = await request(`/books/${bookId}/chapters`, chapterSchema, {
             method: "POST",
             body: {
-              title: "新章节",
               volume_id: volumeId,
               sort_order: sortOrder,
             },
@@ -814,7 +813,6 @@ export function Workspace({
     if (!bookId || busy) return;
     const cleanCat = category.trim();
     const targetRoute = routeForEntryKind(kind);
-    const cfg = entryRouteConfig[targetRoute];
     navigate(() => {
       void (async () => {
         const siblings = data.entries.filter(
@@ -834,7 +832,6 @@ export function Workspace({
           const created = await request(`/books/${bookId}/entries`, entrySchema, {
             method: "POST",
             body: {
-              title: cfg.newTitle,
               kind,
               category: cleanCat,
               visibility: "local",
