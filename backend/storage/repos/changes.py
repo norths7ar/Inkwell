@@ -242,6 +242,14 @@ def delete_document(
         return delete(conn, item.id, permanent=permanent)
 
 
+def _matches_metadata(item: Chapter | Entry, snapshot_json: str) -> bool:
+    """A chapter's position is useful context in a snapshot, not a new draft."""
+    if isinstance(item, Entry):
+        return snapshot_json == content_snapshot(item)
+    snapshot = _SNAPSHOT_FIELDS.validate_json(snapshot_json)
+    return not snapshot.get("deleted") and snapshot.get("summary", "") == item.summary
+
+
 def save_document(
     conn: sqlite3.Connection,
     target_type: TargetType,
@@ -289,11 +297,11 @@ def save_document(
         ).fetchone()
         if latest is not None:
             if manual:
-                saved = (latest["title"], latest["content"], latest["snapshot_json"])
                 if (
                     not document_changed
                     and latest["source"] == RevisionSource.USER
-                    and saved == (title, content, content_snapshot(item))
+                    and (latest["title"], latest["content"]) == (title, content)
+                    and _matches_metadata(item, latest["snapshot_json"])
                 ):
                     return item, False
             else:
@@ -309,12 +317,11 @@ def save_document(
 
 def _preserve_current_document(conn: sqlite3.Connection, item: Chapter | Entry) -> None:
     target_type = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
-    represented = conn.execute(
+    snapshots = conn.execute(
         """
-        SELECT 1 FROM revisions
+        SELECT snapshot_json FROM revisions
         WHERE book_id = ? AND target_type = ? AND target_id = ?
-          AND title = ? AND content = ? AND snapshot_json = ?
-        LIMIT 1
+          AND title = ? AND content = ?
         """,
         (
             item.book_id,
@@ -322,10 +329,9 @@ def _preserve_current_document(conn: sqlite3.Connection, item: Chapter | Entry) 
             item.id,
             item.title,
             item.content,
-            content_snapshot(item),
         ),
-    ).fetchone()
-    if represented is None:
+    )
+    if not any(_matches_metadata(item, row["snapshot_json"]) for row in snapshots):
         record_content_revision(conn, item, source=RevisionSource.CHECKPOINT)
 
 
@@ -707,6 +713,27 @@ def check_pending_change(conn: sqlite3.Connection, change: PendingChange) -> set
     return affected
 
 
+def record_chapter_edit(
+    conn: sqlite3.Connection,
+    previous: Chapter,
+    current: Chapter,
+    *,
+    pending_change_id: str | None = None,
+) -> None:
+    if previous.manuscript == current.manuscript:
+        return
+    if pending_change_id is not None:
+        _preserve_current_document(conn, previous)
+    record_content_revision(
+        conn,
+        current,
+        source=RevisionSource.PENDING_APPLY
+        if pending_change_id is not None
+        else RevisionSource.USER,
+        pending_change_id=pending_change_id,
+    )
+
+
 def _apply_chapter_change(
     conn: sqlite3.Connection,
     change: PendingChange,
@@ -731,8 +758,7 @@ def _apply_chapter_change(
         raise LookupError(f"Target chapter not found: {change.target_id}")
 
     if change.action == PendingAction.UPDATE:
-        _preserve_current_document(conn, existing)
-        return update_chapter(
+        updated = update_chapter(
             conn,
             existing.id,
             volume_id=payload.volume_id if "volume_id" in affected else UNSET,
@@ -745,6 +771,8 @@ def _apply_chapter_change(
             if "sort_order" in affected and payload.sort_order is not None
             else UNSET,
         )
+        record_chapter_edit(conn, existing, updated, pending_change_id=change.id)
+        return updated
     return existing
 
 
@@ -818,7 +846,7 @@ def apply_pending_change(
         )
         if existing.action == PendingAction.DELETE:
             delete_document(conn, item, pending_change_id=existing.id)
-        else:
+        elif existing.action == PendingAction.CREATE or isinstance(item, Entry):
             record_content_revision(
                 conn, item, source=RevisionSource.PENDING_APPLY, pending_change_id=existing.id
             )

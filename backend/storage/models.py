@@ -172,6 +172,11 @@ class Chapter:
     updated_at: str
     deleted_at: str | None = None
 
+    @property
+    def manuscript(self) -> tuple[str, str, str]:
+        """Fields that constitute a writing revision, independent of placement."""
+        return self.title, self.content, self.summary
+
 
 @dataclass(frozen=True, slots=True)
 class Entry:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 import sqlite3
 from bisect import bisect_left
+from collections.abc import Iterable
 from contextlib import closing
+from dataclasses import replace
 from enum import Enum
 
 from backend.storage.ids import new_id, utc_now
@@ -451,6 +453,16 @@ def list_deleted_chapters(conn: sqlite3.Connection, book_id: str) -> list[Chapte
     return [_chapter_from_row(row) for row in rows]
 
 
+def _set_chapter_positions(
+    conn: sqlite3.Connection, volume_id: str | None, positions: Iterable[tuple[str, int]]
+) -> None:
+    """Directory changes do not touch manuscript timestamps or the search index."""
+    conn.executemany(
+        "UPDATE chapters SET volume_id = ?, sort_order = ? WHERE id = ?",
+        ((volume_id, order, chapter_id) for chapter_id, order in positions),
+    )
+
+
 def move_chapter(
     conn: sqlite3.Connection, chapter: Chapter, volume_id: str | None, before_id: str | None
 ) -> bool:
@@ -459,7 +471,7 @@ def move_chapter(
     if before_id is None:
         if same_volume:
             return False
-        conn.execute("UPDATE chapters SET volume_id = ? WHERE id = ?", (volume_id, chapter.id))
+        _set_chapter_positions(conn, volume_id, [(chapter.id, chapter.sort_order)])
         return True
 
     rows = conn.execute(
@@ -487,13 +499,14 @@ def move_chapter(
         positions.insert(index, positions[index])
     for i in range(1, len(positions)):
         positions[i] = max(positions[i], positions[i - 1] + 1)
-    conn.executemany(
-        "UPDATE chapters SET volume_id = ?, sort_order = ? WHERE id = ?",
-        [
-            (volume_id, position, item_id)
+    _set_chapter_positions(
+        conn,
+        volume_id,
+        (
+            (item_id, position)
             for item_id, position in zip(ids, positions, strict=True)
             if orders.get(item_id) != position
-        ],
+        ),
     )
     return True
 
@@ -518,7 +531,17 @@ def update_chapter(
     new_summary = existing.summary if isinstance(summary, Unset) else summary
     new_sort_order = existing.sort_order if isinstance(sort_order, Unset) else sort_order
     new_deleted_at = existing.deleted_at if isinstance(deleted_at, Unset) else deleted_at
-    words = count_words(new_content)
+    if (
+        new_title,
+        new_content,
+        new_summary,
+    ) == existing.manuscript and new_deleted_at == existing.deleted_at:
+        if (new_volume_id, new_sort_order) == (existing.volume_id, existing.sort_order):
+            return existing
+        with ensure_transaction(conn):
+            _set_chapter_positions(conn, new_volume_id, [(chapter_id, new_sort_order)])
+        return replace(existing, volume_id=new_volume_id, sort_order=new_sort_order)
+    words = count_words(new_content) if new_content != existing.content else existing.word_count
     now = utc_now()
     with ensure_transaction(conn):
         conn.execute(

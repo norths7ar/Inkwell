@@ -411,10 +411,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.patch("/chapters/{chapter_id}")
     async def edit_chapter(chapter_id: str, body: ChapterInput) -> Chapter:
-        existing = required(content.get_chapter(runtime.conn, chapter_id))
-        if "volume_id" in body.model_fields_set:
-            check_volume(existing.book_id, body.volume_id)
-        with ensure_transaction(runtime.conn):
+        with ensure_transaction(runtime.conn, immediate=True):
+            existing = required(content.get_chapter(runtime.conn, chapter_id))
+            if "volume_id" in body.model_fields_set:
+                check_volume(existing.book_id, body.volume_id)
             item = content.update_chapter(
                 runtime.conn,
                 chapter_id,
@@ -424,8 +424,9 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 volume_id=supplied(body, "volume_id", body.volume_id),
                 sort_order=supplied(body, "sort_order", body.sort_order),
             )
-            revision(item)
-        changed(item.book_id, "chapter", item.id)
+            changes.record_chapter_edit(runtime.conn, existing, item)
+        if item != existing:
+            changed(item.book_id, "chapter", item.id)
         return item
 
     @router.delete("/chapters/{chapter_id}", status_code=204)
