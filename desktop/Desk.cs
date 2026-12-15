@@ -15,6 +15,14 @@ namespace Inkwell.Desktop
         const int NonClientLeftButtonDown = 0x00A1;
         const int HitCaption = 2;
         const int HitBottomRight = 17;
+        const int WsOverlappedWindow = 0x00CF0000;
+        const int NonClientCalcSize = 0x0083;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct WindowRect
+        {
+            public int Left, Top, Right, Bottom;
+        }
 
         readonly Backend backend;
         readonly SingleInstance instance;
@@ -56,10 +64,10 @@ namespace Inkwell.Desktop
             origin = backend.Origin;
 
             Text = SingleInstance.Caption;
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             var area = Screen.PrimaryScreen.WorkingArea;
-            MaximizedBounds = area;
             MinimumSize = new Size(Math.Min(1480, area.Width), Math.Min(720, area.Height));
             Size = new Size(Math.Min(1920, area.Width), Math.Min(1080, area.Height));
             Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
@@ -72,6 +80,17 @@ namespace Inkwell.Desktop
             view.Visible = false;
             Controls.Add(view);
             Controls.Add(loading);
+        }
+
+        // The shell uses standard window styles for taskbar actions and DWM transitions.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.Style |= WsOverlappedWindow;
+                return parameters;
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -88,6 +107,28 @@ namespace Inkwell.Desktop
 
         protected override void WndProc(ref Message message)
         {
+            // Let the WebView draw into the entire window, including the title bar.
+            if (message.Msg == NonClientCalcSize)
+            {
+                // On restore the HWND can still be at its minimized coordinates.
+                // Both forms of WM_NCCALCSIZE start with the proposed screen rectangle.
+                if (IsZoomed(message.HWnd) && !IsIconic(message.HWnd))
+                {
+                    var rect = Marshal.PtrToStructure<WindowRect>(message.LParam);
+                    var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+                    var client = Rectangle.Intersect(bounds, Screen.FromRectangle(bounds).WorkingArea);
+                    if (client.Width > 0 && client.Height > 0)
+                    {
+                        rect.Left = client.Left;
+                        rect.Top = client.Top;
+                        rect.Right = client.Right;
+                        rect.Bottom = client.Bottom;
+                        Marshal.StructureToPtr(rect, message.LParam, false);
+                    }
+                }
+                message.Result = IntPtr.Zero;
+                return;
+            }
             if (SingleInstance.HandleActivation(message.Msg, message.HWnd, WindowState == FormWindowState.Minimized))
             {
                 message.Result = new IntPtr(1);
@@ -252,7 +293,6 @@ namespace Inkwell.Desktop
                 case "close": Close(); break;
                 case "min": WindowState = FormWindowState.Minimized; break;
                 case "max":
-                    MaximizedBounds = Screen.FromControl(this).WorkingArea;
                     WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
                     ReportState();
                     break;
@@ -282,6 +322,10 @@ namespace Inkwell.Desktop
             SendMessage(Handle, NonClientLeftButtonDown, new IntPtr(hit), IntPtr.Zero);
         }
 
+        [DllImport("user32.dll")]
+        static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")]
+        static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll")]
         static extern bool ReleaseCapture();
         [DllImport("user32.dll")]
