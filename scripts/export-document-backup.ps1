@@ -5,8 +5,8 @@
 .EXAMPLE
 ./scripts/export-document-backup.ps1 -Book '书名'
 .NOTES
-在脚本旁创建 document-backups.json（不提交），路径相对于配置文件：
-[{"name":"书名","book_id":"作品 ID","destination":"../../my-book"}]
+在脚本旁创建 document-backups.json（不提交），destination 可用绝对路径或相对于配置文件的路径：
+[{"name":"书名","book_id":"作品 ID","destination":"D:/Backups/MyBook"}]
 首次使用时选择独立的干净 Git 仓库。后续只更新 manifest.json 和清单引用的文件。
 #>
 [CmdletBinding()]
@@ -80,8 +80,8 @@ function Export-DocumentBackup($Entry) {
     $old = @{}
     if (Test-Path -LiteralPath (Join-Path $target 'manifest.json')) {
         $old = Get-DocumentHashes $target $id
-    } elseif (Test-Path -LiteralPath (Join-Path $target 'openfic-import.yaml')) {
-        throw "目标仍使用 OpenFic 格式，请先核对旧书稿：$target"
+    } elseif (Get-ChildItem -LiteralPath $target -File -Filter '*-import.yaml') {
+        throw "目标已有其他导入清单，请先核对书稿：$target"
     }
     $added = @($new.Keys | Where-Object { -not $old.ContainsKey($_) })
     $changed = @($new.Keys | Where-Object { $old.ContainsKey($_) -and $old[$_] -ne $new[$_] })
