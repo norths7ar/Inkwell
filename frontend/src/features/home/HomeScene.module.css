@@ -229,6 +229,12 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+.scene[data-resizing] .book-object {
+  transition-property: opacity, visibility;
+  transition-duration: 220ms;
+  transition-timing-function: ease;
+}
+
 .book-object:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 14px;

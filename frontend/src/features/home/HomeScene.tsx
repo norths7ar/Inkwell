@@ -32,7 +32,10 @@ export function HomeScene({
 }: HomeSceneProps) {
   const options = { ...DEFAULT_HOME_APPEARANCE, ...appearance };
   const scene = useRef<HTMLElement>(null);
-  const [size, setSize] = useState<SceneSize>({ width: 1280, height: 800 });
+  const [size, setSize] = useState<SceneSize>(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
   const [shelfAnchor, setShelfAnchor] = useState<string | null>(null);
   const { pageSize } = getShelfGrid(size);
   const { current, selectBook, stepBook, enterWorkspace, returnToDesk, cancelPending, onKeyDown } =
@@ -54,12 +57,33 @@ export function HomeScene({
   useLayoutEffect(() => {
     const root = scene.current;
     if (!root) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
+    const measure = () => {
+      if (document.hidden) return;
+      const { clientWidth: width, clientHeight: height } = root;
+      if (!width || !height) return;
+      setSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height },
+      );
+    };
+    const observer = new ResizeObserver(measure);
     observer.observe(root);
-    return () => observer.disconnect();
+    document.addEventListener("visibilitychange", measure);
+    return () => {
+      document.removeEventListener("visibilitychange", measure);
+      observer.disconnect();
+    };
   }, []);
+
+  // Window geometry is already animated by the OS. Only book interactions should glide.
+  useLayoutEffect(() => {
+    const root = scene.current;
+    if (!root) return;
+    root.dataset.resizing = "";
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => delete root.dataset.resizing);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [size]);
 
   const anchorIndex = books.findIndex((book) => book.id === (current?.id ?? shelfAnchor));
   const pageCount = Math.max(1, Math.ceil(books.length / pageSize));
