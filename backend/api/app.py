@@ -1,11 +1,9 @@
 """FastAPI composition and application lifespan."""
 
 import asyncio
-import hmac
 import logging
-import os
 import sqlite3
-from collections.abc import AsyncIterator, Callable, MutableMapping
+from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -14,6 +12,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from local_service import health_payload, serve
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -65,10 +64,14 @@ def create_app(
     llm: LLMClient | None = None,
     events: EventBus | None = None,
     static_dir: Path | None = None,
-    shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     runtime = ApiRuntime(config or load_config(), llm or LLMClient(), events or EventBus())
     ready = False
+
+    async def before_stop() -> None:
+        nonlocal ready
+        ready = False
+        runtime.events.close()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -84,6 +87,7 @@ def create_app(
             await runtime.close()
 
     app = FastAPI(title="Inkwell", version="0.1.0", lifespan=lifespan)
+    app.state.before_stop = before_stop
 
     async def invalid_request(_request: Request, exc: Exception) -> JSONResponse:
         if isinstance(exc, (RequestValidationError, ValidationError)):
@@ -111,34 +115,12 @@ def create_app(
     async def health() -> JSONResponse:
         return JSONResponse(
             {
-                "schema_version": 1,
-                "ok": ready,
-                "service": "inkwell",
-                "pid": os.getpid(),
-                "port": runtime.config.port,
-                "detail": "运行中" if ready else "服务尚未就绪或正在关闭",
+                **health_payload("inkwell", runtime.config.port, ready=ready),
                 "status": "healthy" if ready else "unavailable",
             },
             status_code=200 if ready else 503,
             headers={"Cache-Control": "no-store"},
         )
-
-    @app.post("/health/shutdown", include_in_schema=False)
-    async def request_shutdown(
-        x_inkwell_shutdown_token: str = Header(default=""),
-    ) -> dict[str, str]:
-        nonlocal ready
-        token = os.getenv("INKWELL_SHUTDOWN_TOKEN", "")
-        if (
-            shutdown is None
-            or not token
-            or not hmac.compare_digest(token, x_inkwell_shutdown_token)
-        ):
-            raise HTTPException(403, "Forbidden")
-        ready = False
-        runtime.events.close()
-        shutdown()
-        return {"status": "stopping"}
 
     @app.get("/api/events")
     async def stream(last_event_id: str | None = Header(default=None)) -> StreamingResponse:
@@ -162,3 +144,14 @@ def create_app(
     if dist.is_dir():
         app.mount("/", FrontendFiles(directory=dist, html=True), name="frontend")
     return app
+
+
+def serve_backend(config: AppConfig) -> None:
+    app = create_app(config)
+    serve(
+        app,
+        host=config.host,
+        port=config.port,
+        before_stop=app.state.before_stop,
+        timeout_graceful_shutdown=5,
+    )

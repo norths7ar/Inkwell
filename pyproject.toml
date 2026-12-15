@@ -8,26 +8,27 @@ version = "0.1.0"
 description = "Personal local AI novel-writing workbench"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.15,<3.16"
 dependencies = [
     "cryptography>=44.0.0",
     "fastapi>=0.165.0",
     "httpx>=0.28.0",
-    "psutil>=7.2.2",
+    "local-service==0.3.0",
     "pydantic>=2.11.0",
-    "uvicorn>=0.54.0",
 ]
 
 [dependency-groups]
 dev = [
     "pyright==1.1.414",
     "pytest==9.2.0",
-    "ruff==0.17.5",
-    "types-psutil==7.2.2.20261122",
+    "ruff==0.17.7",
 ]
 
 [tool.uv]
-required-version = ">=0.13.8"
+required-version = ">=0.13.14"
+
+[tool.uv.sources]
+local-service = { git = "https://github.com/norths7ar/local-service.git", tag = "v0.3.0" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["backend", "service"]
@@ -35,7 +36,7 @@ packages = ["backend", "service"]
 [tool.pyright]
 include = ["backend", "service", "tests"]
 typeCheckingMode = "standard"
-pythonVersion = "3.14"
+pythonVersion = "3.15"
 pythonPlatform = "Windows"
 exclude = ["**/node_modules", "**/__pycache__", "**/.*"]
 venvPath = "."

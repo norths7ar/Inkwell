@@ -3,10 +3,8 @@
 import argparse
 from pathlib import Path
 
-import uvicorn
-
-from backend.api.app import create_app
 from backend.config import load_config
+lazy from backend.api.app import serve_backend
 
 
 def main() -> None:
@@ -19,14 +17,7 @@ def main() -> None:
     options = parser.parse_args()
     config = load_config(data_dir=options.data_dir, host=options.host, port=options.port)
 
-    def shutdown() -> None:
-        server.should_exit = True
-
-    app = create_app(config, shutdown=shutdown)
-    server = uvicorn.Server(
-        uvicorn.Config(app, host=config.host, port=config.port, timeout_graceful_shutdown=5)
-    )
-    server.run()
+    serve_backend(config)
 
 
 if __name__ == "__main__":

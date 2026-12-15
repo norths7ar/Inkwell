@@ -17,4 +17,4 @@ Expand-Archive $archive -DestinationPath "desktop/packages/Microsoft.Web.WebView
 
 桌面入口通过服务管理器在 `127.0.0.1` 启动或复用服务。通常用 `INKWELL_DATA_DIR` 和 `INKWELL_PORT` 与网页入口共享配置；默认使用仓库的 `data/` 和端口 18082。浏览器访问同一地址即可打开网页端。
 
-并行使用不同工作树时，在各自忽略的 `desktop/inkwell-port.txt` 中填写不同端口。设置这个文件后，桌面入口使用该工作树自己的 `data/`，避免继承主实例的数据目录。也可在同目录添加忽略的 `inkwell-data-dir.txt` 显式指定数据路径；相对路径以仓库根目录为基准。
+如需为桌面端单独指定端口，在 `desktop/inkwell-port.txt` 中填写端口号。此时默认使用仓库下的 `data/`，忽略 `INKWELL_DATA_DIR`。也可以在 `desktop/inkwell-data-dir.txt` 中指定数据目录，相对路径以仓库根目录为基准。

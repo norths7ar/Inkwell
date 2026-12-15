@@ -1,1 +1,1 @@
-"""Local service management, isolated from the web application."""
+"""Project entry point for python -m service."""

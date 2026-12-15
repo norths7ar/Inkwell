@@ -1,4 +1,4 @@
-target-version = "py314"
+target-version = "py315"
 line-length = 100
 indent-width = 4
 extend-exclude = [".tmp"]

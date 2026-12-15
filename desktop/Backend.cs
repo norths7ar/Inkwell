@@ -43,7 +43,7 @@ namespace Inkwell.Desktop
                      || port < 1 || port > 65535)
                 throw new InvalidOperationException("请在 " + PortFile + " 或 INKWELL_PORT 中填写 1 到 65535 之间的端口。");
 
-            // A local port override is an isolated checkout and must not inherit the primary data directory.
+            // A port file isolates the desktop instance from INKWELL_DATA_DIR.
             string data = ReadSetting(DataFile)
                 ?? (localPort == null ? Environment.GetEnvironmentVariable("INKWELL_DATA_DIR") : null);
             DataDirectory = ResolveDataDirectory(data);
@@ -78,7 +78,7 @@ namespace Inkwell.Desktop
         {
             string python = Path.Combine(root, ".venv", "Scripts", "python.exe");
             if (!File.Exists(python))
-                throw new InvalidOperationException("找不到墨匣的 Python 环境。请在项目目录运行 uv sync --frozen。");
+                throw new InvalidOperationException("找不到墨匣的 Python 环境。请在项目目录运行 uv sync --locked。");
             if (!File.Exists(Path.Combine(root, "frontend", "dist", "index.html")))
                 throw new InvalidOperationException("找不到墨匣的页面。请先构建前端。");
 
@@ -87,7 +87,7 @@ namespace Inkwell.Desktop
                 ? DataDirectory + "\\" : DataDirectory;
             var start = new ProcessStartInfo(python)
             {
-                Arguments = "-m service start --json --data-path \"" + dataArgument
+                Arguments = "-m service start --json --data-dir \"" + dataArgument
                     + "\" --port " + port.ToString(CultureInfo.InvariantCulture) + " --host " + Host,
                 WorkingDirectory = root,
                 CreateNoWindow = true,

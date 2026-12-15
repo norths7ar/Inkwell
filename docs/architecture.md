@@ -2,9 +2,9 @@
 
 ## 系统边界
 
-[Windows 桌面端](../desktop/README.md) 使用 WebView2 加载与浏览器相同的页面。窗口管理由桌面端负责，服务启动与复用交给现有服务管理器。两个入口共享数据库，各自保留本地草稿和浏览位置。首页按选中的作品请求 `GET /api/books/{book_id}/activity`，只读取最近文档和会话的摘要及待审数量。
+[Windows 桌面端](../desktop/README.md) 使用 WebView2 加载与浏览器相同的页面。窗口管理由桌面端负责，通过 `python -m service start --json` 启动或复用后端。两个入口共享数据库，各自保留本地草稿和浏览位置。首页按选中的作品请求 `GET /api/books/{book_id}/activity`，只读取最近文档和会话的摘要及待审数量。
 
-墨匣由 React 前端、FastAPI 单进程后端和本地 SQLite 数据库组成。后端同源托管 `frontend/dist`，前端通过相对路径访问 REST 与 SSE；开发时由 Vite 代理 `/api`。操作系统相关的进程管理集中在 `service/`，与写作业务分离。
+墨匣由 React 前端、FastAPI 单进程后端和本地 SQLite 数据库组成。后端同源托管 `frontend/dist`，前端通过相对路径访问 REST 与 SSE；开发时由 Vite 代理 `/api`。`service/__main__.py` 声明服务名 `inkwell`、仓库根目录、默认端口和环境变量前缀。`local-service` 负责 CLI、实例配置解析、进程归属、端口检查、锁和启停。只有工作进程才加载 FastAPI 应用，并把已解析的配置交给 `serve_backend`。
 
 前端使用单一入口：`frontend/index.html` 加载 `src/main.tsx`，由它挂载 `src/app/App.tsx`。应用层连接作品数据与导航，协调 [首页](../frontend/src/features/home/README.md)、工作区和设置的切换与过渡。
 
@@ -51,16 +51,20 @@ SSE 的补发缓冲位于进程内。断线后按事件 ID 补发；服务重启
 
 ## 运行与开发
 
-首次构建和启动见 [README](../README.md#开始使用)。数据路径、监听地址与端口由 `INKWELL_DATA_DIR`、`INKWELL_HOST`、`INKWELL_PORT` 配置，命令行参数优先。后台服务可在仓库根目录管理：
+首次构建和启动见 [README](../README.md#开始使用)。后端使用常规版 CPython 3.15.2，支持范围为 `>=3.15,<3.16`。在仓库根目录运行 `uv sync --locked`，uv 会从 `pyproject.toml` 指定的 Git 仓库安装 `local-service`，具体提交由 `uv.lock` 锁定。
+
+管理同一实例时，使用相同的数据目录和监听配置。`--data-dir`（别名 `--data-path`）、`--host`、`--port` 分别优先于 `INKWELL_DATA_DIR`、`INKWELL_HOST`、`INKWELL_PORT`，默认使用仓库下的 `data/` 和 `127.0.0.1:18082`。
 
 ```powershell
 uv run python -m service start --json
-uv run python -m service status --json
+uv run python -m service status
 uv run python -m service restart --json
 uv run python -m service stop --json
 ```
 
-进程记录与日志分别位于数据目录的 `runtime/` 和 `logs/`。服务管理器通过服务标识、端口和进程身份识别实例，不仅凭端口号停止进程。`/health` 遵循 Service Desk v1 契约，只反映进程就绪状态，不检查数据库或模型连通性；就绪返回 200，否则返回 503。
+`status` 默认输出 JSON（`schema_version: 1`），包含服务名、运行状态、PID、端口和数据目录。变更命令使用 `--json` 时还返回 `action` 和 `ok`。进程记录位于数据目录的 `runtime/inkwell.instance.json`，日志位于 `logs/`。开发时也可用 `uv run python -m backend serve` 前台运行，由 Ctrl+C 退出。前台进程不受管理器控制，不能与后台实例共用运行中的数据库。
+
+应用在 FastAPI lifespan 中初始化 SQLite、处理上次中断的运行、清理过期建议并启动定时清理任务，然后才标记就绪。`GET /health` 就绪时返回 200，未就绪时返回 503，不查询数据库或模型。管理器通过 Windows 命名事件请求退出，`before_stop` 先撤销就绪状态并结束 SSE，避免长连接阻塞关停。随后 lifespan 取消并等待运行中的任务，保留等待作者回答的提问，关闭模型客户端，执行 WAL 检查点并关闭数据库。
 
 开发前端时，在 `frontend/` 运行 `pnpm dev`，后端使用默认端口 `18082`。依赖与工具版本以 `pyproject.toml`、`frontend/package.json` 和各自锁文件为准。
 

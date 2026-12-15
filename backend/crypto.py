@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Protocol
 
-from cryptography.fernet import Fernet
+lazy from cryptography.fernet import Fernet
 
 from backend.config import AppConfig
 

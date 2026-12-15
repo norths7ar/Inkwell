@@ -15,10 +15,10 @@
 
 Windows 上可以使用[独立桌面窗口](desktop/README.md)。再次启动会唤起同一窗口，关闭窗口后本地服务继续运行。浏览器也可以打开同一书架。
 
-需要 Python 3.14、uv，以及前端构建工具 Node.js 和 pnpm；前端版本要求见 [frontend/package.json](frontend/package.json)。在仓库根目录执行：
+在 Windows 上安装 Git、uv 0.13.14 或更高版本，以及[前端所需的 Node.js 和 pnpm](frontend/package.json)。在墨匣仓库根目录执行以下命令，uv 会自动准备 Python 3.15.2 和后端依赖：
 
 ```powershell
-uv sync --frozen
+uv sync --locked
 cd frontend
 pnpm install --frozen-lockfile
 pnpm build
