@@ -1,13 +1,14 @@
 import { useState, type CSSProperties } from "react";
 import type { HomeBook } from "./types";
 import type { BookPose } from "./bookLayout";
+import { useCoverPalette } from "./coverPalette";
 import styles from "./HomeScene.module.css";
 
 type BookObjectProps = {
   book: HomeBook;
   pose: BookPose;
   selected: boolean;
-  thumbnail: boolean;
+  muted: boolean;
   onSelect: (id: string, clickCount: number) => void;
   onEnterWorkspace: (id: string) => void;
 };
@@ -17,16 +18,17 @@ export function BookObject({
   book,
   pose,
   selected,
-  thumbnail,
+  muted,
   onSelect,
   onEnterWorkspace,
 }: BookObjectProps) {
   const [failedCover, setFailedCover] = useState<string>();
   const coverUrl = failedCover === book.coverUrl ? undefined : book.coverUrl;
+  const palette = useCoverPalette(coverUrl, book.palette);
   const style: BookStyle = {
     ...pose,
-    "--book-color": book.palette?.color ?? "#292827",
-    "--book-light": book.palette?.light ?? "#aaa69f",
+    "--book-color": palette.color,
+    "--book-light": palette.light,
   };
   return (
     <button
@@ -35,19 +37,20 @@ export function BookObject({
       className={[
         styles["book-object"],
         selected && styles["is-selected"],
-        thumbnail && styles["is-thumbnail"],
+        muted && styles["is-muted"],
       ]
         .filter(Boolean)
         .join(" ")}
       style={style}
       aria-label={`${selected ? "进入作品" : "选择作品"} ${book.title}`}
       aria-pressed={selected}
+      inert={muted}
       onClick={(event) => onSelect(book.id, event.detail)}
       onDoubleClick={() => onEnterWorkspace(book.id)}
     >
-      <span className={styles["book-shadow"]} aria-hidden="true" />
-      <span className={styles["book-contact-shadow"]} aria-hidden="true" />
       <span className={styles["book-physical"]}>
+        <span className={styles["book-shadow"]} aria-hidden="true" />
+        <span className={styles["book-contact-shadow"]} aria-hidden="true" />
         <span className={styles["book-back"]} aria-hidden="true" />
         <span
           className={`${styles["page-edge"]} ${styles["page-edge-right"]}`}

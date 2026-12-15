@@ -1,10 +1,18 @@
-import { useEffect, useImperativeHandle, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Plus, Settings2, Upload } from "lucide-react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  PenTool,
+  Plus,
+  Settings2,
+  Upload,
+} from "lucide-react";
 import { Menu, MenuItem } from "../../components/ui";
 import { BookObject } from "./BookObject";
 import { HomeBackdrop } from "./HomeBackdrop";
 import { ShowcaseContent } from "./ShowcaseContent";
-import { getBookPose, type SceneSize } from "./bookLayout";
+import { getBookPose, getShelfGrid, type SceneSize } from "./bookLayout";
 import { useHomeInteraction } from "./useHomeInteraction";
 import { DEFAULT_HOME_APPEARANCE, type HomeSceneProps } from "./types";
 import styles from "./HomeScene.module.css";
@@ -19,28 +27,48 @@ export function HomeScene({
   onImportBook,
   onOpenSettings,
   appearance,
+  renderHeader,
   renderShowcase,
 }: HomeSceneProps) {
   const options = { ...DEFAULT_HOME_APPEARANCE, ...appearance };
-  const { current, selectBook, enterWorkspace, returnToDesk, cancelPending, onKeyDown } =
-    useHomeInteraction(books, onEnterWorkspace);
-  useImperativeHandle(ref, () => ({ returnToDesk }));
   const scene = useRef<HTMLElement>(null);
   const [size, setSize] = useState<SceneSize>({ width: 1280, height: 800 });
-  useEffect(() => {
-    if (!scene.current) return;
+  const [shelfAnchor, setShelfAnchor] = useState<string | null>(null);
+  const { pageSize } = getShelfGrid(size);
+  const { current, selectBook, stepBook, enterWorkspace, returnToDesk, cancelPending, onKeyDown } =
+    useHomeInteraction(
+      books,
+      (id) => {
+        setShelfAnchor(id);
+        onEnterWorkspace(id);
+      },
+      (id) => {
+        setShelfAnchor(id);
+        const focused = document.activeElement;
+        if (!focused?.closest(`.${styles["book-steps"]}`)) {
+          scene.current?.focus({ preventScroll: true });
+        }
+      },
+    );
+  useImperativeHandle(ref, () => ({ returnToDesk }));
+  useLayoutEffect(() => {
+    const root = scene.current;
+    if (!root) return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
     });
-    observer.observe(scene.current);
+    observer.observe(root);
     return () => observer.disconnect();
   }, []);
 
+  const anchorIndex = books.findIndex((book) => book.id === (current?.id ?? shelfAnchor));
+  const pageCount = Math.max(1, Math.ceil(books.length / pageSize));
+  const activePage = Math.max(0, Math.floor(anchorIndex / pageSize));
+  const visibleBooks = books.slice(activePage * pageSize, (activePage + 1) * pageSize);
   const classes = [
     "scene",
     `material-${options.material}`,
-    current ? "is-showcase" : "is-desk",
-    books.length === 0 && "is-empty",
+    current && "is-showcase",
     ((current && options.atmosphere !== "desk") || options.material === "stage") && "is-dark",
     options.depth && "has-depth",
     options.light && "has-light",
@@ -50,7 +78,7 @@ export function HomeScene({
     .map((name) => styles[name])
     .join(" ");
   const style: SceneStyle = {
-    "--duration": `${options.pace === "slow" ? 1600 : options.pace === "quick" ? 600 : 1000}ms`,
+    "--duration": `${options.pace === "slow" ? 780 : options.pace === "quick" ? 340 : 520}ms`,
   };
   function runAction(action: () => void) {
     cancelPending();
@@ -59,6 +87,12 @@ export function HomeScene({
   const showcaseContext = current
     ? { book: current, onEnterWorkspace: () => enterWorkspace(current.id) }
     : null;
+  function changePage(page: number) {
+    setShelfAnchor(books[page * pageSize]?.id ?? null);
+  }
+  function openSettings() {
+    runAction(onOpenSettings);
+  }
 
   return (
     <main
@@ -66,7 +100,11 @@ export function HomeScene({
       className={classes}
       style={style}
       tabIndex={-1}
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => {
+        if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+          onKeyDown(event);
+        }
+      }}
       onPointerDown={(event) => {
         // Keep scene shortcuts available after clicking the desktop, without
         // taking focus from controls or a replaceable Showcase's inputs.
@@ -79,49 +117,56 @@ export function HomeScene({
         if (!control || control === event.currentTarget)
           event.currentTarget.focus({ preventScroll: true });
       }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) returnToDesk();
+      }}
     >
-      <HomeBackdrop books={books} selectedId={current?.id ?? null} appearance={options} />
+      <HomeBackdrop books={visibleBooks} selectedId={current?.id ?? null} appearance={options} />
       <header className={styles["brand-area"]}>
-        <button
-          type="button"
-          className={styles.brand}
-          onClick={returnToDesk}
-          aria-label="墨匣，返回创作桌面"
-        >
-          <svg className={styles["brand-logo"]} viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <path
-              d="M16 4.2L23.4 14.1L19.9 21.8H12.1L8.6 14.1L16 4.2Z"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M16 4.9V14.2M9.4 26.2H22.6"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-            />
-            <circle cx="16" cy="15.6" r="1.5" stroke="currentColor" strokeWidth="1.4" />
-          </svg>
-          墨匣
-        </button>
+        {renderHeader ? (
+          renderHeader({ selectedBook: current, returnToDesk, onOpenSettings: openSettings })
+        ) : (
+          <div className={styles["fallback-header"]}>
+            <button
+              type="button"
+              className={styles.brand}
+              onClick={returnToDesk}
+              aria-label="墨匣，返回创作桌面"
+            >
+              <PenTool size={26} aria-hidden="true" />
+              墨匣
+            </button>
+            {current && (
+              <button type="button" className={styles["back-action"]} onClick={returnToDesk}>
+                <ArrowLeft size={16} aria-hidden="true" />
+                所有作品
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles["settings-icon"]}
+              aria-label="全局设置"
+              onClick={openSettings}
+            >
+              <Settings2 size={19} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </header>
-      <button
-        type="button"
-        className={`${styles["settings-icon"]} ${styles["icon-button"]}`}
-        aria-label="全局设置"
-        onClick={() => runAction(onOpenSettings)}
-      >
-        <Settings2 size={21} strokeWidth={1.4} />
-      </button>
       <div className={styles["book-space"]} aria-label="作品">
-        {books.map((book, index) => (
+        {visibleBooks.map((book, index) => (
           <BookObject
             key={book.id}
             book={book}
             selected={current?.id === book.id}
-            thumbnail={!!current && current.id !== book.id}
-            pose={getBookPose(index, books, current?.id ?? null, size, options.arrangement)}
+            muted={!!current && current.id !== book.id}
+            pose={getBookPose(
+              index,
+              visibleBooks.length,
+              current?.id === book.id,
+              size,
+              options.arrangement,
+            )}
             onSelect={selectBook}
             onEnterWorkspace={enterWorkspace}
           />
@@ -140,11 +185,7 @@ export function HomeScene({
           </Menu>
         </div>
       )}
-      <section
-        className={`${styles["book-story"]} ${current ? styles.visible : ""}`}
-        aria-hidden={!current}
-        inert={!current}
-      >
+      <section className={styles["book-story"]} aria-hidden={!current} inert={!current}>
         {showcaseContext && (
           <div key={showcaseContext.book.id} className={styles["story-content"]}>
             {renderShowcase ? (
@@ -158,16 +199,42 @@ export function HomeScene({
       {books.length > 0 && (
         <footer className={styles["desk-footer"]}>
           {current ? (
-            <button
-              type="button"
-              className={`${styles["text-action"]} ${styles["back-action"]}`}
-              onClick={returnToDesk}
-            >
-              <ArrowLeft size={16} />
-              返回创作桌面
-            </button>
+            books.length > 1 && (
+              <nav className={styles["book-steps"]} aria-label="切换作品">
+                <button type="button" title="上一本" onClick={() => stepBook(-1)}>
+                  <ChevronLeft size={18} aria-hidden="true" />
+                </button>
+                {visibleBooks.map((book) => (
+                  <button
+                    type="button"
+                    key={book.id}
+                    title={book.title}
+                    aria-pressed={book.id === current.id}
+                    onClick={() => {
+                      if (book.id !== current.id) selectBook(book.id, 0);
+                    }}
+                  >
+                    <span />
+                  </button>
+                ))}
+                <button type="button" title="下一本" onClick={() => stepBook(1)}>
+                  <ChevronRight size={18} aria-hidden="true" />
+                </button>
+              </nav>
+            )
           ) : (
             <div className={styles["desk-actions"]}>
+              {pageCount > 1 && (
+                <button
+                  type="button"
+                  className={styles["page-action"]}
+                  title="上一页"
+                  disabled={activePage === 0}
+                  onClick={() => changePage(activePage - 1)}
+                >
+                  <ChevronLeft size={18} aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 className={styles["text-action"]}
@@ -184,6 +251,17 @@ export function HomeScene({
                 <Upload size={16} />
                 导入作品
               </button>
+              {pageCount > 1 && (
+                <button
+                  type="button"
+                  className={styles["page-action"]}
+                  title="下一页"
+                  disabled={activePage === pageCount - 1}
+                  onClick={() => changePage(activePage + 1)}
+                >
+                  <ChevronRight size={18} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
         </footer>

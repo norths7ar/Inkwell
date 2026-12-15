@@ -3,31 +3,25 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: var(--bg-canvas);
+  background: transparent;
   color: var(--ink);
 }
 
 .book-settings-page-form {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
   height: 100%;
 }
 
 .book-settings-page-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 24px;
-  min-height: 72px;
-  padding: 10px clamp(24px, 4cqi, 40px);
-  border-block-end: 1px solid var(--line);
+  padding-bottom: 4px;
 }
 
 .book-settings-page-header h1 {
-  font-size: 22px;
-  font-weight: 650;
-  line-height: 1.4;
+  margin: 0;
+  font:
+    650 clamp(28px, 3cqi, 54px) / 1.4 "Noto Serif SC Variable",
+    Georgia,
+    serif;
+  letter-spacing: 0.055em;
 }
 
 .book-settings-page-actions,
@@ -44,26 +38,38 @@
 }
 
 .book-settings-page-scroll {
-  grid-row: 3;
+  height: 100%;
   overflow: auto;
 }
 
 .book-settings-page-content {
-  width: min(100%, 920px);
+  width: min(100%, 1360px);
   margin-inline: auto;
-  padding: 32px clamp(24px, 4cqi, 40px) 44px;
+  padding: clamp(24px, 8vh, 100px) clamp(20px, 5cqi, 72px) 44px;
 }
 
 .book-settings-page-details {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  align-items: start;
-  gap: 24px clamp(24px, 5cqi, 56px);
+  grid-template-columns: minmax(180px, 42%) minmax(0, 1fr);
+  align-items: center;
+  gap: 24px clamp(24px, 7cqi, 104px);
 }
 
 .book-settings-page-fields {
   display: grid;
-  gap: 20px;
+  gap: clamp(12px, 2vh, 24px);
+  min-width: 0;
+}
+
+.book-settings-page-fields :is(input, textarea) {
+  background: #fffcf58c;
+  border-color: #927b593f;
+}
+
+.book-settings-page-actions {
+  justify-content: flex-end;
+  padding-block-start: 12px;
+  border-top: 1px solid var(--line);
 }
 
 .book-settings-page-exports {
@@ -75,12 +81,36 @@
 }
 
 .book-settings-page-exports h2 {
-  font-size: 16px;
-  font-weight: 650;
+  font:
+    650 18px / 1.5 "Noto Serif SC Variable",
+    Georgia,
+    serif;
+}
+
+.book-settings-page-cover {
+  justify-self: end;
+  width: min(100%, clamp(180px, 27cqi, 440px), 40vh);
+}
+
+.book-settings-page-cover-preview {
+  margin: 0;
+}
+
+.book-settings-page-cover-preview figcaption {
+  margin-top: clamp(14px, 3vh, 36px);
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
+  font:
+    600 clamp(16px, 1.65cqi, 24px) / 1.5 "Noto Serif SC Variable",
+    Georgia,
+    serif;
+  letter-spacing: 0.08em;
 }
 
 .book-settings-page-cover-controls {
-  margin-block-start: 8px;
+  margin-block-start: 12px;
+  text-align: center;
 }
 
 .book-settings-page-cover-controls > .muted {
@@ -96,6 +126,7 @@
 }
 
 .book-settings-page-cover-actions {
+  justify-content: center;
   gap: 4px;
   margin-inline: -4px;
 }
@@ -106,25 +137,49 @@
 }
 
 .book-settings-page .book-cover-thumb {
-  width: 180px;
+  position: relative;
+  width: 100%;
   max-width: 100%;
   height: auto;
   aspect-ratio: 2 / 3;
+  box-shadow:
+    0 5px 12px #68532d36,
+    0 16px 36px #6b55222e;
+}
+
+.book-settings-page .book-cover-thumb::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #34241444, transparent 5%, #fff5d735 7%, transparent 10%);
+  content: "";
+  pointer-events: none;
 }
 
 .book-settings-page .book-cover-thumb-empty {
-  color: var(--ink-2);
-  background: var(--bg-subtle);
+  color: #fff4d6;
+  background: linear-gradient(145deg, #57706e, #243e4d);
 }
 
-.book-settings-page-form > [role="alert"] {
-  grid-row: 2;
-  margin: 10px clamp(24px, 4cqi, 40px) 0;
+@media (prefers-reduced-motion: no-preference) {
+  .book-settings-page-content {
+    animation: book-settings-lay 230ms ease-out;
+  }
+}
+
+@keyframes book-settings-lay {
+  from {
+    opacity: 0;
+    translate: 0 7px;
+  }
 }
 
 @container (width < 550px) {
   .book-settings-page-details {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .book-settings-page-cover {
+    justify-self: center;
   }
 
   .book-settings-page-export-actions {

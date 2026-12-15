@@ -7,7 +7,7 @@ import sqlite3
 from bisect import bisect_left
 from collections.abc import Iterable
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from backend.storage.ids import new_id, utc_now
@@ -18,6 +18,7 @@ from backend.storage.models import (
     Entry,
     EntryFolder,
     EntryKind,
+    EntryVisibility,
     SearchHit,
     SearchOccurrence,
     SearchPage,
@@ -132,7 +133,7 @@ def _entry_from_row(row: sqlite3.Row) -> Entry:
         title=str(row["title"]),
         category=str(row["category"]),
         content=str(row["content"]),
-        visibility=Visibility(str(row["visibility"])),
+        visibility=EntryVisibility(str(row["visibility"])),
         meta_json=str(row["meta_json"]),
         sort_order=int(row["sort_order"]),
         created_at=str(row["created_at"]),
@@ -240,6 +241,53 @@ def list_books(conn: sqlite3.Connection) -> list[Book]:
         """
     ).fetchall()
     return [_book_from_row(row) for row in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class ShelfDocument:
+    id: str
+    kind: str
+    title: str
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ShelfSession:
+    id: str
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class BookActivity:
+    document: ShelfDocument | None
+    session: ShelfSession | None
+    pending: int
+
+
+def book_activity(conn: sqlite3.Connection, book_id: str) -> BookActivity:
+    """Return shelf links without loading manuscripts, conversation bodies or diffs."""
+    doc = conn.execute(
+        """
+        SELECT id, 'chapter' AS kind, title, updated_at FROM chapters
+        WHERE book_id = ? AND deleted_at IS NULL
+        UNION ALL
+        SELECT id, kind, title, updated_at FROM entries
+        WHERE book_id = ? AND deleted_at IS NULL
+        ORDER BY updated_at DESC, id DESC LIMIT 1
+        """,
+        (book_id, book_id),
+    ).fetchone()
+    session = conn.execute(
+        "SELECT id, title FROM sessions WHERE book_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+        (book_id,),
+    ).fetchone()
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM pending_changes WHERE book_id = ? AND status = 'pending'",
+        (book_id,),
+    ).fetchone()[0]
+    return BookActivity(
+        ShelfDocument(*doc) if doc else None, ShelfSession(*session) if session else None, pending
+    )
 
 
 def update_book(
@@ -616,7 +664,7 @@ def create_entry(
     title: str,
     category: str = "",
     content: str = "",
-    visibility: Visibility = Visibility.LOCAL,
+    visibility: EntryVisibility | Visibility = EntryVisibility.LOCAL,
     meta_json: str = "{}",
     sort_order: int = 0,
     entry_id: str | None = None,
@@ -679,7 +727,7 @@ def list_entries(
     book_id: str,
     *,
     kind: EntryKind | None = None,
-    visibility: Visibility | None = None,
+    visibility: EntryVisibility | Visibility | None = None,
     include_deleted: bool = False,
 ) -> list[Entry]:
     clauses = ["book_id = ?"]
@@ -720,7 +768,7 @@ def update_entry(
     title: str | Unset = UNSET,
     category: str | Unset = UNSET,
     content: str | Unset = UNSET,
-    visibility: Visibility | Unset = UNSET,
+    visibility: EntryVisibility | Visibility | Unset = UNSET,
     meta_json: str | Unset = UNSET,
     sort_order: int | Unset = UNSET,
     deleted_at: str | None | Unset = UNSET,
@@ -954,7 +1002,13 @@ def _search_rows(
     *,
     limit: int = -1,
     structured: bool = False,
+    entry_scope: Visibility | None = None,
 ) -> sqlite3.Cursor:
+    entry_filter = ""
+    entry_params: tuple[str, ...] = ()
+    if entry_scope is not None:
+        entry_filter = "AND visibility IN ('local', ?)"
+        entry_params = (entry_scope.value,)
     if len(term) >= 3:
         fts_query = '"' + term.replace('"', '""') + '"'
         if structured:
@@ -978,16 +1032,27 @@ def _search_rows(
         else:
             projection = "title, snippet(content_fts, 4, '[', ']', '...', 12) AS snippet"
             source = live_only = ""
+        entry_visibility = (
+            f"""AND (content_fts.target_type = 'chapter' OR EXISTS (
+                SELECT 1 FROM entries
+                WHERE entries.id = content_fts.target_id
+                  AND entries.book_id = content_fts.book_id
+                  AND deleted_at IS NULL {entry_filter}
+            ))"""
+            if entry_scope is not None
+            else ""
+        )
         tie_breaker = ", target_type, target_id" if structured else ""
         return conn.execute(
             f"""
             SELECT target_type, target_id, content_fts.book_id, {projection}
             FROM content_fts {source}
             WHERE content_fts MATCH ? AND content_fts.book_id = ? {live_only}
+                {entry_visibility}
             ORDER BY rank{tie_breaker}
             LIMIT ?
             """,
-            (fts_query, book_id, limit),
+            (fts_query, book_id, *entry_params, limit),
         )
 
     like_pattern = f"%{_escape_like(term)}%"
@@ -1001,12 +1066,21 @@ def _search_rows(
         UNION ALL
         SELECT 'entry' AS target_type, id AS target_id, book_id, title, content AS body, updated_at
         FROM entries
-        WHERE book_id = ? AND deleted_at IS NULL
+        WHERE book_id = ? AND deleted_at IS NULL {entry_filter}
           AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')
         {order}
         LIMIT ?
         """,
-        (book_id, like_pattern, like_pattern, book_id, like_pattern, like_pattern, limit),
+        (
+            book_id,
+            like_pattern,
+            like_pattern,
+            book_id,
+            *entry_params,
+            like_pattern,
+            like_pattern,
+            limit,
+        ),
     )
 
 
@@ -1015,6 +1089,7 @@ def search_book_content(
     book_id: str,
     query: str,
     *,
+    entry_scope: Visibility,
     limit: int = 20,
 ) -> list[SearchHit]:
     """Search chapters and entries using the AI tool's existing snippet format."""
@@ -1022,7 +1097,7 @@ def search_book_content(
     if not term or limit <= 0:
         return []
 
-    with closing(_search_rows(conn, book_id, term, limit=limit)) as rows:
+    with closing(_search_rows(conn, book_id, term, limit=limit, entry_scope=entry_scope)) as rows:
         return [
             SearchHit(
                 target_type=TargetType(str(row["target_type"])),

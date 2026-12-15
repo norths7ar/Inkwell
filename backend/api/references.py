@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from fastapi import HTTPException
 
 from backend.agent.references import EntityReference, ReferenceSnapshot
-from backend.storage.models import Entry, Session, TargetType, Visibility
+from backend.storage.models import Entry, Session, TargetType
 from backend.storage.repos import content
 
 
@@ -22,11 +22,7 @@ def resolve_references(
         )
         if target is None or target.book_id != session.book_id:
             raise HTTPException(404, "Reference not found in this book")
-        if (
-            isinstance(target, Entry)
-            and session.visibility_scope == Visibility.LOCAL
-            and target.visibility == Visibility.GLOBAL
-        ):
+        if isinstance(target, Entry) and not session.visibility_scope.allows(target.visibility):
             raise HTTPException(403, "Reference is outside session visibility scope")
         snapshots.append(
             ReferenceSnapshot(

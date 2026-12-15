@@ -11,7 +11,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.storage.migrations import ensure_transaction
-from backend.storage.models import Book, Chapter, EntryKind, Visibility, validate_entry_meta
+from backend.storage.models import (
+    Book,
+    Chapter,
+    EntryKind,
+    EntryVisibility,
+    Visibility,
+    validate_entry_meta,
+)
 from backend.storage.repos import content
 
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -59,7 +66,7 @@ class ArchiveEntry(ArchiveRecord):
     path: str
     kind: EntryKind
     category: str
-    visibility: Visibility
+    visibility: EntryVisibility
     meta_json: str
     sort_order: int
 

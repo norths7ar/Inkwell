@@ -25,6 +25,7 @@ from backend.storage.models import (
     Entry,
     EntryFolder,
     EntryKind,
+    EntryVisibility,
     PendingChange,
     PendingStatus,
     Revision,
@@ -78,7 +79,7 @@ class EntryInput(Input):
     title: str = Field(default_factory=lambda data: NEW_ENTRY_TITLES[data["kind"]], min_length=1)
     category: str = ""
     content: str = ""
-    visibility: Visibility = Visibility.LOCAL
+    visibility: EntryVisibility = EntryVisibility.LOCAL
     meta_json: str = "{}"
     sort_order: int = 0
 
@@ -257,6 +258,11 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     @router.get("/books")
     async def books() -> list[Book]:
         return content.list_books(runtime.conn)
+
+    @router.get("/books/{book_id}/activity")
+    async def book_activity(book_id: str) -> content.BookActivity:
+        required(content.get_book(runtime.conn, book_id))
+        return content.book_activity(runtime.conn, book_id)
 
     @router.post("/books", status_code=201)
     async def add_book(body: BookInput) -> Book:
@@ -447,7 +453,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/books/{book_id}/entries")
     async def entries(
-        book_id: str, kind: EntryKind | None = None, visibility: Visibility | None = None
+        book_id: str, kind: EntryKind | None = None, visibility: EntryVisibility | None = None
     ) -> list[Entry]:
         required(content.get_book(runtime.conn, book_id))
         return content.list_entries(runtime.conn, book_id, kind=kind, visibility=visibility)

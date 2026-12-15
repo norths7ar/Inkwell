@@ -90,7 +90,7 @@
   }
   .editor-page {
     @apply mx-auto flex min-h-0 w-full flex-1 flex-col gap-5 px-10 pb-8 pt-12;
-    max-width: var(--editor-max-width, 760px);
+    padding-inline: var(--editor-page-margin, 9%);
   }
   .field-title input,
   .field-title input:focus,

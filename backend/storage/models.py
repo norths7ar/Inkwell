@@ -31,6 +31,17 @@ class Visibility(StrEnum):
     LOCAL = "local"
     GLOBAL = "global"
 
+    def allows(self, visibility: EntryVisibility | Visibility) -> bool:
+        return visibility == EntryVisibility.LOCAL or (
+            self == Visibility.GLOBAL and visibility == EntryVisibility.GLOBAL
+        )
+
+
+class EntryVisibility(StrEnum):
+    LOCAL = "local"
+    GLOBAL = "global"
+    PRIVATE = "private"
+
 
 class SessionMode(StrEnum):
     DISCUSS = "discuss"
@@ -186,7 +197,7 @@ class Entry:
     title: str
     category: str
     content: str
-    visibility: Visibility
+    visibility: EntryVisibility
     meta_json: str
     sort_order: int
     created_at: str

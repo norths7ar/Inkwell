@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -18,6 +17,7 @@ from backend.llm.types import ToolSpec
 from backend.storage.db import Database
 from backend.storage.models import (
     EntryKind,
+    EntryVisibility,
     PendingAction,
     PendingChange,
     PendingStatus,
@@ -329,20 +329,14 @@ def _handle_read_summaries(ctx: ToolContext, args: _ReadSummariesArgs) -> ToolEx
     return _ok({"summaries": items})
 
 
-def _entry_visible(entry_visibility: Visibility, scope: Visibility) -> bool:
-    if scope == Visibility.GLOBAL:
-        return True
-    return entry_visibility == Visibility.LOCAL
-
-
 def _handle_read_entries(ctx: ToolContext, args: _ReadEntriesArgs) -> ToolExecutionResult:
     with closing(ctx.db.connect()) as conn:
         if args.entry_id is not None:
             entry = get_entry(conn, args.entry_id)
             if entry is None or entry.book_id != ctx.book_id:
                 return _err("not_found", f"Entry not found in current book: {args.entry_id}")
-            if not _entry_visible(entry.visibility, ctx.visibility_scope):
-                return _err("forbidden", "Entry is outside local visibility scope")
+            if not ctx.visibility_scope.allows(entry.visibility):
+                return _err("forbidden", "Entry is outside session visibility scope")
             return _ok(
                 {
                     "id": entry.id,
@@ -355,7 +349,9 @@ def _handle_read_entries(ctx: ToolContext, args: _ReadEntriesArgs) -> ToolExecut
                 }
             )
 
-        visibility_filter = Visibility.LOCAL if ctx.visibility_scope == Visibility.LOCAL else None
+        visibility_filter = (
+            EntryVisibility.LOCAL if ctx.visibility_scope == Visibility.LOCAL else None
+        )
         entries = list_entries(conn, ctx.book_id, kind=args.kind, visibility=visibility_filter)
     return _ok(
         {
@@ -370,42 +366,34 @@ def _handle_read_entries(ctx: ToolContext, args: _ReadEntriesArgs) -> ToolExecut
                     "content": e.content,
                 }
                 for e in entries
+                if ctx.visibility_scope.allows(e.visibility)
             ]
         }
     )
 
 
-def _filter_visible_hits(
-    conn: sqlite3.Connection,
-    scope: Visibility,
-    hits_raw: list[tuple[TargetType, str, str, str]],
-) -> list[dict[str, str]]:
-    results: list[dict[str, str]] = []
-    for target_type, target_id, title, snippet in hits_raw:
-        if scope == Visibility.LOCAL and target_type == TargetType.ENTRY:
-            entry = get_entry(conn, target_id)
-            if entry is None or entry.visibility != Visibility.LOCAL:
-                continue
-        results.append(
-            {
-                "target_type": target_type.value,
-                "target_id": target_id,
-                "title": title,
-                "snippet": snippet,
-            }
-        )
-    return results
-
-
 def _handle_search_content(ctx: ToolContext, args: _SearchContentArgs) -> ToolExecutionResult:
     with closing(ctx.db.connect()) as conn:
-        hits = search_book_content(conn, ctx.book_id, args.query, limit=args.limit)
-        filtered = _filter_visible_hits(
+        hits = search_book_content(
             conn,
-            ctx.visibility_scope,
-            [(h.target_type, h.target_id, h.title, h.snippet) for h in hits],
+            ctx.book_id,
+            args.query,
+            entry_scope=ctx.visibility_scope,
+            limit=args.limit,
         )
-    return _ok({"hits": filtered})
+    return _ok(
+        {
+            "hits": [
+                {
+                    "target_type": hit.target_type.value,
+                    "target_id": hit.target_id,
+                    "title": hit.title,
+                    "snippet": hit.snippet,
+                }
+                for hit in hits
+            ]
+        }
+    )
 
 
 def _proposed_content(args: _ProposeEntryEditArgs | _ProposeChapterEditArgs, before: str) -> str:
@@ -434,7 +422,7 @@ def _handle_propose_entry_edit(
         resolved_title = args.title
         resolved_kind = args.kind
         resolved_category = args.category
-        resolved_visibility = args.visibility
+        resolved_visibility = EntryVisibility(args.visibility)
         resolved_meta = args.meta_json
         resolved_sort = args.sort_order
         if args.action != PendingAction.CREATE:
@@ -443,8 +431,8 @@ def _handle_propose_entry_edit(
             existing = get_entry(conn, args.target_id)
             if existing is None or existing.book_id != ctx.book_id:
                 return _err("not_found", f"Entry not found in current book: {args.target_id}")
-            if not _entry_visible(existing.visibility, ctx.visibility_scope):
-                return _err("forbidden", "Entry is outside local visibility scope")
+            if not ctx.visibility_scope.allows(existing.visibility):
+                return _err("forbidden", "Entry is outside session visibility scope")
             before_content = existing.content
             if "title" not in args.model_fields_set:
                 resolved_title = existing.title
@@ -458,7 +446,7 @@ def _handle_propose_entry_edit(
             if "sort_order" not in args.model_fields_set:
                 resolved_sort = existing.sort_order
 
-        if not _entry_visible(resolved_visibility, ctx.visibility_scope):
+        if not ctx.visibility_scope.allows(resolved_visibility):
             return _err("forbidden", "Cannot propose global entry inside local visibility scope")
         normalized_meta = validate_entry_meta(resolved_kind, resolved_meta)
         after_content = _proposed_content(args, before_content)

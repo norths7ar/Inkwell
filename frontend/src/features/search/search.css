@@ -3,28 +3,44 @@
   left: 50%;
   top: 15vh;
   z-index: 50;
-  width: min(580px, 92vw);
+  width: min(clamp(580px, 48vw, 880px), 92vw);
   transform: translateX(-50%);
-  border-radius: 14px;
-  background: var(--bg-surface);
+  border: 1px solid #a3835733;
+  border-radius: 6px;
+  background: #fffdf7;
   box-shadow:
-    0 24px 60px -12px color-mix(in srgb, var(--shadow-color) 22%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--shadow-color) 8%, transparent);
+    0 4px #f1e7d5,
+    0 5px #9c846b77,
+    0 18px 42px #523a282a;
   overflow: hidden;
   outline: none;
 }
 
-.spotlight-dialog[data-state="open"] {
-  animation: ink-spotlight-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+@media (prefers-reduced-motion: no-preference) {
+  .spotlight-dialog[data-state="open"] {
+    animation: ink-spotlight-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .spotlight-dialog[data-state="closed"] {
+    animation: ink-spotlight-out 120ms ease-in;
+  }
+}
+
+@keyframes ink-spotlight-out {
+  to {
+    opacity: 0;
+    translate: 0 -6px;
+  }
 }
 
 .spotlight-bar {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 14px 16px;
+  padding: clamp(14px, 2.1vh, 24px) clamp(16px, 2.4vw, 36px);
   border-bottom: 1px solid var(--line);
   color: var(--ink-2);
+  background: #faf5e9;
 }
 
 .spotlight-input {
@@ -32,7 +48,10 @@
   min-width: 0;
   border: 0;
   background: transparent;
-  font-size: 15px;
+  font:
+    600 clamp(16px, 1.1vw, 21px) / 1.5 "Noto Serif SC Variable",
+    Georgia,
+    serif;
   color: var(--ink);
   outline: none;
 }
@@ -59,7 +78,7 @@
 .spotlight-results {
   max-height: 50vh;
   overflow-y: auto;
-  padding: 6px;
+  padding: clamp(6px, 1vw, 16px);
 }
 
 .spotlight-hit {
@@ -67,9 +86,9 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 4px;
   background: transparent;
   text-align: left;
   color: var(--ink);
@@ -78,7 +97,7 @@
 
 .spotlight-hit:hover,
 .spotlight-hit.is-active {
-  background: var(--bg-subtle);
+  background: #eee8da;
 }
 
 .spotlight-hit > svg {
@@ -111,7 +130,8 @@
 }
 
 .spotlight-excerpt {
-  font-size: 12px;
+  font-family: "Noto Serif SC Variable", Georgia, serif;
+  font-size: 14px;
   color: var(--ink-2);
   line-height: 1.6;
   overflow-wrap: anywhere;

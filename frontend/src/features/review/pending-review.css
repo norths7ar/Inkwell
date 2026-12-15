@@ -9,10 +9,31 @@
 
 .pending-panel .pending-review-header {
   gap: 10px;
+  flex-wrap: wrap;
+  padding-inline: clamp(14px, 2.5vw, 42px);
+  padding-block: clamp(10px, 1.8vh, 22px);
+  background: #faf5e9;
 }
 
 .pending-panel .pending-review-actions {
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pending-panel .pending-review-title {
+  flex: 1 1 12rem;
+}
+
+.pending-panel .pending-review-title h3 {
+  font:
+    650 clamp(16px, 1.3vw, 25px) / 1.5 "Noto Serif SC Variable",
+    Georgia,
+    serif;
+}
+
+.pending-panel .pending-meta-strip {
+  padding-inline: clamp(14px, 2.5vw, 42px);
+  background: #f7f0e2;
 }
 
 .pending-panel .pending-review-actions > button {
@@ -23,6 +44,7 @@
   display: flex;
   flex: 1 1 0;
   flex-direction: column;
+  padding: clamp(12px, 2vh, 28px) clamp(14px, 2.5vw, 42px);
 }
 
 .pending-panel .pending-review-body > :not(.review-diff-area) {
@@ -46,23 +68,40 @@
   flex: 1 1 0;
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
-  column-gap: 12px;
-  background: var(--bg-muted);
+  column-gap: clamp(10px, 1.6vw, 26px);
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .review-diff-grid > div {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--bg-surface);
+  overflow: hidden;
+  border: 1px solid #a3835733;
+  border-radius: 4px;
+  background: #fffdf7;
+  box-shadow: 0 3px 12px #45362119;
 }
 
-.review-diff-grid .diff-before {
-  border-right: 0;
+.review-diff-grid .diff-line-changed-old {
+  background: #f8dbd2;
+}
+
+.review-diff-grid .diff-line-changed-new {
+  background: #d9ecd8;
 }
 
 .review-diff-grid h4 {
   flex: none;
+  padding-inline: clamp(10px, 2vw, 34px);
+  background: #faf5e9;
+  font:
+    650 clamp(13px, 1vw, 17px) / 1.5 "Noto Serif SC Variable",
+    Georgia,
+    serif;
 }
 
 .review-diff-grid pre {
@@ -70,10 +109,32 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+  padding: clamp(14px, 3vh, 44px) clamp(10px, 2vw, 34px);
   font-family: var(--editor-font-family, "Noto Serif SC Variable", serif);
 }
 
 .review-diff-grid pre:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pending-content:not(.is-parked) .review-diff-grid > div {
+    animation: review-sheet-lay 240ms cubic-bezier(0.23, 0.8, 0.22, 1);
+  }
+
+  .pending-content .review-diff-grid > div:first-child {
+    --review-sheet-origin: 14px;
+  }
+
+  .pending-content .review-diff-grid > div:last-child {
+    --review-sheet-origin: -14px;
+  }
+}
+
+@keyframes review-sheet-lay {
+  from {
+    opacity: 0;
+    translate: var(--review-sheet-origin, 0) 10px;
+  }
 }

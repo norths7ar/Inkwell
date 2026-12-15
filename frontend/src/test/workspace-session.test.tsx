@@ -324,9 +324,7 @@ describe("工作区会话", () => {
       render(<App />);
       await screen.findByText("0 项待确认");
       await waitFor(() =>
-        expect(screen.getByRole("complementary", { name: "作品目录" })).toHaveTextContent(
-          book.title,
-        ),
+        expect(screen.getByRole("button", { name: book.title })).toBeInTheDocument(),
       );
       await waitFor(() =>
         expect(
@@ -373,9 +371,7 @@ describe("工作区会话", () => {
           window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
         });
         await waitFor(() =>
-          expect(screen.getByRole("complementary", { name: "作品目录" })).toHaveTextContent(
-            otherBook.title,
-          ),
+          expect(screen.getByRole("button", { name: otherBook.title })).toBeInTheDocument(),
         );
         await waitFor(() =>
           expect(

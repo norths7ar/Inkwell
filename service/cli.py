@@ -49,7 +49,7 @@ def parser() -> argparse.ArgumentParser:
         "--data-path",
         "--data-dir",
         dest="data_path",
-        help="Data directory (default: INKWELL_DATA_DIR or per-user Inkwell directory).",
+        help="Data directory (default: INKWELL_DATA_DIR or the repository's data directory).",
     )
     result.add_argument(
         "--json",

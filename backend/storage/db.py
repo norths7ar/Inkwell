@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from backend.storage.migrations import ensure_transaction, migrate
+from backend.storage.migrations import ensure_transaction, initialize_schema
 
 
 class Database:
@@ -37,10 +37,10 @@ class Database:
             conn.close()
 
     def initialize(self) -> int:
-        """Ensure parent directory exists, migrate schema, and return schema version."""
+        """Ensure the parent directory and current database schema exist."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = self.connect()
         try:
-            return migrate(conn)
+            return initialize_schema(conn)
         finally:
             conn.close()

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { fireEvent, act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { EditorReadingSettings } from "../features/settings/EditorReadingSettings";
@@ -33,16 +33,8 @@ it("编辑排版时保留数值草稿，仅保存有效值，并可恢复默认�
     "12px",
   );
 
-  const width = screen.getByRole("textbox", { name: "正文最大宽度" });
-  await user.clear(width);
-  await user.type(width, "90{Enter}");
-  expect(width).toHaveValue("90");
-  expect(width).toHaveAttribute("aria-invalid", "true");
-  expect(loadEditorPrefs().maxWidth).toBe(DEFAULT_EDITOR_PREFS.maxWidth);
-  await user.type(width, "0{Enter}");
-  expect(width).not.toHaveAttribute("aria-invalid");
-  expect(document.documentElement.style.getPropertyValue("--editor-max-width")).toBe("900px");
-
+  fireEvent.change(screen.getByRole("slider", { name: /正文页边距/ }), { target: { value: "12" } });
+  expect(document.documentElement.style.getPropertyValue("--editor-page-margin")).toBe("12%");
   await user.click(screen.getByRole("button", { name: "恢复默认" }));
   expect(loadEditorPrefs()).toEqual(DEFAULT_EDITOR_PREFS);
   await user.click(screen.getByRole("button", { name: "撤销恢复" }));
@@ -50,7 +42,7 @@ it("编辑排版时保留数值草稿，仅保存有效值，并可恢复默认�
     fontSize: 17,
     lineHeight: 2.25,
     paragraphSpacing: 12,
-    maxWidth: 900,
+    pageMargin: 12,
   });
 });
 
@@ -59,7 +51,7 @@ it("显示所选内置字体的加载失败，且不会因字体加载失败而�
   const wenkai = { family: "LXGW WenKai Lite", status: "loaded" };
   const fonts = Object.assign(new EventTarget(), {
     load: vi.fn(async (font: string) => {
-      if (font.includes("Noto Serif SC Variable")) throw new Error("Failed to load font asset");
+      if (font.includes("Noto Sans SC Variable")) throw new Error("Failed to load font asset");
       return [wenkai];
     }),
     [Symbol.iterator]: () => [wenkai].values(),
@@ -69,12 +61,12 @@ it("显示所选内置字体的加载失败，且不会因字体加载失败而�
   try {
     render(<EditorReadingSettings />);
     await act(async () => {
-      saveEditorPrefs({ ...DEFAULT_EDITOR_PREFS, fontId: "noto-serif-sc" });
+      saveEditorPrefs({ ...DEFAULT_EDITOR_PREFS, fontId: "noto-sans-sc" });
     });
     expect(await screen.findByRole("status")).toHaveTextContent("内置字体加载失败");
-    expect(loadEditorPrefs().fontId).toBe("noto-serif-sc");
+    expect(loadEditorPrefs().fontId).toBe("noto-sans-sc");
     expect(document.documentElement.style.getPropertyValue("--editor-font-family")).toMatch(
-      /^"Noto Serif SC Variable"/,
+      /^"Noto Sans SC Variable"/,
     );
 
     await act(async () => {

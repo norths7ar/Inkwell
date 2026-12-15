@@ -1,0 +1,43 @@
+.quick-type button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.quick-type button:hover {
+  background: #76501d12;
+}
+.quick-type button:disabled {
+  opacity: 0.36;
+}
+.quick-type {
+  position: relative;
+}
+.quick-type > button {
+  font: 600 18px var(--home-serif);
+}
+.type-options {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  padding: 8px;
+  background: #fffaf1;
+  border-radius: 7px;
+  box-shadow: 0 6px 30px #4c35232b;
+  width: 240px;
+}
+.type-options > button,
+.type-options > div {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  white-space: nowrap;
+  padding: 10px;
+}
+.type-options > div {
+  border-top: 1px solid var(--line);
+  padding: 4px;
+}

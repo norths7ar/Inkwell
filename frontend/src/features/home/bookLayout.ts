@@ -1,49 +1,62 @@
 import type { CSSProperties } from "react";
-import type { HomeAppearance, HomeBook } from "./types";
+import type { HomeAppearance } from "./types";
 
 export type SceneSize = { width: number; height: number };
-export type BookPose = CSSProperties & { "--label-size": string };
+export type BookPose = CSSProperties & { "--tilt": string };
+
+export function getShelfGrid({ width, height }: SceneSize) {
+  const columns = width < 700 ? 2 : 4;
+  const rows = height < 500 ? 1 : 2;
+  return { columns, pageSize: columns * rows };
+}
+
+export function getShowcaseCoverWidth({ width, height }: SceneSize) {
+  if (width < 700 && height >= 575) return Math.min(width * 0.32, height * 0.2, 170);
+  return Math.min(width * 0.24, height * 0.43, 490);
+}
 
 export function getBookPose(
   index: number,
-  books: readonly HomeBook[],
-  selectedId: string | null,
-  { width: w, height: h }: SceneSize,
+  count: number,
+  selected: boolean,
+  size: SceneSize,
   arrangement: HomeAppearance["arrangement"],
 ): BookPose {
-  const mobile = w < 700;
-  let width: number, x: number, y: number;
-  let angle = 0;
-  if (!selectedId) {
-    const columns = mobile && books.length > 2 ? 2 : books.length;
-    const spread = arrangement === "free" ? 1.58 : 1.35;
-    width = Math.min(
-      240,
-      (w - (mobile ? 80 : 180)) / (1 + (columns - 1) * spread),
-      h * (mobile && books.length > 2 ? 0.21 : 0.41),
-    );
-    const col = index % columns;
-    const row = Math.floor(index / columns);
-    x = w / 2 + (col - (columns - 1) / 2) * width * spread;
-    y = mobile && books.length > 2 ? h * 0.32 + row * h * 0.33 : h * 0.49;
-    angle = arrangement === "free" ? ([-6, 5, -3, 7][index % 4] ?? 0) : 0;
-    if (!mobile && arrangement === "free") y += index % 2 ? 12 : -10;
-  } else if (books[index]?.id === selectedId) {
-    width = Math.min(mobile ? w * 0.34 : w * 0.25, h * (mobile ? 0.24 : 0.53), 340);
-    x = mobile ? w * 0.69 : w * 0.73;
-    y = mobile ? h * 0.28 : h * 0.46;
-  } else {
-    const otherIndex = books
-      .filter((book) => book.id !== selectedId)
-      .findIndex((book) => book.id === books[index]?.id);
-    width = mobile ? 43 : 49;
-    x = (mobile ? 46 : 64) + otherIndex * (mobile ? 64 : 76) + width / 2;
-    y = h - (mobile ? 155 : 115);
+  const { width: w, height: h } = size;
+  const centerY = h * 0.51;
+  if (selected) {
+    const width = getShowcaseCoverWidth(size);
+    const stacked = w < 700 && h >= 575;
+    return {
+      width,
+      height: width * 1.5,
+      transform: `translate3d(${w / 2 - width * (stacked ? 0.5 : 1.18)}px, ${(stacked ? h * 0.295 : centerY) - width * 0.75}px, 0)`,
+      zIndex: 20,
+      "--tilt": "0deg",
+    };
   }
-  const scale = width / 240;
+
+  const columns = Math.min(getShelfGrid(size).columns, count);
+  const rows = Math.ceil(count / columns);
+  const spread = arrangement === "free" ? 1.52 : 1.38;
+  const width = Math.min(
+    w * (w < 700 ? 0.29 : 0.144),
+    (h * (h < 500 ? 0.26 : 0.34)) / rows,
+    370,
+    (w * 0.8) / (1 + (columns - 1) * spread),
+  );
+  const row = Math.floor(index / columns);
+  const rowColumns = Math.min(columns, count - row * columns);
+  const column = (index % columns) - (rowColumns - 1) / 2;
+  const free = arrangement === "free";
+  const drift = free && count > 1 && w >= 700 ? (index % 2 ? 10 : -10) : 0;
+  const x = w / 2 + column * width * spread - width / 2;
+  const y = centerY + (row - (rows - 1) / 2) * width * 2 + drift - width * 0.75;
   return {
-    transform: `translate3d(${x - 120}px, ${y - 180}px, 0) rotate(${angle}deg) scale(${scale})`,
-    zIndex: books[index]?.id === selectedId ? 20 : index + 2,
-    "--label-size": `${Math.max(17, 13 / scale)}px`,
+    width,
+    height: width * 1.5,
+    transform: `translate3d(${x}px, ${y}px, 0)`,
+    zIndex: index + 2,
+    "--tilt": `${free ? [-5.8, 4.6, -3.5, 5][index % 4] : 0}deg`,
   };
 }

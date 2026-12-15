@@ -100,6 +100,7 @@ function initializeDocument(value: DocumentValue, draft: DocumentDraft | null): 
   };
 }
 
+import { InkWash } from "./InkWash";
 const AUTOSAVE_INTERVAL = 60_000;
 const LOCAL_DRAFT_ERROR = "无法暂存本地草稿，请先保存到作品后再离开。";
 
@@ -469,7 +470,8 @@ export function Editor({
         </div>
         <div className="editor-actions">
           <span className="editor-word-count">
-            {[...form.content].filter((char) => !/\s/.test(char)).length.toLocaleString()} 字
+            {[...form.content].filter((char) => !/\s/.test(char)).length.toLocaleString()} 字 ·{" "}
+            {dirty ? (savedLocal ? "已暂存" : "未保存") : "已保存"}
           </span>
           {pendingCount > 0 && onOpenPending && (
             <button
@@ -569,6 +571,8 @@ export function Editor({
         </div>
       )}
       <div className="editor-page">
+        <InkWash portrait={kind === "人物"} />
+        <div className="manuscript-label">{kind}</div>
         <Input
           baseline="title"
           ref={titleInputRef}

@@ -1,4 +1,4 @@
-"""Transactional SQLite schema migrations via PRAGMA user_version."""
+"""Create and validate the current SQLite schema."""
 
 from __future__ import annotations
 
@@ -6,9 +6,9 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
-_V1_STATEMENTS: tuple[str, ...] = (
+_SCHEMA: tuple[str, ...] = (
     """
     CREATE TABLE books (
         id TEXT PRIMARY KEY,
@@ -18,7 +18,8 @@ _V1_STATEMENTS: tuple[str, ...] = (
         default_visibility TEXT NOT NULL DEFAULT 'local'
             CHECK (default_visibility IN ('local', 'global')),
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        cover_path TEXT NOT NULL DEFAULT ''
     )
     """,
     """
@@ -43,23 +44,8 @@ _V1_STATEMENTS: tuple[str, ...] = (
         word_count INTEGER NOT NULL DEFAULT 0,
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-    )
-    """,
-    """
-    CREATE TABLE entries (
-        id TEXT PRIMARY KEY,
-        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('character', 'world', 'note')),
-        title TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT '',
-        content TEXT NOT NULL DEFAULT '',
-        visibility TEXT NOT NULL DEFAULT 'local'
-            CHECK (visibility IN ('local', 'global')),
-        meta_json TEXT NOT NULL DEFAULT '{}',
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
     )
     """,
     """
@@ -72,7 +58,8 @@ _V1_STATEMENTS: tuple[str, ...] = (
         visibility_scope TEXT NOT NULL DEFAULT 'local'
             CHECK (visibility_scope IN ('local', 'global')),
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))
     )
     """,
     """
@@ -90,7 +77,11 @@ _V1_STATEMENTS: tuple[str, ...] = (
         cache_read_tokens INTEGER NOT NULL DEFAULT 0,
         cache_write_tokens INTEGER NOT NULL DEFAULT 0,
         started_at TEXT NOT NULL,
-        finished_at TEXT
+        finished_at TEXT,
+        error_json TEXT,
+        reasoning_effort TEXT,
+        references_json TEXT NOT NULL DEFAULT '[]',
+        reasoning_duration_ms INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -184,6 +175,10 @@ _V1_STATEMENTS: tuple[str, ...] = (
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
+        discovered_json TEXT NOT NULL DEFAULT '{}',
+        acked_upstream_json TEXT NOT NULL DEFAULT '{}',
+        protocol_mode TEXT NOT NULL DEFAULT 'auto'
+            CHECK (protocol_mode IN ('auto', 'inherit', 'override')),
         UNIQUE (provider_id, model_id)
     )
     """,
@@ -204,123 +199,59 @@ _V1_STATEMENTS: tuple[str, ...] = (
         tokenize = 'trigram'
     )
     """,
+    """
+    CREATE TABLE compactions (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        through_seq INTEGER NOT NULL,
+        summary_json TEXT NOT NULL,
+        model_id TEXT,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE entries (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('character', 'world', 'outline', 'note')),
+        title TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL DEFAULT '',
+        visibility TEXT NOT NULL DEFAULT 'local'
+            CHECK (visibility IN ('local', 'global', 'private')),
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
+    )
+    """,
+    """
+    CREATE TABLE entry_folders (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('character', 'world', 'outline', 'note')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (book_id, kind, title)
+    )
+    """,
     "CREATE INDEX idx_volumes_book_order ON volumes (book_id, sort_order)",
     "CREATE INDEX idx_chapters_book_order ON chapters (book_id, sort_order)",
-    "CREATE INDEX idx_entries_book_order ON entries (book_id, kind, sort_order)",
     "CREATE INDEX idx_pending_changes_book_status ON pending_changes (book_id, status)",
     "CREATE INDEX idx_revisions_target ON revisions (book_id, target_type, target_id, created_at)",
     "CREATE INDEX idx_messages_session_seq ON messages (session_id, seq)",
     "CREATE INDEX idx_runs_session_started ON runs (session_id, started_at)",
-)
-
-MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
-    (1, _V1_STATEMENTS),
-    (2, ("ALTER TABLE runs ADD COLUMN error_json TEXT",)),
-    (3, ("ALTER TABLE books ADD COLUMN cover_path TEXT NOT NULL DEFAULT ''",)),
-    (
-        4,
-        (
-            "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))",
-            "ALTER TABLE runs ADD COLUMN reasoning_effort TEXT",
-            "ALTER TABLE runs ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'",
-            "ALTER TABLE runs ADD COLUMN reasoning_duration_ms INTEGER NOT NULL DEFAULT 0",
-            """CREATE TABLE compactions (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-            through_seq INTEGER NOT NULL,
-            summary_json TEXT NOT NULL,
-            model_id TEXT,
-            input_tokens INTEGER NOT NULL DEFAULT 0,
-            output_tokens INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-        )""",
-            "CREATE INDEX idx_compactions_session_seq ON compactions(session_id, through_seq)",
-        ),
-    ),
-    (
-        5,
-        (
-            "ALTER TABLE chapters ADD COLUMN deleted_at TEXT",
-            """
-            CREATE TABLE entries_v5 (
-                id TEXT PRIMARY KEY,
-                book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL CHECK (kind IN ('character', 'world', 'outline', 'note')),
-                title TEXT NOT NULL,
-                category TEXT NOT NULL DEFAULT '',
-                content TEXT NOT NULL DEFAULT '',
-                visibility TEXT NOT NULL DEFAULT 'local'
-                    CHECK (visibility IN ('local', 'global')),
-                meta_json TEXT NOT NULL DEFAULT '{}',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                deleted_at TEXT
-            )
-            """,
-            """
-            INSERT INTO entries_v5 (
-                id, book_id, kind, title, category, content, visibility,
-                meta_json, sort_order, created_at, updated_at
-            )
-            SELECT
-                id, book_id, kind, title, category, content, visibility,
-                meta_json, sort_order, created_at, updated_at
-            FROM entries
-            """,
-            "DROP TABLE entries",
-            "ALTER TABLE entries_v5 RENAME TO entries",
-            "CREATE INDEX idx_entries_book_order ON entries (book_id, kind, sort_order)",
-            "CREATE INDEX idx_chapters_deleted ON chapters (book_id, deleted_at)",
-            "CREATE INDEX idx_entries_deleted ON entries (book_id, deleted_at)",
-            """
-            CREATE TABLE entry_folders (
-                id TEXT PRIMARY KEY,
-                book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL CHECK (kind IN ('character', 'world', 'outline', 'note')),
-                title TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                UNIQUE (book_id, kind, title)
-            )
-            """,
-            "CREATE INDEX idx_entry_folders_book_kind ON entry_folders (book_id, kind, sort_order)",
-            """
-            INSERT OR IGNORE INTO entry_folders (
-                id, book_id, kind, title, description, sort_order, created_at, updated_at
-            )
-            SELECT
-                lower(hex(randomblob(16))),
-                book_id,
-                kind,
-                trim(category),
-                '',
-                0,
-                min(created_at),
-                max(updated_at)
-            FROM entries
-            WHERE trim(category) != ''
-            GROUP BY book_id, kind, trim(category)
-            """,
-        ),
-    ),
-    (
-        6,
-        (
-            "ALTER TABLE models ADD COLUMN discovered_json TEXT NOT NULL DEFAULT '{}'",
-            "ALTER TABLE models ADD COLUMN acked_upstream_json TEXT NOT NULL DEFAULT '{}'",
-        ),
-    ),
-    (
-        7,
-        (
-            "ALTER TABLE models ADD COLUMN protocol_mode TEXT NOT NULL DEFAULT 'auto' CHECK (protocol_mode IN ('auto', 'inherit', 'override'))",
-            "UPDATE models SET protocol_mode = 'override' WHERE protocol_override IS NOT NULL",
-        ),
-    ),
-    (8, ()),
+    "CREATE INDEX idx_compactions_session_seq ON compactions(session_id, through_seq)",
+    "CREATE INDEX idx_entries_book_order ON entries (book_id, kind, sort_order)",
+    "CREATE INDEX idx_chapters_deleted ON chapters (book_id, deleted_at)",
+    "CREATE INDEX idx_entries_deleted ON entries (book_id, deleted_at)",
+    "CREATE INDEX idx_entry_folders_book_kind ON entry_folders (book_id, kind, sort_order)",
 )
 
 
@@ -343,44 +274,25 @@ def ensure_transaction(
 
 
 def current_version(conn: sqlite3.Connection) -> int:
-    row = conn.execute("PRAGMA user_version").fetchone()
-    return int(row[0]) if row is not None else 0
+    return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
-def migrate(conn: sqlite3.Connection) -> int:
-    """Apply pending schema migrations sequentially and return final schema version."""
-    version = current_version(conn)
-    original_version = version
-    if version > SCHEMA_VERSION:
-        raise RuntimeError(
-            f"Database schema version {version} is newer than supported version {SCHEMA_VERSION}"
-        )
-
-    # Preserve the starting-version semantics across the whole upgrade, including a retry.
-    with ensure_transaction(conn):
-        for target_version, statements in MIGRATIONS:
-            if target_version <= version:
-                continue
-            for statement in statements:
-                conn.execute(statement)
-            if target_version == 7 and original_version < 6:
-                # Before automatic parameter resolution, null explicitly inherited the provider.
-                conn.execute(
-                    "UPDATE models SET protocol_mode = 'inherit' WHERE protocol_override IS NULL"
-                )
-            if target_version == 8 and original_version > 0:
-                # New databases have the current revisions constraint from their creation DDL.
-                # Existing databases must be prepared externally before adopting v8.
-                row = conn.execute(
-                    "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'revisions'"
-                ).fetchone()
-                if row is None or not all(
-                    source in row[0] for source in ("'autosave'", "'checkpoint'")
-                ):
-                    raise RuntimeError(
-                        "The existing database requires the one-time revisions schema upgrade"
-                    )
-            conn.execute(f"PRAGMA user_version = {target_version}")
-            version = target_version
-
-    return version
+def initialize_schema(conn: sqlite3.Connection) -> int:
+    """Initialize an empty database or validate the installed schema version."""
+    with ensure_transaction(conn, immediate=True):
+        version = current_version(conn)
+        if version == SCHEMA_VERSION:
+            return SCHEMA_VERSION
+        if version > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Database schema version {version} is newer than supported version {SCHEMA_VERSION}"
+            )
+        if version != 0 or conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+            raise RuntimeError(
+                f"Database schema version {version} needs to be upgraded to {SCHEMA_VERSION} "
+                "before opening it with this version of Inkwell"
+            )
+        for statement in _SCHEMA:
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    return SCHEMA_VERSION

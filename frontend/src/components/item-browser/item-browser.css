@@ -426,33 +426,75 @@
     text-align: center;
   }
 
-  .directory-book-title {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    font-size: 15px;
-    font-weight: 550;
+  .reference-link {
+    padding: 4px;
+    cursor: pointer;
+    opacity: 0.42;
+    color: var(--ink);
   }
+  .reference-link:hover,
+  .reference-link:focus-visible {
+    opacity: 1;
+  }
+  .entry-vis-btn.is-private .entry-vis-dot {
+    background: #aa4839;
+    outline: 1px solid #aa4839;
+    outline-offset: 2px;
+  }
+  .entry-vis-btn.is-global .entry-vis-dot {
+    outline: 1px solid var(--dot-global);
+    outline-offset: 2px;
+  }
+  .directory-sidebar .directory-row-title {
+    font:
+      550 clamp(14px, 0.71vw, 17px)/1.6 "Noto Serif SC Variable",
+      serif;
+    color: var(--ink);
+  }
+  .directory-sidebar .directory-row-meta {
+    opacity: 0.86;
+    color: #886c4b;
+  }
+  .directory-sidebar .directory-row {
+    padding: 10px 2px;
+    border-radius: 0;
+  }
+  .directory-sidebar .directory-row .directory-drag-handle {
+    width: 8px;
+    padding: 0;
+  }
+  .directory-sidebar .directory-row .directory-actions {
+    width: 24px;
+    justify-content: center;
+  }
+  .directory-sidebar .directory-toolbar {
+    background: #f4eee2;
+    border-bottom: 1px solid var(--line);
+    padding-inline: 2px;
+  }
+  .directory-sidebar .directory-heading {
+    padding: 0 10px;
+  }
+  .directory-sidebar .directory-row .entry-vis-btn {
+    padding-inline: 5px;
+  }
+  .directory-sidebar .directory-row .entry-vis-label {
+    font-size: 11px;
+  }
+  .directory-sidebar .directory-scroll {
+    scrollbar-width: thin;
+    padding-inline: 6px;
+  }
+
   .browser-item:hover {
-    background: #f4f8fc;
+    background: #fffcf780;
   }
   .browser-item.is-selected {
-    background: #fff;
+    background: #ffffff61;
     color: var(--accent);
-    transform: translateY(-1px);
-    box-shadow: var(--shadow-card);
+    box-shadow: inset 3px 0 #24485e;
   }
-  .browser-item.is-selected::after {
-    content: "";
-    position: absolute;
-    left: 4px;
-    top: 12px;
-    bottom: 12px;
-    width: 2px;
-    background: var(--accent);
-    border-radius: 1px;
-    pointer-events: none;
-  }
+
   .browser-item.is-selected .directory-row-title {
     color: var(--accent);
   }

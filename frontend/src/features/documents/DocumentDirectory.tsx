@@ -22,11 +22,13 @@ import {
   MenuItem,
   MenuSeparator,
 } from "../../components/ui";
+import { Columns2 } from "lucide-react";
 import { BrowserItem } from "../../components/item-browser/ItemBrowser";
 import type { Chapter, Entry, EntryFolder, EntryKind, Volume } from "../../lib/schema";
 import type { AppRoute, DocumentSelection } from "../../lib/workspaceSession";
+import { setDocumentDrag } from "./documentTransfer";
 
-export type EntryRoute = "characters" | "world" | "outline" | "notes";
+import { entryForRoute, isEntryRoute, type EntryRoute } from "../../lib/documentKinds";
 type EntrySortMode = "order" | "updated" | "title";
 
 export type DirectoryMenu = {
@@ -38,66 +40,6 @@ export type DirectoryMenu = {
     | { kind: "volume"; id: string }
     | { kind: "folder"; id: string; entryKind: EntryKind };
 };
-
-export const entryRouteConfig: Record<
-  EntryRoute,
-  {
-    kind: EntryKind;
-    label: string;
-    itemLabel: string;
-    searchLabel: string;
-    searchPlaceholder: string;
-    emptyTitle: string;
-  }
-> = {
-  characters: {
-    kind: "character",
-    label: "角色",
-    itemLabel: "人物",
-    searchLabel: "筛选角色",
-    searchPlaceholder: "筛选角色…",
-    emptyTitle: "暂无角色",
-  },
-  world: {
-    kind: "world",
-    label: "背景设定",
-    itemLabel: "条目",
-    searchLabel: "筛选背景设定",
-    searchPlaceholder: "筛选背景设定…",
-    emptyTitle: "暂无背景设定",
-  },
-  outline: {
-    kind: "outline",
-    label: "提纲",
-    itemLabel: "提纲",
-    searchLabel: "筛选提纲",
-    searchPlaceholder: "筛选提纲…",
-    emptyTitle: "暂无提纲",
-  },
-  notes: {
-    kind: "note",
-    label: "笔记",
-    itemLabel: "笔记",
-    searchLabel: "筛选笔记",
-    searchPlaceholder: "筛选笔记…",
-    emptyTitle: "暂无笔记",
-  },
-};
-
-export const entryKinds: readonly {
-  value: EntryKind;
-  label: string;
-  route: EntryRoute;
-}[] = [
-  { value: "character", label: "角色", route: "characters" },
-  { value: "world", label: "背景设定", route: "world" },
-  { value: "outline", label: "提纲", route: "outline" },
-  { value: "note", label: "笔记", route: "notes" },
-];
-
-export function isEntryRoute(route: AppRoute): route is EntryRoute {
-  return route === "characters" || route === "world" || route === "outline" || route === "notes";
-}
 
 export function formatRelativeTime(iso: string): string {
   if (!iso) return "";
@@ -144,6 +86,7 @@ type DirectoryProps = {
     description: string;
   }) => void;
   setDirMenu: (menu: DirectoryMenu) => void;
+  onReference: (selection: DocumentSelection) => void;
   choose: (selection: DocumentSelection, route?: Exclude<AppRoute, "shelf">) => void;
   createChapterDirect: (volumeId?: string | null) => void;
   createEntryDirect: (kind: EntryKind, category?: string) => void;
@@ -178,6 +121,7 @@ export function DocumentDirectory({
   setGroupForm,
   setDirMenu,
   choose,
+  onReference,
   createChapterDirect,
   createEntryDirect,
   moveEntry,
@@ -227,6 +171,22 @@ export function DocumentDirectory({
     setDropTarget((current) => (current === key ? null : current));
   }
 
+  function referenceButton(selection: DocumentSelection, title: string) {
+    return (
+      <button
+        type="button"
+        className="reference-link"
+        aria-label={"对照 " + title}
+        title="放到参考页"
+        onClick={(event) => {
+          event.stopPropagation();
+          onReference(selection);
+        }}
+      >
+        <Columns2 size={14} />
+      </button>
+    );
+  }
   function renderChapterRow(item: Chapter) {
     const canMoveBefore =
       draggedChapter && draggedChapter.id !== item.id && nextSibling?.id !== item.id;
@@ -250,7 +210,7 @@ export function DocumentDirectory({
           });
         }}
         onDragStart={(event) => {
-          event.dataTransfer.effectAllowed = "move";
+          setDocumentDrag(event.dataTransfer, dropKey);
           setDragItem({ kind: "chapter", id: item.id });
         }}
         onDragOver={(event) => {
@@ -285,6 +245,7 @@ export function DocumentDirectory({
         }
         actions={
           <>
+            {referenceButton({ kind: "chapter", id: item.id }, item.title)}
             <div
               className="directory-actions"
               onClick={(event) => event.stopPropagation()}
@@ -301,6 +262,7 @@ export function DocumentDirectory({
   }
 
   function renderEntryRow(item: Entry) {
+    const scope = { local: "公开", global: "仅全局", private: "仅自己" }[item.visibility];
     const dropKey = `entry:${item.id}`;
     const isSelected = selected?.kind === "entry" && selected.id === item.id;
     const relTime = formatRelativeTime(item.updated_at || item.created_at);
@@ -308,7 +270,7 @@ export function DocumentDirectory({
       <BrowserItem
         className={`${dropTarget === dropKey ? "is-drop-before" : ""}`}
         key={item.id}
-        draggable={entrySort === "order"}
+        draggable
         onContextMenu={(event) => {
           event.preventDefault();
           setDirMenu({
@@ -318,8 +280,8 @@ export function DocumentDirectory({
           });
         }}
         onDragStart={(event) => {
+          setDocumentDrag(event.dataTransfer, dropKey);
           if (entrySort !== "order") return;
-          event.dataTransfer.effectAllowed = "move";
           setDragItem({ kind: "entry", id: item.id });
         }}
         onDragOver={(event) => {
@@ -360,24 +322,25 @@ export function DocumentDirectory({
           <>
             <button
               type="button"
-              className={`entry-vis-btn ${item.visibility === "global" ? "is-global" : "is-local"}`}
+              className={`entry-vis-btn ${"is-" + item.visibility}`}
               disabled={busy}
               title={
-                item.visibility === "global"
-                  ? "仅全局资料会话可见，点击改为公开"
-                  : "所有会话可见，点击改为仅全局"
+                {
+                  local: "公开 · 点击改为仅全局",
+                  global: "仅全局 · 点击改为仅自己",
+                  private: "仅自己 · 点击改为公开",
+                }[item.visibility]
               }
-              aria-label={`${item.title} 可见性：${item.visibility === "global" ? "仅全局" : "公开"}`}
+              aria-label={`${item.title} 可见性：${scope}`}
               onClick={(event) => {
                 event.stopPropagation();
                 void toggleEntryVisibility(item);
               }}
             >
-              <span className="entry-vis-label">
-                {item.visibility === "global" ? "仅全局" : "公开"}
-              </span>
+              <span className="entry-vis-label">{scope}</span>
               <span className="entry-vis-dot" aria-hidden="true" />
             </button>
+            {referenceButton({ kind: "entry", id: item.id }, item.title)}
             <div
               className="directory-actions"
               onClick={(event) => event.stopPropagation()}
@@ -394,7 +357,7 @@ export function DocumentDirectory({
   }
 
   function renderEntryDirectory(activeRoute: EntryRoute) {
-    const cfg = entryRouteConfig[activeRoute];
+    const cfg = entryForRoute(activeRoute);
     const kind = cfg.kind;
     const q = entryFilter.trim().toLowerCase();
     const kindFolders = data.folders.filter((f) => f.kind === kind);

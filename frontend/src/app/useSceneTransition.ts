@@ -3,12 +3,18 @@ import { flushSync } from "react-dom";
 import type { HomeSceneHandle } from "../features/home/types";
 import { surfaceTransition, waitForWorkspace } from "./surfaceTransition";
 
-type Destination = "workspace" | "settings";
+import type { DocumentSelection, AppRoute } from "../lib/workspaceSession";
+export type ShelfTarget = {
+  route: Exclude<AppRoute, "shelf">;
+  document?: DocumentSelection;
+  sessionId?: string;
+};
+export type Destination = "workspace" | ShelfTarget;
 type Options = {
   home: RefObject<HTMLDivElement | null>;
   homeScene: RefObject<HomeSceneHandle | null>;
   workspace: RefObject<HTMLDivElement | null>;
-  onPrepare: (id: string, destination: Destination, signal: AbortSignal) => Promise<void>;
+  onPrepare: (id: string, destination: Destination, signal: AbortSignal) => void;
   onReturn: () => void;
   onError: (error: unknown) => void;
 };
@@ -75,14 +81,14 @@ export function useSceneTransition({
       }
       flushSync(() => setMotion(reverse ? "leaving" : "preparing"));
       if (!reverse) {
-        await onPrepare(id, destination, pending.signal);
+        onPrepare(id, destination, pending.signal);
         if (pending.signal.aborted) return false;
         await waitForWorkspace(workspace.current, pending.signal);
         if (pending.signal.aborted) return false;
         flushSync(() => setMotion("entering"));
       }
       const region = workspace.current.querySelector<HTMLElement>(
-        ".workspace-document:not(.is-collapsed)",
+        ".workspace-document:not([inert])",
       );
       const paper =
         region?.querySelector<HTMLElement>(".global-settings-page, .document-content") ??
@@ -94,7 +100,7 @@ export function useSceneTransition({
           workspace: workspace.current,
           paper,
           bookId: id,
-          duration: 900,
+          duration: 550,
           reverse,
         });
         animation.current = running;

@@ -4,13 +4,19 @@ import sqlite3
 
 from pydantic import BaseModel
 
-from backend.storage.models import PendingChange, PendingStatus, TargetType, Visibility
+from backend.storage.models import (
+    EntryVisibility,
+    PendingChange,
+    PendingStatus,
+    TargetType,
+    Visibility,
+)
 from backend.storage.repos.changes import get_pending_change
 from backend.storage.repos.content import get_chapter, get_entry
 
 
 class _VisibilityPayload(BaseModel):
-    visibility: Visibility | None = None
+    visibility: EntryVisibility | None = None
 
 
 def revision_token(change: PendingChange) -> str:
@@ -29,11 +35,9 @@ def visible(
     if change.target_id and (target is None or target.book_id != book_id):
         return False
     payload = _VisibilityPayload.model_validate_json(change.payload_json)
-    if scope == Visibility.LOCAL:
-        return payload.visibility != Visibility.GLOBAL and (
-            target is None or target.visibility == Visibility.LOCAL
-        )
-    return True
+    return (payload.visibility is None or scope.allows(payload.visibility)) and (
+        target is None or scope.allows(target.visibility)
+    )
 
 
 def revise(

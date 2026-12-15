@@ -28,7 +28,11 @@ function fieldValue(field: string, value: string | number | null, volumes: Volum
   if (value === null || value === "") return "（无）";
   if (field === "volume_id")
     return volumes.find((volume) => volume.id === value)?.title ?? "已删除的分卷";
-  if (field === "visibility") return value === "local" ? "公开" : "仅全局";
+  if (field === "visibility") {
+    if (value === "local") return "公开";
+    if (value === "global") return "仅全局";
+    if (value === "private") return "仅自己";
+  }
   if (field === "kind") return kindLabels[String(value)] ?? String(value);
   return String(value);
 }

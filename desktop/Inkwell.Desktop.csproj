@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>Inkwell</AssemblyName>
+    <RootNamespace>Inkwell.Desktop</RootNamespace>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <Optimize Condition="'$(Configuration)' == 'Release'">true</Optimize>
+    <WebView2SdkDir Condition="'$(WebView2SdkDir)' == ''">$(MSBuildProjectDirectory)\packages\Microsoft.Web.WebView2.1.0.2365.46</WebView2SdkDir>
+    <WebView2Lib>$(WebView2SdkDir)\lib\net45</WebView2Lib>
+    <WebView2Loader>$(WebView2SdkDir)\runtimes\win-x64\native\WebView2Loader.dll</WebView2Loader>
+  </PropertyGroup>
+  <!-- The Windows Framework MSBuild can also build against the installed 4.x
+       runtime assemblies when the separate 4.8 targeting pack is absent. -->
+  <PropertyGroup Condition="!Exists('$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\mscorlib.dll')">
+    <FrameworkPathOverride>$(MSBuildToolsPath)</FrameworkPathOverride>
+    <_TargetFrameworkDirectories>$(FrameworkPathOverride)\</_TargetFrameworkDirectories>
+    <_FullFrameworkReferenceAssemblyPaths>$(FrameworkPathOverride)\</_FullFrameworkReferenceAssemblyPaths>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Backend.cs" />
+    <Compile Include="Desk.cs" />
+    <Compile Include="SingleInstance.cs" />
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="Microsoft.Web.WebView2.Core">
+      <HintPath>$(WebView2Lib)\Microsoft.Web.WebView2.Core.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="Microsoft.Web.WebView2.WinForms">
+      <HintPath>$(WebView2Lib)\Microsoft.Web.WebView2.WinForms.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+    <Content Include="$(WebView2Loader)">
+      <Link>WebView2Loader.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+  <Target Name="CheckWebView2Sdk" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(WebView2Lib)\Microsoft.Web.WebView2.Core.dll') Or !Exists('$(WebView2Lib)\Microsoft.Web.WebView2.WinForms.dll') Or !Exists('$(WebView2Loader)')"
+           Text="Extract Microsoft.Web.WebView2 1.0.2365.46 to $(WebView2SdkDir) or pass /p:WebView2SdkDir=path." />
+  </Target>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

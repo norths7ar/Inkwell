@@ -8,7 +8,7 @@ export const EDITOR_PREF_LIMITS = {
   fontSize: { min: 13, max: 24 },
   lineHeight: { min: 1.5, max: 2.6 },
   paragraphSpacing: { min: 0, max: 48 },
-  maxWidth: { min: 480, max: 1400 },
+  pageMargin: { min: 4, max: 18 },
 };
 
 export type EditorMode = "live" | "source";
@@ -18,16 +18,16 @@ export type EditorPrefs = {
   fontSize: number;
   lineHeight: number;
   paragraphSpacing: number;
-  maxWidth: number;
+  pageMargin: number;
 };
 
 export const DEFAULT_EDITOR_PREFS: EditorPrefs = {
   mode: "live",
-  fontId: "wenkai",
-  fontSize: 16,
-  lineHeight: 2.1,
+  fontId: "noto-serif-sc",
+  fontSize: 20,
+  lineHeight: 1.95,
   paragraphSpacing: 0,
-  maxWidth: 760,
+  pageMargin: 9,
 };
 
 const editorPrefsSchema = z.object({
@@ -48,11 +48,11 @@ const editorPrefsSchema = z.object({
     .min(EDITOR_PREF_LIMITS.paragraphSpacing.min)
     .max(EDITOR_PREF_LIMITS.paragraphSpacing.max)
     .catch(DEFAULT_EDITOR_PREFS.paragraphSpacing),
-  maxWidth: z
+  pageMargin: z
     .number()
-    .min(EDITOR_PREF_LIMITS.maxWidth.min)
-    .max(EDITOR_PREF_LIMITS.maxWidth.max)
-    .catch(DEFAULT_EDITOR_PREFS.maxWidth),
+    .min(EDITOR_PREF_LIMITS.pageMargin.min)
+    .max(EDITOR_PREF_LIMITS.pageMargin.max)
+    .catch(DEFAULT_EDITOR_PREFS.pageMargin),
 });
 
 export function isDefaultEditorPrefs(prefs: EditorPrefs): boolean {
@@ -62,7 +62,7 @@ export function isDefaultEditorPrefs(prefs: EditorPrefs): boolean {
     prefs.fontSize === DEFAULT_EDITOR_PREFS.fontSize &&
     prefs.lineHeight === DEFAULT_EDITOR_PREFS.lineHeight &&
     prefs.paragraphSpacing === DEFAULT_EDITOR_PREFS.paragraphSpacing &&
-    prefs.maxWidth === DEFAULT_EDITOR_PREFS.maxWidth
+    prefs.pageMargin === DEFAULT_EDITOR_PREFS.pageMargin
   );
 }
 
@@ -134,5 +134,5 @@ export function applyEditorPrefs(prefs: EditorPrefs): void {
   root.setProperty("--editor-font-size", `${prefs.fontSize}px`);
   root.setProperty("--editor-line-height", String(prefs.lineHeight));
   root.setProperty("--editor-paragraph-spacing", `${prefs.paragraphSpacing}px`);
-  root.setProperty("--editor-max-width", `${prefs.maxWidth}px`);
+  root.setProperty("--editor-page-margin", `${prefs.pageMargin}%`);
 }

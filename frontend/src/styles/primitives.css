@@ -5,7 +5,12 @@
   * {
     box-sizing: border-box;
     scrollbar-width: thin;
-    scrollbar-color: #b7cadd transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  @media (hover: hover) {
+    *:hover {
+      scrollbar-color: var(--scrollbar-thumb-hover) transparent;
+    }
   }
   body {
     margin: 0;

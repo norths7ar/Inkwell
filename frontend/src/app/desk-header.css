@@ -1,0 +1,150 @@
+.app-scenes {
+  --desk-bar: clamp(52px, 5.4vh, 70px);
+  --caption-width: 150px;
+  --home-header-height: var(--desk-bar);
+  --home-ink: #254b66;
+  --home-serif: "Noto Serif SC Variable", serif;
+}
+.desk-header {
+  display: flex;
+  align-items: center;
+  height: var(--desk-bar);
+  color: var(--home-ink);
+  padding: 0 12px 0 25px;
+  gap: 12px;
+  user-select: none;
+  position: relative;
+  z-index: 6;
+  pointer-events: auto;
+  font:
+    14px "Microsoft YaHei",
+    sans-serif;
+}
+.desk-header > button,
+.window-caption button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  border-radius: 5px;
+  padding: 8px;
+  cursor: pointer;
+  color: inherit;
+  background: transparent;
+}
+.desk-header > button:hover,
+.window-caption button:hover {
+  background: #fffcf595;
+}
+.desk-header > .desk-brand {
+  font: 650 24px var(--home-serif);
+  letter-spacing: 0.1em;
+  padding: 0;
+}
+.desk-header .titleSpace {
+  flex: 1;
+  align-self: stretch;
+}
+.app-scenes:has(> .window-caption) .desk-header {
+  padding-right: calc(var(--caption-width) + 12px);
+}
+.window-caption {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: var(--caption-width);
+  height: var(--desk-bar);
+  color: #4a4944;
+}
+.window-caption::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 30px;
+  border-left: 1px solid var(--line);
+}
+.window-caption button {
+  border-radius: 0;
+  width: 47px;
+  height: 100%;
+}
+.window-caption svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.25;
+}
+.window-caption button:last-of-type:hover {
+  background: #ba4336;
+  color: white;
+}
+.window-resize {
+  position: absolute;
+  z-index: 7;
+  bottom: 0;
+  right: 0;
+  width: 15px;
+  height: 15px;
+  cursor: nwse-resize;
+}
+.desk-header .desk-book {
+  max-width: 32vw;
+  min-width: 0;
+  font: 550 16px var(--home-serif);
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  padding-inline: 18px 6px;
+}
+.desk-header .desk-book span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.desk-menu-cover {
+  width: 25px;
+  height: 36px;
+  object-fit: cover;
+  box-shadow: 0 1px 4px #4323;
+  border-radius: 2px;
+}
+.desk-header .desk-count {
+  background: #a04b36;
+  color: #fff;
+  border-radius: 12px;
+  padding: 2px 6px;
+}
+.workspace-scene .workspace-shell {
+  height: calc(100% - var(--desk-bar));
+}
+.home-settings-layout:has(.desk-header) {
+  display: grid;
+  grid-template-rows: var(--desk-bar) minmax(0, 1fr);
+  padding: 0 0 12px;
+}
+.home-settings-layout > .global-settings-page {
+  margin-inline: 12px;
+}
+.desk-brand svg {
+  transform: rotate(180deg);
+}
+.desk-switch-label {
+  padding: 6px 10px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+@media (max-width: 700px) {
+  .desk-header {
+    padding-left: 14px;
+    gap: 4px;
+  }
+  .desk-header > .desk-brand {
+    font-size: 19px;
+  }
+  .desk-header .desk-book {
+    font-size: 14px;
+    padding-inline: 6px;
+  }
+}

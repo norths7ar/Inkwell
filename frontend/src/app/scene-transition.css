@@ -38,3 +38,33 @@
 .app-scenes:not([data-phase="workspace"]) .workspace-shell {
   transition: none !important;
 }
+/* Only the active surface turns. Keep the window controls live. */
+:root {
+  view-transition-name: none;
+}
+.app-scenes[data-phase="home"] .home-scene:not([inert]),
+.app-scenes[data-phase="workspace"] .workspace-shell {
+  view-transition-name: desk-surface;
+}
+.app-scenes[data-phase="workspace"]
+  .workspace-shell:is([data-mode="settings"], [data-mode="review"]),
+.home-settings-layout {
+  view-transition-name: desk-page;
+}
+::view-transition-old(desk-surface),
+::view-transition-old(desk-page) {
+  animation: desk-page-enter 150ms ease-in reverse both;
+}
+::view-transition-new(desk-surface),
+::view-transition-new(desk-page) {
+  animation: desk-page-enter 220ms 60ms ease-out both;
+}
+@keyframes desk-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.99);
+  }
+}
+::view-transition {
+  pointer-events: none;
+}

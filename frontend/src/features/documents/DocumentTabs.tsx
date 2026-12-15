@@ -10,6 +10,7 @@ import {
 import { Check, ChevronDown, X } from "lucide-react";
 import { Menu, MenuItem } from "../../components/ui";
 import { DocumentTabMenu, type TabCloseAction } from "./DocumentTabMenu";
+import { draggedDocument, dragStayedInside, isHandDrag, setDocumentDrag } from "./documentTransfer";
 import "./document-tabs.css";
 
 type DocumentTab = {
@@ -25,6 +26,7 @@ export function DocumentTabs({
   onActivate,
   onClose,
   onReorder,
+  onDropFromHand,
   scrollMemory,
 }: {
   tabs: readonly DocumentTab[];
@@ -32,6 +34,7 @@ export function DocumentTabs({
   onActivate: (key: string) => void;
   onClose: (key: string, action: TabCloseAction) => void;
   onReorder: (key: string, beforeKey: string | null) => void;
+  onDropFromHand?: (key: string, beforeKey: string | null) => void;
   scrollMemory: RefObject<number>;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -41,7 +44,7 @@ export function DocumentTabs({
   const [overflow, setOverflow] = useState(false);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [marker, setMarker] = useState<number | null>(null);
-  const drag = useRef<{ key: string; x: number; frame: number | null } | null>(null);
+  const drag = useRef<{ x: number; frame: number | null } | null>(null);
   const dropFocus = useRef<HTMLButtonElement | null>(null);
   const hasTabs = tabs.length > 0;
 
@@ -56,13 +59,22 @@ export function DocumentTabs({
     dropFocus.current = null;
   }, [dragKey]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    function stop() {
       const frame = drag.current?.frame;
       if (frame != null) cancelAnimationFrame(frame);
-    },
-    [],
-  );
+      drag.current = null;
+    }
+    function clearMarker() {
+      stop();
+      setMarker(null);
+    }
+    window.addEventListener("dragend", clearMarker);
+    return () => {
+      window.removeEventListener("dragend", clearMarker);
+      stop();
+    };
+  }, []);
 
   useEffect(() => {
     const available = container.current;
@@ -145,25 +157,26 @@ export function DocumentTabs({
     const left = Math.max(0, box.left + edge - state.x);
     const right = Math.max(0, state.x - (box.right - edge));
     const delta = edge > 0 ? ((right - left) / edge) * 12 : 0;
+    const previous = viewport.scrollLeft;
     if (delta) viewport.scrollBy({ left: delta, behavior: "instant" });
-    setMarker(insertionAt(state.x)?.offset ?? null);
-    state.frame = requestAnimationFrame(moveAtEdge);
-  }
-
-  function stopTracking() {
-    const state = drag.current;
-    if (state?.frame != null) {
-      cancelAnimationFrame(state.frame);
+    if (viewport.scrollLeft !== previous) {
+      setMarker(insertionAt(state.x)?.offset ?? null);
+      state.frame = requestAnimationFrame(moveAtEdge);
+    } else {
       state.frame = null;
     }
-    setMarker(null);
   }
 
   function endDrag() {
-    if (!drag.current) return;
     stopTracking();
-    drag.current = null;
     setDragKey(null);
+  }
+
+  function stopTracking() {
+    const frame = drag.current?.frame;
+    if (frame != null) cancelAnimationFrame(frame);
+    drag.current = null;
+    setMarker(null);
   }
 
   function isInside(event: DragEvent<HTMLDivElement>) {
@@ -183,37 +196,36 @@ export function DocumentTabs({
       <div
         ref={track}
         className="doc-tabs-bar"
+        data-document-tab-drop=""
         onScroll={(event) => {
           scrollMemory.current = event.currentTarget.scrollLeft;
         }}
         onDragOver={(event) => {
-          const state = drag.current;
-          if (!state || !isInside(event)) return;
+          const fromHand = isHandDrag(event.dataTransfer);
+          if ((!dragKey && !(fromHand && onDropFromHand)) || !isInside(event)) return;
           event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
+          event.dataTransfer.dropEffect = fromHand ? "copy" : "move";
+          const state = (drag.current ??= { x: event.clientX, frame: null });
           state.x = event.clientX;
           setMarker(insertionAt(state.x)?.offset ?? null);
           state.frame ??= requestAnimationFrame(moveAtEdge);
         }}
         onDragLeave={(event) => {
-          if (
-            event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget)
-          )
-            return;
-          stopTracking();
+          if (!dragStayedInside(event)) stopTracking();
         }}
         onDrop={(event) => {
-          const state = drag.current;
-          if (!state || !isInside(event)) return;
+          const fromHand = isHandDrag(event.dataTransfer);
+          if ((!dragKey && !(fromHand && onDropFromHand)) || !isInside(event)) return;
           event.preventDefault();
           const insertion = insertionAt(event.clientX);
-          if (insertion && state.key !== insertion.beforeKey) {
+          if (insertion && fromHand) {
+            onDropFromHand?.(draggedDocument(event.dataTransfer), insertion.beforeKey);
+          } else if (insertion && dragKey && dragKey !== insertion.beforeKey) {
             const focused = document.activeElement;
             if (focused instanceof HTMLButtonElement && strip.current?.contains(focused)) {
               dropFocus.current = focused;
             }
-            onReorder(state.key, insertion.beforeKey);
+            onReorder(dragKey, insertion.beforeKey);
           }
           endDrag();
         }}
@@ -235,17 +247,14 @@ export function DocumentTabs({
                 className="doc-tab-trigger"
                 title={tab.title}
                 data-tab-key={tab.key}
-                draggable={tabs.length > 1}
+                draggable
                 onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData("application/x-inkwell-tab", tab.key);
+                  setDocumentDrag(event.dataTransfer, tab.key);
                   event.dataTransfer.setDragImage(
                     event.currentTarget.parentElement ?? event.currentTarget,
                     24,
                     22,
                   );
-                  track.current?.scrollBy({ left: 0, behavior: "instant" });
-                  drag.current = { key: tab.key, x: event.clientX, frame: null };
                   setDragKey(tab.key);
                 }}
                 onDragEnd={endDrag}

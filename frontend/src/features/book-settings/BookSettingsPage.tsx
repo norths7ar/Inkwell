@@ -3,7 +3,7 @@ import { BookOpen, Download, Trash2, Upload } from "lucide-react";
 import { Alert, Button, Input, Textarea } from "../../components/ui";
 import { errorText } from "../../lib/api";
 import type { BookSettingsDraftStore } from "../../lib/bookSettingsDraft";
-import { flushCreativeDocuments } from "../../lib/documentSaving";
+import { downloadBook } from "./exportBook";
 import type { Book } from "../../lib/schema";
 import { COVER_TYPES, useBookSettingsDraft } from "./bookSettingsForm";
 import "./book-settings-page.css";
@@ -69,11 +69,7 @@ export function BookSettingsPage({
     setBusy(format);
     setError("");
     try {
-      await flushCreativeDocuments(book.id);
-      const link = document.createElement("a");
-      link.href = `/api/books/${book.id}/export?format=${encodeURIComponent(format)}`;
-      link.download = "";
-      link.click();
+      await downloadBook(book.id, format);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -90,52 +86,27 @@ export function BookSettingsPage({
           void save();
         }}
       >
-        <header className="book-settings-page-header">
-          <h1 id={pageHeading}>作品设置</h1>
-          <div className="book-settings-page-actions">
-            {dirty && (
-              <Button
-                className="book-settings-page-discard"
-                variant="link"
-                tone="danger"
-                disabled={busy !== null}
-                onClick={() => {
-                  updateDraft({});
-                  setError("");
-                }}
-              >
-                清除草稿
-              </Button>
-            )}
-            <Button
-              type="submit"
-              variant="ghost"
-              tone="accent"
-              disabled={busy !== null || invalidTitle || !dirty}
-            >
-              {busy === "save" ? "保存中…" : "保存作品"}
-            </Button>
-          </div>
-        </header>
-        <Alert>{error}</Alert>
         <div className="book-settings-page-scroll">
           <div className="book-settings-page-content">
             <div className="book-settings-page-details">
               <div className="book-settings-page-cover">
-                <div className="book-cover-thumb">
-                  {hasCover ? (
-                    <img
-                      className="book-cover-image"
-                      src={draft.cover ? undefined : savedCoverUrl}
-                      ref={setPreviewImage}
-                      alt="封面预览"
-                    />
-                  ) : (
-                    <div className="book-cover-thumb-empty" aria-hidden="true">
-                      <BookOpen size={32} />
-                    </div>
-                  )}
-                </div>
+                <figure className="book-settings-page-cover-preview">
+                  <div className="book-cover-thumb">
+                    {hasCover ? (
+                      <img
+                        className="book-cover-image"
+                        src={draft.cover ? undefined : savedCoverUrl}
+                        ref={setPreviewImage}
+                        alt="封面预览"
+                      />
+                    ) : (
+                      <div className="book-cover-thumb-empty" aria-hidden="true">
+                        <BookOpen size={32} />
+                      </div>
+                    )}
+                  </div>
+                  <figcaption>{title.trim() || savedTitle}</figcaption>
+                </figure>
                 <div className="book-settings-page-cover-controls">
                   <input
                     ref={coverInput}
@@ -178,6 +149,10 @@ export function BookSettingsPage({
                 </div>
               </div>
               <div className="book-settings-page-fields">
+                <header className="book-settings-page-header">
+                  <h1 id={pageHeading}>作品设置</h1>
+                </header>
+                <Alert>{error}</Alert>
                 <Input
                   label="作品名称"
                   value={title}
@@ -205,6 +180,29 @@ export function BookSettingsPage({
                     });
                   }}
                 />
+                <div className="book-settings-page-actions">
+                  {dirty && (
+                    <Button
+                      className="book-settings-page-discard"
+                      variant="link"
+                      tone="danger"
+                      disabled={busy !== null}
+                      onClick={() => {
+                        updateDraft({});
+                        setError("");
+                      }}
+                    >
+                      清除草稿
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    disabled={busy !== null || invalidTitle || !dirty}
+                  >
+                    {busy === "save" ? "保存中…" : "保存作品"}
+                  </Button>
+                </div>
               </div>
             </div>
 

@@ -6,6 +6,7 @@ export const SINGLE_CLICK_DELAY_MS = 300;
 export function useHomeInteraction(
   books: readonly HomeBook[],
   onEnterWorkspace: (id: string) => void,
+  onInspectBook?: (id: string) => void,
 ) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pending = useRef<number | undefined>(undefined);
@@ -28,22 +29,33 @@ export function useHomeInteraction(
     cancelPending();
     setSelectedId(null);
   }
+  function inspectBook(id: string) {
+    setSelectedId(id);
+    onInspectBook?.(id);
+  }
   function selectBook(id: string, clickCount: number) {
     cancelPending();
     if (id === current?.id) {
       onEnterWorkspace(id);
       return;
     }
-    if (clickCount === 0) setSelectedId(id);
+    if (clickCount === 0) inspectBook(id);
     else if (clickCount === 1)
       pending.current = window.setTimeout(() => {
         pending.current = undefined;
-        setSelectedId(id);
+        inspectBook(id);
       }, SINGLE_CLICK_DELAY_MS);
   }
   function enterWorkspace(id: string) {
     cancelPending();
     onEnterWorkspace(id);
+  }
+  function stepBook(by: number) {
+    if (!current) return;
+    cancelPending();
+    const index = books.findIndex((book) => book.id === current.id);
+    const next = books[(index + by + books.length) % books.length];
+    if (next) inspectBook(next.id);
   }
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.defaultPrevented) return;
@@ -58,11 +70,7 @@ export function useHomeInteraction(
     )
       return;
     event.preventDefault();
-    cancelPending();
-    const index = books.findIndex((book) => book.id === current.id);
-    const next =
-      books[(index + (event.key === "ArrowRight" ? 1 : -1) + books.length) % books.length];
-    if (next) setSelectedId(next.id);
+    stepBook(event.key === "ArrowRight" ? 1 : -1);
   }
-  return { current, selectBook, enterWorkspace, returnToDesk, cancelPending, onKeyDown };
+  return { current, selectBook, stepBook, enterWorkspace, returnToDesk, cancelPending, onKeyDown };
 }

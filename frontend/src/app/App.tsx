@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
-import { Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, Download, Pencil, Trash2 } from "lucide-react";
 import { Alert, Button, Dialog, Menu, MenuItem } from "../components/ui";
 import { errorText, remove, request, upload } from "../lib/api";
 import { createBookSettingsDraftStore } from "../lib/bookSettingsDraft";
@@ -11,11 +11,15 @@ import { Workspace, type AppRoute } from "../features/documents/Workspace";
 import { HomeScene } from "../features/home";
 import { BookShowcase } from "../features/home/BookShowcase";
 import { BookSettings } from "../features/book-settings/BookSettings";
+import { downloadBook } from "../features/book-settings/exportBook";
 import { BookSettingsPage } from "../features/book-settings/BookSettingsPage";
 import { useGlobalSettingsPage } from "../features/settings/GlobalSettingsPage";
 import { loadWorkspaceSession, readWorkspaceLocation } from "../lib/workspaceSession";
 import "../features/home/home-actions.css";
-import { useSceneTransition } from "./useSceneTransition";
+import { WindowControls } from "./WindowControls";
+import { turnPage } from "./turnPage";
+import { DeskHeader } from "./DeskHeader";
+import { useSceneTransition, type Destination, type ShelfTarget } from "./useSceneTransition";
 import type { HomeSceneHandle } from "../features/home/types";
 import "./scene-transition.css";
 
@@ -33,13 +37,15 @@ function InkwellApp() {
       return null;
     }
   });
+  const lastWorkspaceUrl = useRef<string | null>(null);
+  const [shortcut, setShortcut] = useState<ShelfTarget>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [revision, setRevision] = useState(0);
   const refreshBooks = useCallback(() => setRevision((value) => value + 1), []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const { page: globalSettingsPage, allowLeave: allowSettingsLeave } = useGlobalSettingsPage({
     open: settingsOpen,
-    onOpenChange: setSettingsOpen,
+    onOpenChange: (open) => turnPage(() => setSettingsOpen(open)),
     standalone: route === "shelf",
   });
   const [settingsBookId, setSettingsBookId] = useState<string | null>(null);
@@ -70,6 +76,7 @@ function InkwellApp() {
       setBooks((current) =>
         current.some((item) => item.id === book.id) ? current : [...current, book],
       );
+      setShortcut(undefined);
       setLastBookId(book.id);
       setActiveBookId(book.id);
       const savedRoute = loadWorkspaceSession(book.id)?.route;
@@ -121,37 +128,20 @@ function InkwellApp() {
   const returnToShelf = useCallback(() => {
     setSettingsOpen(false);
     setSettingsBookId(null);
+    setShortcut(undefined);
     setRoute("shelf");
     refreshBooks();
   }, [refreshBooks]);
   const reportTransitionError = useCallback((failure: unknown) => setError(errorText(failure)), []);
   const prepareWorkspace = useCallback(
-    async (id: string, destination: "workspace" | "settings", signal: AbortSignal) => {
+    (id: string, destination: Destination, signal: AbortSignal) => {
       const book = books.find((item) => item.id === id);
       if (!book) throw new Error("作品已不存在，请返回书架重试。");
-      let resumeRoute: Exclude<AppRoute, "shelf"> = "chapters";
-      const selected = loadWorkspaceSession(id)?.selected;
-      if (destination === "workspace" && selected?.kind === "entry") {
-        try {
-          const entry = await request(
-            `/entries/${selected.id}`,
-            z.object({ kind: z.enum(["character", "world", "outline", "note"]) }),
-            { signal },
-          );
-          resumeRoute =
-            entry.kind === "character"
-              ? "characters"
-              : entry.kind === "note"
-                ? "notes"
-                : entry.kind;
-        } catch {
-          // Deleted recent documents fall back to the chapter browser.
-        }
-      }
       if (signal.aborted) return;
       flushSync(() => {
-        openBook(book, resumeRoute);
-        if (destination === "settings") setSettingsOpen(true);
+        const target = typeof destination === "object" ? destination : undefined;
+        openBook(book, target?.route);
+        setShortcut(target);
       });
     },
     [books, openBook],
@@ -192,7 +182,7 @@ function InkwellApp() {
         if (entered) setSettingsBookId(book.id);
       });
     } else {
-      setSettingsBookId(book.id);
+      turnPage(() => setSettingsBookId(book.id));
     }
   }
 
@@ -239,10 +229,21 @@ function InkwellApp() {
           aria-hidden={phase !== "home" || settingsOpen}
         >
           <HomeScene
+            renderHeader={({ selectedBook, returnToDesk, onOpenSettings }) => (
+              <DeskHeader home onHome={returnToDesk} onSettings={onOpenSettings}>
+                {selectedBook && (
+                  <button type="button" onClick={returnToDesk}>
+                    <ArrowLeft size={15} />
+                    所有作品
+                  </button>
+                )}
+              </DeskHeader>
+            )}
             ref={homeScene}
             books={books.map((book) => ({
               id: book.id,
               title: book.title,
+              description: book.description,
               chapterCount: book.chapter_count,
               wordCount: book.word_count,
               updatedAt: book.updated_at,
@@ -256,32 +257,44 @@ function InkwellApp() {
             onImportBook={() => {
               if (!importInFlight.current) importInput.current?.click();
             }}
-            onOpenSettings={() => {
-              const firstBook = books[0];
-              if (firstBook) void transitionBook(firstBook.id, false, "settings");
-              else setSettingsOpen(true);
-            }}
+            onOpenSettings={() => turnPage(() => setSettingsOpen(true))}
             renderShowcase={(context) => {
               const book = books.find((item) => item.id === context.book.id);
               return (
                 <>
-                  <BookShowcase key={context.book.id} {...context} />
-                  {book && (
-                    <Menu
-                      label={`管理作品 ${book.title}`}
-                      iconOnly
-                      size="compact"
-                      align="start"
-                      triggerClassName="home-scene-book-menu"
-                    >
-                      <MenuItem onSelect={() => editBook(book)}>
-                        <Pencil size={14} /> 作品设置
-                      </MenuItem>
-                      <MenuItem onSelect={() => confirmDeleteBook(book)} danger>
-                        <Trash2 size={14} /> 删除作品
-                      </MenuItem>
-                    </Menu>
-                  )}
+                  <BookShowcase
+                    key={context.book.id}
+                    {...context}
+                    launch={(dest) => void transitionBook(context.book.id, false, dest)}
+                    menu={
+                      book && (
+                        <Menu
+                          label={`管理作品 ${book.title}`}
+                          iconOnly
+                          size="compact"
+                          align="start"
+                          triggerClassName="home-scene-book-menu"
+                        >
+                          <MenuItem onSelect={() => editBook(book)}>
+                            <Pencil size={14} /> 作品设置
+                          </MenuItem>
+                          <MenuItem
+                            onSelect={() =>
+                              void downloadBook(book.id, "zip").catch((reason) =>
+                                setError(errorText(reason)),
+                              )
+                            }
+                          >
+                            <Download size={14} />
+                            导出作品
+                          </MenuItem>
+                          <MenuItem onSelect={() => confirmDeleteBook(book)} danger>
+                            <Trash2 size={14} /> 删除作品
+                          </MenuItem>
+                        </Menu>
+                      )
+                    }
+                  />
                 </>
               );
             }}
@@ -298,8 +311,11 @@ function InkwellApp() {
           aria-hidden={phase !== "workspace"}
         >
           <Workspace
+            key={targetBook?.id}
+            lastWorkspaceUrl={lastWorkspaceUrl}
+            shortcut={shortcut}
+            onShortcutHandled={() => setShortcut(undefined)}
             beforeNavigate={allowSettingsLeave}
-            globalSettingsActive={settingsOpen}
             settingsPage={
               !showHome && globalSettingsPage ? (
                 globalSettingsPage
@@ -313,7 +329,9 @@ function InkwellApp() {
                       current.map((item) => (item.id === saved.id ? saved : item)),
                     );
                     if (closePage)
-                      setSettingsBookId((current) => (current === saved.id ? null : current));
+                      turnPage(() =>
+                        setSettingsBookId((current) => (current === saved.id ? null : current)),
+                      );
                     refreshBooks();
                   }}
                 />
@@ -337,21 +355,32 @@ function InkwellApp() {
                 void transitionBook(activeBook.id, true);
                 return;
               }
-              setSettingsOpen(false);
-              setSettingsBookId(null);
-              if (next !== "shelf" && targetBook) {
-                openBook(targetBook, next);
-              } else {
+              const change = () => {
+                setSettingsOpen(false);
+                setSettingsBookId(null);
+                if (next !== route) setShortcut(undefined);
                 setRoute(next);
-              }
+              };
+              if (settingsOpen || settingsBookId || (route === "pending") !== (next === "pending"))
+                turnPage(change);
+              else change();
             }}
             onEditBook={editBook}
-            onSettings={() => setSettingsOpen(true)}
+            onSettings={() => turnPage(() => setSettingsOpen(true))}
           />
         </div>
         {showHome && globalSettingsPage && (
-          <div className="home-settings-layout">{globalSettingsPage}</div>
+          <div className="home-settings-layout">
+            <DeskHeader
+              home
+              onHome={() => {
+                if (allowSettingsLeave()) turnPage(() => setSettingsOpen(false));
+              }}
+            />
+            {globalSettingsPage}
+          </div>
         )}
+        <WindowControls />
       </div>
       <BookSettings
         open={creatingBook}

@@ -1,196 +1,108 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { Button } from "../../components/ui";
+import { useEffect, useState, type ReactNode } from "react";
+import { Bookmark, MessageCircle, PanelLeft, Scan } from "lucide-react";
 import "./workspace-layout.css";
-
-const SIDEBAR_WIDTH_KEY = "inkwell:sidebar-width";
-const DEFAULT_SIDEBAR_WIDTH = 232;
-const MIN_SIDEBAR_WIDTH = 200;
-const MAX_SIDEBAR_WIDTH = 420;
-const COMPANION_WIDTH_KEY = "inkwell:companion-width";
-const DEFAULT_COMPANION_WIDTH = 360;
-const MIN_COMPANION_WIDTH = 300;
-const MAX_COMPANION_WIDTH = 560;
-
-function clampSidebarWidth(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_SIDEBAR_WIDTH;
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value)));
+type Mode = "hidden" | "editing" | "discussion" | "review" | "settings" | "main";
+const defaults = { sidebarCollapsed: false, companionOpen: true, focused: false };
+function readLayout(key: string | null) {
+  try {
+    const saved = key && JSON.parse(localStorage.getItem(key) ?? "null");
+    return {
+      sidebarCollapsed: saved?.sidebarCollapsed === true,
+      companionOpen: saved?.companionOpen !== false,
+      focused: saved?.focused === true,
+    };
+  } catch {
+    return defaults;
+  }
 }
-
-function clampCompanionWidth(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_COMPANION_WIDTH;
-  return Math.min(MAX_COMPANION_WIDTH, Math.max(MIN_COMPANION_WIDTH, Math.round(value)));
-}
-
 export function useWorkspaceLayout({
+  bookId,
   mode,
   companionRequested,
 }: {
-  mode: "hidden" | "editing" | "discussion" | "review" | "settings" | "main";
+  bookId: string | null;
+  mode: Mode;
   companionRequested: boolean;
 }) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem(SIDEBAR_WIDTH_KEY);
-      return saved ? clampSidebarWidth(Number(saved)) : DEFAULT_SIDEBAR_WIDTH;
-    } catch {
-      return DEFAULT_SIDEBAR_WIDTH;
-    }
-  });
-  const [resizing, setResizing] = useState(false);
-  const [companionOpen, setCompanionOpen] = useState(true);
-  const [companionWidth, setCompanionWidth] = useState<number>(() => {
-    try {
-      const saved = localStorage.getItem(COMPANION_WIDTH_KEY);
-      return saved ? clampCompanionWidth(Number(saved)) : DEFAULT_COMPANION_WIDTH;
-    } catch {
-      return DEFAULT_COMPANION_WIDTH;
-    }
-  });
-  const [resizingCompanion, setResizingCompanion] = useState(false);
-
-  const companionVisible = (mode === "editing" && companionOpen) || companionRequested;
-  const chatVisible = mode === "discussion" || companionVisible;
-  const workspaceBodyStyle: CSSProperties & { "--workspace-companion-width": string } = {
-    gridTemplateColumns:
-      mode === "discussion"
-        ? "minmax(0, 1fr) 100%"
-        : companionVisible
-          ? `minmax(0, 1fr) ${companionWidth}px`
-          : "minmax(0, 1fr) 0px",
-    "--workspace-companion-width": `${companionWidth}px`,
-  };
-  const sidebarClosed = mode === "hidden" || sidebarCollapsed || mode === "settings";
-
-  const sidebarToggle = (
-    <Button
-      variant="ghost"
-      size="toolbar-icon"
-      title={sidebarCollapsed ? "展开目录" : "收起目录"}
-      aria-label={sidebarCollapsed ? "展开目录" : "收起目录"}
-      onClick={() => setSidebarCollapsed((value) => !value)}
-    >
-      {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-    </Button>
-  );
-
-  const companionToggle = (
-    <Button
-      variant="ghost"
-      size="toolbar-icon"
-      title={companionOpen ? "收起 AI 面板" : "展开 AI 面板"}
-      aria-label={companionOpen ? "收起 AI 面板" : "展开 AI 面板"}
-      onClick={() => setCompanionOpen((value) => !value)}
-    >
-      {companionOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-    </Button>
-  );
-
-  const updateSidebarWidth = useCallback((nextWidth: number) => {
-    const clamped = clampSidebarWidth(nextWidth);
-    setSidebarWidth(clamped);
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
-    } catch {
-      /* Optional preference. */
-    }
-    return clamped;
-  }, []);
-
-  const startSidebarResize = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (sidebarClosed) return;
-      event.preventDefault();
-      const startX = event.clientX;
-      const startWidth = sidebarWidth;
-      let latestWidth = startWidth;
-      setResizing(true);
-
-      const onMove = (moveEvent: PointerEvent) => {
-        latestWidth = clampSidebarWidth(startWidth + (moveEvent.clientX - startX));
-        setSidebarWidth(latestWidth);
-      };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        setResizing(false);
-        updateSidebarWidth(latestWidth);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    },
-    [sidebarClosed, sidebarWidth, updateSidebarWidth],
-  );
-
-  const updateCompanionWidth = useCallback((nextWidth: number) => {
-    const clamped = clampCompanionWidth(nextWidth);
-    setCompanionWidth(clamped);
-    try {
-      localStorage.setItem(COMPANION_WIDTH_KEY, String(clamped));
-    } catch {
-      /* Optional preference. */
-    }
-    return clamped;
-  }, []);
-
-  const startCompanionResize = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (!companionVisible) return;
-      event.preventDefault();
-      const startX = event.clientX;
-      const startWidth = companionWidth;
-      let latestWidth = startWidth;
-      setResizingCompanion(true);
-
-      const onMove = (moveEvent: PointerEvent) => {
-        latestWidth = clampCompanionWidth(startWidth + (startX - moveEvent.clientX));
-        setCompanionWidth(latestWidth);
-      };
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        setResizingCompanion(false);
-        updateCompanionWidth(latestWidth);
-      };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    },
-    [companionVisible, companionWidth, updateCompanionWidth],
-  );
-
+  const key = bookId && "inkwell:layout:" + bookId;
+  const [preferences, setPreferences] = useState(() => readLayout(key));
   useEffect(() => {
-    function checkViewport() {
-      if (mode === "hidden" || mode === "settings") return;
-      if (window.innerWidth < 820 || (companionVisible && window.innerWidth < 1140)) {
-        setSidebarCollapsed(true);
-      }
+    if (!key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(preferences));
+    } catch {
+      /* Layout remains available in memory. */
     }
-    checkViewport();
-    window.addEventListener("resize", checkViewport);
-    return () => window.removeEventListener("resize", checkViewport);
-  }, [mode, companionVisible]);
-
+  }, [key, preferences]);
+  const { focused, sidebarCollapsed, companionOpen } = preferences;
+  const solo = focused && mode === "editing";
+  const sidebarClosed =
+    mode === "hidden" ||
+    mode === "settings" ||
+    solo ||
+    ((mode === "editing" || mode === "discussion") && sidebarCollapsed);
+  const chatVisible =
+    mode === "discussion" || companionRequested || (mode === "editing" && companionOpen && !solo);
   return {
-    sidebarClosed,
-    sidebarWidth,
-    resizing,
-    resizingCompanion,
-    companionVisible,
-    chatVisible,
-    workspaceBodyStyle,
-    sidebarToggle,
-    companionToggle,
-    setSidebarCollapsed,
-    setCompanionOpen,
-    startSidebarResize,
-    updateSidebarWidth,
-    startCompanionResize,
-    updateCompanionWidth,
     mode,
+    sidebarClosed,
+    chatVisible,
+    solo,
+    setCompanionOpen: (companionOpen: boolean) => setPreferences((p) => ({ ...p, companionOpen })),
+    setFocused: (focused: boolean) => setPreferences((p) => ({ ...p, focused })),
+    setSidebarCollapsed: (sidebarCollapsed: boolean) =>
+      setPreferences((p) => ({ ...p, sidebarCollapsed })),
   };
 }
-
+type Layout = ReturnType<typeof useWorkspaceLayout>;
+export function DeskSwitches({
+  layout,
+  reference,
+  toggle,
+}: {
+  layout: Layout;
+  reference: boolean;
+  toggle: () => void;
+}) {
+  const { solo, sidebarClosed, chatVisible, setSidebarCollapsed, setCompanionOpen, setFocused } =
+    layout;
+  return (
+    <div className="desk-switches">
+      {!solo && (
+        <>
+          <button
+            aria-pressed={!sidebarClosed}
+            title="作品索引"
+            onClick={() => setSidebarCollapsed(!sidebarClosed)}
+          >
+            <PanelLeft size={16} />
+            索引
+          </button>
+          <button aria-pressed={reference} title="参考页" onClick={toggle}>
+            <Bookmark size={16} />
+            参考
+          </button>
+          {layout.mode === "editing" && (
+            <button
+              aria-pressed={chatVisible}
+              title="页边讨论"
+              onClick={() => setCompanionOpen(!chatVisible)}
+            >
+              <MessageCircle size={16} />
+              讨论
+            </button>
+          )}
+        </>
+      )}
+      {layout.mode === "editing" && (
+        <button aria-pressed={solo} onClick={() => setFocused(!solo)}>
+          <Scan size={16} />
+          {solo ? "退出专注" : "专注"}
+        </button>
+      )}
+    </div>
+  );
+}
 export function WorkspaceLayout({
   layout,
   ready,
@@ -199,40 +111,31 @@ export function WorkspaceLayout({
   main,
   chat,
   children,
+  references,
 }: {
-  layout: ReturnType<typeof useWorkspaceLayout>;
+  layout: Layout;
   ready: boolean;
   rail: ReactNode;
   directory: ReactNode;
   main: ReactNode;
   chat: ReactNode;
   children: ReactNode;
+  references: ReactNode;
 }) {
-  const {
-    mode,
-    sidebarClosed,
-    sidebarWidth,
-    resizing,
-    resizingCompanion,
-    workspaceBodyStyle,
-    chatVisible,
-    companionVisible,
-    startSidebarResize,
-    updateSidebarWidth,
-    startCompanionResize,
-    updateCompanionWidth,
-  } = layout;
+  const { mode, sidebarClosed, chatVisible, solo } = layout;
   const discussion = mode === "discussion";
-  const bodyClass = mode === "settings" ? "settings-view" : "";
   return (
     <div
-      className={`app-shell workspace-shell ${sidebarClosed ? "sidebar-collapsed" : ""} ${resizing || resizingCompanion ? "is-resizing" : ""}`}
+      className="app-shell workspace-shell"
+      data-mode={mode}
+      data-solo={solo}
       data-content-ready={ready}
-      style={{
-        gridTemplateColumns: `${mode === "hidden" ? 0 : 52}px ${sidebarClosed ? 0 : sidebarWidth}px minmax(0, 1fr)`,
-      }}
+      data-index={!sidebarClosed}
+      data-chat={chatVisible}
     >
-      <div className="workspace-rail">{rail}</div>
+      <div className="workspace-rail" inert={sidebarClosed}>
+        {rail}
+      </div>
       <aside
         className="directory-sidebar"
         aria-hidden={sidebarClosed}
@@ -240,41 +143,18 @@ export function WorkspaceLayout({
         aria-label="作品目录"
       >
         {directory}
-        <div
-          className="sidebar-resize-handle"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="调整侧边栏宽度"
-          title="拖动调整宽度（双击恢复默认）"
-          onPointerDown={startSidebarResize}
-          onDoubleClick={() => updateSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
-        />
       </aside>
-      <div className={`workspace-body ${bodyClass}`} style={workspaceBodyStyle}>
-        <main
-          className={`workspace-document ${discussion ? "is-collapsed" : ""}`}
-          aria-hidden={discussion}
-          inert={discussion}
-        >
+      {references}
+      <div className={mode === "settings" ? "workspace-body settings-view" : "workspace-body"}>
+        <main className="workspace-document" aria-hidden={discussion} inert={discussion}>
           {main}
         </main>
         <div
           id="workspace-chat"
-          className={`workspace-chat ${!chatVisible ? "is-collapsed" : ""}`}
+          className="workspace-chat"
           aria-hidden={!chatVisible}
           inert={!chatVisible}
         >
-          {companionVisible && (
-            <div
-              className="companion-resize-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="调整 AI 面板宽度"
-              title="拖动调整宽度（双击恢复默认）"
-              onPointerDown={startCompanionResize}
-              onDoubleClick={() => updateCompanionWidth(DEFAULT_COMPANION_WIDTH)}
-            />
-          )}
           {chat}
         </div>
       </div>

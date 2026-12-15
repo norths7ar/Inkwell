@@ -4,8 +4,8 @@ import styles from "./HomeScene.module.css";
 import { useCoverPalette } from "./coverPalette";
 import type { HomeAppearance, HomeBook } from "./types";
 
-// Static raster texture, regenerated only when the material changes.
-function MaterialTexture({ kind }: { kind: HomeAppearance["material"] }) {
+// Keep the grain static as the selected cover changes.
+function MaterialTexture() {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
@@ -26,22 +26,10 @@ function MaterialTexture({ kind }: { kind: HomeAppearance["material"] }) {
       pixels.data[index] = grain;
       pixels.data[index + 1] = grain;
       pixels.data[index + 2] = grain;
-      pixels.data[index + 3] = kind === "paper" ? 28 : 36;
+      pixels.data[index + 3] = 36;
     }
     context.putImageData(pixels, 0, 0);
-    if (kind === "paper") {
-      context.strokeStyle = "rgba(110,100,80,.12)";
-      context.lineWidth = 0.4;
-      for (let index = 0; index < 3400; index++) {
-        const x = random() * size;
-        const y = random() * size;
-        context.beginPath();
-        context.moveTo(x, y);
-        context.lineTo(x + random() * 7, y + random() * 3);
-        context.stroke();
-      }
-    }
-  }, [kind]);
+  }, []);
   return <canvas ref={ref} className={styles["material-grain"]} aria-hidden="true" />;
 }
 
@@ -75,7 +63,7 @@ export function HomeBackdrop({ books, selectedId, appearance }: HomeBackdropProp
   return (
     <>
       <div className={styles["desk-ground"]} aria-hidden="true" />
-      <MaterialTexture kind={appearance.material} />
+      <MaterialTexture />
       <div className={styles["window-light"]} aria-hidden="true" />
       <div
         className={
@@ -83,9 +71,10 @@ export function HomeBackdrop({ books, selectedId, appearance }: HomeBackdropProp
         }
         aria-hidden="true"
       >
-        {books.map((book) => (
-          <BookAtmosphere key={book.id} book={book} active={selectedId === book.id} />
-        ))}
+        {appearance.atmosphere !== "desk" &&
+          books.map((book) => (
+            <BookAtmosphere key={book.id} book={book} active={selectedId === book.id} />
+          ))}
       </div>
       <div className={styles["scene-vignette"]} aria-hidden="true" />
     </>

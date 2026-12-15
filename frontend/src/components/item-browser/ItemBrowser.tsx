@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import "./item-browser.css";
 
-type ItemBrowserProps = { title?: string; section: string | null; children: ReactNode };
+type ItemBrowserProps = { heading: ReactNode; section: string | null; children: ReactNode };
 
-export function ItemBrowser({ title, section, children }: ItemBrowserProps) {
+export function ItemBrowser({ heading, section, children }: ItemBrowserProps) {
   const list = useRef<HTMLDivElement>(null);
   const previousSection = useRef(section);
 
@@ -30,11 +30,7 @@ export function ItemBrowser({ title, section, children }: ItemBrowserProps) {
 
   return (
     <>
-      <header className="directory-heading">
-        <span className="directory-book-title" title={title}>
-          {title}
-        </span>
-      </header>
+      <header className="directory-heading">{heading}</header>
       <div className="directory-scroll" ref={list}>
         {children}
       </div>

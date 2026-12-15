@@ -5,6 +5,7 @@ export type CoverPalette = { color: string; light: string };
 export type HomeBook = {
   id: string;
   title: string;
+  description?: string;
   coverUrl?: string;
   chapterCount?: number;
   wordCount?: number;
@@ -26,7 +27,7 @@ export type HomeAppearance = {
 
 export const DEFAULT_HOME_APPEARANCE: Readonly<HomeAppearance> = {
   material: "paper",
-  atmosphere: "color",
+  atmosphere: "desk",
   arrangement: "free",
   pace: "natural",
   depth: true,
@@ -41,6 +42,12 @@ export type ShowcaseContext = {
 
 export type HomeSceneHandle = { returnToDesk: () => void };
 
+export type HomeHeaderContext = {
+  selectedBook: HomeBook | null;
+  returnToDesk: () => void;
+  onOpenSettings: () => void;
+};
+
 export type HomeSceneProps = {
   ref?: Ref<HomeSceneHandle>;
   books: readonly HomeBook[];
@@ -49,5 +56,6 @@ export type HomeSceneProps = {
   onImportBook: () => void;
   onOpenSettings: () => void;
   appearance?: Partial<HomeAppearance>;
+  renderHeader?: (context: HomeHeaderContext) => ReactNode;
   renderShowcase?: (context: ShowcaseContext) => ReactNode;
 };

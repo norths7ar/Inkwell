@@ -18,6 +18,7 @@ from backend.storage.models import (
     Chapter,
     Entry,
     EntryKind,
+    EntryVisibility,
     PendingAction,
     PendingChange,
     PendingChangeSummary,
@@ -26,7 +27,6 @@ from backend.storage.models import (
     Revision,
     RevisionSource,
     TargetType,
-    Visibility,
     validate_entry_meta,
 )
 from backend.storage.repos.content import (
@@ -179,7 +179,7 @@ def _is_empty_placeholder(conn: sqlite3.Connection, item: Chapter | Entry) -> bo
         default_title = NEW_ENTRY_TITLES[item.kind]
         if (
             item.category.strip()
-            or item.visibility != Visibility.LOCAL
+            or item.visibility != EntryVisibility.LOCAL
             or item.meta_json != validate_entry_meta(item.kind, "{}")
         ):
             return False
@@ -344,7 +344,7 @@ class _ChapterChangePayload(BaseModel):
 class _EntryChangePayload(BaseModel):
     kind: EntryKind | None = None
     category: str | None = None
-    visibility: Visibility | None = None
+    visibility: EntryVisibility | None = None
     meta_json: str | None = None
     sort_order: int | None = None
 
@@ -791,7 +791,7 @@ def _apply_entry_change(
             title=change.title or NEW_ENTRY_TITLES[kind],
             category=payload.category or "",
             content=change.after_content,
-            visibility=payload.visibility or Visibility.LOCAL,
+            visibility=payload.visibility or EntryVisibility.LOCAL,
             meta_json=payload.meta_json or "{}",
             sort_order=payload.sort_order if payload.sort_order is not None else 0,
         )

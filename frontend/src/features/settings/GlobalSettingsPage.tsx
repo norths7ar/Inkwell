@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Database, NotebookPen, Settings2, SlidersHorizontal } from "lucide-react";
 import { Alert, Button, Dialog } from "../../components/ui";
 import { errorText, request } from "../../lib/api";
 import { useEditorModeShortcut } from "../../lib/editorPrefs";
@@ -26,10 +26,30 @@ import "./global-settings-page.css";
 
 type SectionId = "editor" | "writing" | "models" | "data";
 const sections = [
-  { value: "editor", label: "编辑与阅读" },
-  { value: "writing", label: "AI 写作" },
-  { value: "models", label: "模型配置" },
-  { value: "data", label: "数据与关于" },
+  {
+    value: "editor",
+    label: "编辑与阅读",
+    icon: SlidersHorizontal,
+    description: "设置编辑方式与正文排版，查看实时样张。",
+  },
+  {
+    value: "writing",
+    label: "AI 写作",
+    icon: NotebookPen,
+    description: "管理各作品共用的写作规则和提示词。",
+  },
+  {
+    value: "models",
+    label: "模型配置",
+    icon: Settings2,
+    description: "管理服务商、可用模型与默认模型。",
+  },
+  {
+    value: "data",
+    label: "数据与关于",
+    icon: Database,
+    description: "管理备份与恢复，查看应用版本及字体信息。",
+  },
 ] as const;
 const configResources = new Set(["provider", "model", "settings", "prompt", "model_catalog"]);
 
@@ -197,6 +217,7 @@ export function useGlobalSettingsPage({
   }, [leaveAttempt, open, tab]);
 
   const loading = !data && !loadError;
+  const activeSection = sections.find((section) => section.value === tab);
 
   const page = !open ? null : (
     <section ref={pageRef} className="global-settings-page" aria-label="全局设置">
@@ -214,7 +235,10 @@ export function useGlobalSettingsPage({
             <ArrowLeft size={18} />
           </Button>
         )}
-        <h1>全局设置</h1>
+        <div className="global-settings-title">
+          <span aria-hidden="true">PREFERENCES</span>
+          <h1>全局设置</h1>
+        </div>
         <nav className="global-settings-tabs" aria-label="设置分类">
           {sections.map((section) => {
             const dirty =
@@ -231,74 +255,85 @@ export function useGlobalSettingsPage({
                   setLeaveAttempt(0);
                 }}
               >
+                <section.icon size={18} aria-hidden="true" />
                 {section.label}
                 {dirty && <span className="tab-modified-dot" role="img" aria-label="未保存" />}
               </button>
             );
           })}
         </nav>
-        <div className="global-settings-header-actions">
-          {leaveAttempt > 0 && dirty && (
-            <span className="settings-leave-hint" role="status">
-              有未保存更改
-            </span>
-          )}
-          {tab === "models" && (
-            <div className="global-settings-save-actions">
-              <Button
-                variant="link"
-                disabled={!configuration.dirty || configuration.saving || catalogBusy}
-                onClick={() => setConfirmDiscard(true)}
-              >
-                放弃更改
-              </Button>
-              <Button
-                variant="link"
-                className="settings-save-action"
-                disabled={!configuration.dirty || configuration.saving || catalogBusy}
-                onClick={() => void configuration.save()}
-              >
-                {configuration.saving ? "保存中…" : "保存更改"}
-              </Button>
+      </header>
+      <div className="global-settings-folio">
+        <div className="global-settings-heading">
+          {activeSection && (
+            <div>
+              <h2>{activeSection.label}</h2>
+              <p>{activeSection.description}</p>
             </div>
           )}
+          <div className="global-settings-header-actions">
+            {leaveAttempt > 0 && dirty && (
+              <span className="settings-leave-hint" role="status">
+                有未保存更改
+              </span>
+            )}
+            {tab === "models" && (
+              <div className="global-settings-save-actions">
+                <Button
+                  variant="link"
+                  disabled={!configuration.dirty || configuration.saving || catalogBusy}
+                  onClick={() => setConfirmDiscard(true)}
+                >
+                  放弃更改
+                </Button>
+                <Button
+                  variant="primary"
+                  className="settings-save-action"
+                  disabled={!configuration.dirty || configuration.saving || catalogBusy}
+                  onClick={() => void configuration.save()}
+                >
+                  {configuration.saving ? "保存中…" : "保存更改"}
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
-      </header>
-      <div
-        id="global-settings-content"
-        className={`global-settings-content global-settings-${tab ?? "editor"}`}
-        key={tab}
-      >
-        <Alert>{loadError}</Alert>
-        {loadError && (
-          <Button variant="link" onClick={() => void reload()}>
-            重新读取设置
-          </Button>
-        )}
-        {loading && (
-          <p className="muted" role="status">
-            正在读取设置…
-          </p>
-        )}
-        {tab === "editor" && <EditorReadingSettings />}
-        {tab === "writing" && data && (
-          <AiWritingSettings
-            writing={writing}
-            onDiscardRules={() => writing.changeRules(data.settings.global_rules_markdown)}
-          />
-        )}
-        {tab === "models" && data && (
-          <>
-            <Alert>{configuration.error}</Alert>
-            <ModelSettings
-              configuration={configuration}
-              presets={data.presets}
-              onReloadModels={reload}
-              onCatalogBusyChange={setCatalogBusy}
+        <div
+          id="global-settings-content"
+          className={`global-settings-content global-settings-${tab ?? "editor"}`}
+          key={tab}
+        >
+          <Alert>{loadError}</Alert>
+          {loadError && (
+            <Button variant="link" onClick={() => void reload()}>
+              重新读取设置
+            </Button>
+          )}
+          {loading && (
+            <p className="muted" role="status">
+              正在读取设置…
+            </p>
+          )}
+          {tab === "editor" && <EditorReadingSettings />}
+          {tab === "writing" && data && (
+            <AiWritingSettings
+              writing={writing}
+              onDiscardRules={() => writing.changeRules(data.settings.global_rules_markdown)}
             />
-          </>
-        )}
-        {tab === "data" && <DataAbout />}
+          )}
+          {tab === "models" && data && (
+            <>
+              <Alert>{configuration.error}</Alert>
+              <ModelSettings
+                configuration={configuration}
+                presets={data.presets}
+                onReloadModels={reload}
+                onCatalogBusyChange={setCatalogBusy}
+              />
+            </>
+          )}
+          {tab === "data" && <DataAbout />}
+        </div>
       </div>
       <Dialog
         open={confirmDiscard}

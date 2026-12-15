@@ -40,6 +40,7 @@ export const chapterSchema = z.object({
   deleted_at: z.string().nullable().default(null),
 });
 export const entryKindSchema = z.enum(["character", "world", "outline", "note"]);
+export const entryVisibilitySchema = z.enum(["local", "global", "private"]);
 export const entrySchema = z.object({
   id: z.string(),
   book_id: z.string(),
@@ -47,7 +48,7 @@ export const entrySchema = z.object({
   title: z.string(),
   category: z.string(),
   content: z.string(),
-  visibility: visibilitySchema,
+  visibility: entryVisibilitySchema,
   meta_json: z.string(),
   sort_order: z.number(),
   created_at: z.string().default(""),
@@ -385,6 +386,7 @@ export type CatalogStatus = z.infer<typeof catalogStatusSchema>;
 export type CatalogLookup = z.infer<typeof catalogLookupSchema>;
 export type Mode = z.infer<typeof modeSchema>;
 export type Visibility = z.infer<typeof visibilitySchema>;
+export type EntryVisibility = z.infer<typeof entryVisibilitySchema>;
 export type Protocol = z.infer<typeof protocolSchema>;
 
 const ownership = { book_id: z.string(), session_id: z.string(), run_id: z.string() };

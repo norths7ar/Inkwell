@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { BookOpen } from "lucide-react";
 import { Button, Select } from "../../components/ui";
 import { EDITOR_FONT_IDS, EDITOR_FONTS, useEditorFontStatus } from "../../lib/editorFonts";
 import {
@@ -23,7 +24,6 @@ const NUMERIC_SETTINGS = [
   { field: "fontSize", label: "字号", unit: "px" },
   { field: "lineHeight", label: "行高" },
   { field: "paragraphSpacing", label: "段距", unit: "px" },
-  { field: "maxWidth", label: "正文最大宽度", unit: "px" },
 ] as const;
 
 const SAMPLE_TITLE = "渡口的灯";
@@ -166,6 +166,19 @@ export function EditorReadingSettings() {
               onCommit={(value) => update(setting.field, value)}
             />
           ))}
+          <label className="editor-reading-margin">
+            <span className="editor-reading-label">
+              正文页边距 <span aria-hidden="true">{prefs.pageMargin}%</span>
+            </span>
+            <input
+              type="range"
+              min={EDITOR_PREF_LIMITS.pageMargin.min}
+              max={EDITOR_PREF_LIMITS.pageMargin.max}
+              value={prefs.pageMargin}
+              aria-valuetext={`${prefs.pageMargin}%`}
+              onChange={(event) => update("pageMargin", event.target.valueAsNumber)}
+            />
+          </label>
           <Button
             variant="ghost"
             size="compact"
@@ -180,28 +193,34 @@ export function EditorReadingSettings() {
           </Button>
         </div>
       </div>
-      <section className="editor-reading-preview" aria-label="正文排版预览" tabIndex={0}>
-        {fontStatus === "failed" && (
-          <p className="editor-reading-font-warning" role="status">
-            内置字体加载失败，暂用备用字体。
-          </p>
-        )}
-        <article
-          className="editor-reading-sample"
-          style={{
-            fontFamily: `"${family}", ${fallback}`,
-            fontSize: prefs.fontSize,
-            lineHeight: prefs.lineHeight,
-            maxWidth: prefs.maxWidth,
-          }}
-        >
-          {prefs.mode === "live" ? <h2>{SAMPLE_TITLE}</h2> : <p>## {SAMPLE_TITLE}</p>}
-          {SAMPLE_PARAGRAPHS.map((paragraph) => (
-            <p key={paragraph} style={{ marginBlockStart: prefs.paragraphSpacing }}>
-              {paragraph}
+      <section className="editor-reading-proof" aria-label="正文排版预览">
+        <div className="editor-reading-proof-caption">
+          <BookOpen size={15} aria-hidden="true" />
+          正文样张
+        </div>
+        <div className="editor-reading-preview" tabIndex={0} aria-label="样张正文">
+          {fontStatus === "failed" && (
+            <p className="editor-reading-font-warning" role="status">
+              内置字体加载失败，暂用备用字体。
             </p>
-          ))}
-        </article>
+          )}
+          <article
+            className="editor-reading-sample"
+            style={{
+              fontFamily: `"${family}", ${fallback}`,
+              fontSize: prefs.fontSize,
+              lineHeight: prefs.lineHeight,
+              paddingInline: `${prefs.pageMargin}%`,
+            }}
+          >
+            {prefs.mode === "live" ? <h2>{SAMPLE_TITLE}</h2> : <p>## {SAMPLE_TITLE}</p>}
+            {SAMPLE_PARAGRAPHS.map((paragraph) => (
+              <p key={paragraph} style={{ marginBlockStart: prefs.paragraphSpacing }}>
+                {paragraph}
+              </p>
+            ))}
+          </article>
+        </div>
       </section>
     </div>
   );
