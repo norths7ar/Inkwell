@@ -1,6 +1,6 @@
 # 墨匣 HTTP 接口速查
 
-用 `GET /health` 检查实例，`GET /openapi.json` 查当前接口定义。以下路径均相对 `/api`。按书名从 `GET /books` 取得作品 ID；同名且无法区分时请作者确认。下文 `{book}`、`{id}` 和 `{change}` 使用接口返回的实际 ID。
+用 `GET /health` 检查实例，`GET /openapi.json` 查当前接口定义。以下路径均相对 `/api`。已知作品 ID 时直接用 `GET /books/{book}` 核对书名并读取写作规则。未知 ID 时用 `GET /books` 按书名查找；同名且无法区分时请作者确认。下文 `{book}`、`{id}` 和 `{change}` 使用接口返回的实际 ID。
 
 ## 查找与阅读
 
