@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Bookmark, MessageCircle, PanelLeft, Scan } from "lucide-react";
+import { Bookmark, ChevronRight, MessageCircle, PanelLeft, Scan } from "lucide-react";
 import "./workspace-layout.css";
 type Mode = "hidden" | "editing" | "discussion" | "review" | "settings" | "main";
 const defaults = { sidebarCollapsed: false, companionOpen: true, focused: false };
@@ -27,7 +27,7 @@ export function useWorkspaceLayout({ bookId, mode }: { bookId: string | null; mo
     }
   }, [key, preferences]);
   const { focused, sidebarCollapsed, companionOpen } = preferences;
-  const solo = focused && mode === "editing";
+  const solo = focused && (mode === "editing" || mode === "discussion");
   const sidebarClosed =
     mode === "hidden" ||
     mode === "review" ||
@@ -36,7 +36,7 @@ export function useWorkspaceLayout({ bookId, mode }: { bookId: string | null; mo
     ((mode === "editing" || mode === "discussion") && sidebarCollapsed);
   const chatVisible = !solo && (mode === "discussion" || (mode === "editing" && companionOpen));
   return {
-    mode,
+    mode: solo ? ("editing" as const) : mode,
     sidebarClosed,
     chatVisible,
     solo,
@@ -86,12 +86,10 @@ export function DeskSwitches({
           )}
         </>
       )}
-      {layout.mode === "editing" && (
-        <button aria-pressed={solo} onClick={() => setFocused(!solo)}>
-          <Scan size={16} />
-          {solo ? "退出专注" : "专注"}
-        </button>
-      )}
+      <button aria-pressed={solo} onClick={() => setFocused(!solo)}>
+        <Scan size={16} />
+        {solo ? "退出专注" : "专注"}
+      </button>
     </div>
   );
 }
@@ -149,6 +147,13 @@ export function WorkspaceLayout({
         >
           {chat}
         </div>
+        {mode === "editing" && !solo && !chatVisible && (
+          <button className="folded-chat" onClick={() => layout.setCompanionOpen(true)}>
+            <MessageCircle size={17} />
+            继续讨论
+            <ChevronRight size={16} />
+          </button>
+        )}
       </div>
       {children}
     </div>

@@ -54,9 +54,9 @@ const toolNames: Readonly<Record<string, string>> = {
   search_content: "搜索作品",
   propose_entry_edit: "提出设定修改",
   propose_chapter_edit: "提出章节修改",
-  list_pending_changes: "查看待审变更",
-  read_pending_change: "读取待审变更",
-  revise_pending_change: "修订待审变更",
+  list_pending_changes: "查看建议列表",
+  read_pending_change: "读取建议",
+  revise_pending_change: "修订建议",
   ask_user: "确认问题",
 };
 
@@ -81,7 +81,7 @@ const fieldNames: Readonly<Record<string, string>> = {
   after_content: "修改后",
   edits: "局部替换",
   expected_revision: "期望版本",
-  pending_changes: "待审列表",
+  pending_changes: "建议列表",
   status: "状态",
   visibility: "可见范围",
   category: "分类",
@@ -95,9 +95,9 @@ const fieldNames: Readonly<Record<string, string>> = {
   book_id: "作品编号",
   limit: "数量上限",
   offset: "起始位置",
-  pending_change: "待审变更",
-  change: "待审变更",
-  pending_change_id: "待审编号",
+  pending_change: "建议",
+  change: "建议",
+  pending_change_id: "建议编号",
   ok: "成功",
 };
 
@@ -453,7 +453,7 @@ function parseToolResult(result: string): unknown {
 }
 
 function proposalFailureReason(result: string, tool: string) {
-  const fallback = `未能${proposalTools.has(tool) ? "保存" : "查看"}提案，请重试。`;
+  const fallback = `未能${proposalTools.has(tool) ? "保存" : "查看"}建议，请重试。`;
   const failure = proposalFailureSchema.safeParse(parseToolResult(result));
   if (!failure.success) return fallback;
 
@@ -464,11 +464,11 @@ function proposalFailureReason(result: string, tool: string) {
   if (message === "Deletion proposals have no draft content to revise")
     return "删除建议不含可修改的草稿。";
   if (code === "forbidden") {
-    if (message.includes("mode")) return "当前协作模式不允许修订这类提案。";
+    if (message.includes("mode")) return "当前协作模式不允许修订这类建议。";
     return "当前对话的资料权限不允许这项修改。";
   }
-  if (code === "not_found") return "找不到要修改的文档或提案，请重新查阅。";
-  if (code === "conflict") return "提案已变更或处理，请重新查阅。";
+  if (code === "not_found") return "找不到要修改的文档或建议，请重新查阅。";
+  if (code === "conflict") return "建议已修订或处理，请重新查阅。";
   if (code === "validation_error") return "修改信息不完整或不一致，请重新提出建议。";
   return fallback;
 }
@@ -907,16 +907,16 @@ function PendingLinks({
 }) {
   if (!changes.length) return null;
   return (
-    <div className="chat-review-links" aria-label="变更建议">
+    <div className="chat-review-links" aria-label="建议">
       {changes.map((item) => {
-        const title = item.title || "变更建议";
+        const title = item.title || "建议";
         return item.status === "pending" ? (
           <Button key={item.id} size="compact" onClick={() => onPending(item.id)}>
             {title} · 去审阅
           </Button>
         ) : (
           <Badge key={item.id} tone={item.status === "applied" ? "success" : undefined}>
-            {title} · {item.status === "applied" ? "已应用" : "已拒绝"}
+            {title} · {item.status === "applied" ? "已采纳" : "已拒绝"}
           </Badge>
         );
       })}
@@ -1043,11 +1043,47 @@ export function SessionHistory({
       jumpingToBottom.current = false;
       element.scrollTo({ top: element.scrollTop, behavior: "instant" });
     };
+    // Keep the same message at the top while the sheets move and text reflows.
+    let anchor: { item: HTMLElement; fraction: number } | undefined;
+    let width = element.clientWidth;
+    let restored: number | undefined;
+    const rememberPosition = () => {
+      if (
+        jumpingToBottom.current ||
+        element.clientWidth !== width ||
+        element.scrollTop === restored
+      )
+        return;
+      const top = element.scrollTop;
+      followOutput.current = element.scrollHeight - top - element.clientHeight < 80;
+      setAwayFromBottom(!followOutput.current);
+      anchor = undefined;
+      restored = undefined;
+      if (followOutput.current || top === 0) return;
+      for (const item of element.children) {
+        if (!(item instanceof HTMLElement) || item.offsetTop + item.offsetHeight <= top) continue;
+        anchor = { item, fraction: (top - item.offsetTop) / Math.max(1, item.offsetHeight) };
+        break;
+      }
+    };
+    const resize = new ResizeObserver(() => {
+      width = element.clientWidth;
+      if (jumpingToBottom.current) return;
+      if (followOutput.current) element.scrollTop = element.scrollHeight;
+      else if (anchor?.item.isConnected) {
+        element.scrollTop = anchor.item.offsetTop + anchor.fraction * anchor.item.offsetHeight;
+      }
+      restored = element.scrollTop;
+    });
+    element.addEventListener("scroll", rememberPosition);
+    resize.observe(element);
     element.addEventListener("scrollend", finishJump);
     element.addEventListener("wheel", interruptJump, { passive: true });
     element.addEventListener("pointerdown", interruptJump);
     element.addEventListener("keydown", interruptJump);
     return () => {
+      resize.disconnect();
+      element.removeEventListener("scroll", rememberPosition);
       element.removeEventListener("scrollend", finishJump);
       element.removeEventListener("wheel", interruptJump);
       element.removeEventListener("pointerdown", interruptJump);
@@ -1364,18 +1400,7 @@ export function SessionHistory({
         </div>
       )}
       <div className="chat-history-frame">
-        <div
-          className="chat-history"
-          aria-label="对话历史"
-          ref={historyElement}
-          onScroll={(event) => {
-            if (jumpingToBottom.current) return;
-            const element = event.currentTarget;
-            followOutput.current =
-              element.scrollHeight - element.scrollTop - element.clientHeight < 80;
-            setAwayFromBottom(!followOutput.current);
-          }}
-        >
+        <div className="chat-history" aria-label="对话历史" ref={historyElement}>
           {heading && <h2 className="chat-discussion-topic">{heading}</h2>}
           {loading ? (
             <p className="muted">正在载入对话…</p>
@@ -1421,7 +1446,7 @@ export function SessionHistory({
               <SteeringBubble key={item.id} item={item} onRestore={onRestoreSteering} />
             ))}
           <PendingLinks changes={pendingLinks.unmatched} onPending={onPending} />
-          {pendingError && <Alert>无法载入待审建议：{pendingError}</Alert>}
+          {pendingError && <Alert>无法载入建议：{pendingError}</Alert>}
           {notice && !(latest?.status === "failed" && latest.error) && (
             <p className="chat-notice" role="status">
               {notice}

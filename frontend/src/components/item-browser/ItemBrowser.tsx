@@ -1,22 +1,41 @@
 import { useLayoutEffect, useRef, type ComponentPropsWithRef, type ReactNode } from "react";
 import "./item-browser.css";
 
-type ItemBrowserProps = { heading: ReactNode; section: string | null; children: ReactNode };
+type ItemBrowserProps = {
+  heading: ReactNode;
+  section: string;
+  filtered: boolean;
+  reveal: number;
+  children: ReactNode;
+};
 
-export function ItemBrowser({ heading, section, children }: ItemBrowserProps) {
+export function ItemBrowser({ heading, section, filtered, reveal, children }: ItemBrowserProps) {
   const list = useRef<HTMLDivElement>(null);
+  const positions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (node) node.scrollTop = filtered ? 0 : (positions.current.get(section) ?? 0);
+  }, [section, filtered]);
+
+  // Opening a document locates its row; browsing a category only restores its scroll position.
+  useLayoutEffect(() => {
+    const node = list.current;
+    const row = node?.querySelector<HTMLElement>(".browser-item.is-selected");
+    if (!node || !row || !reveal) return;
+    const viewport = node.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    const top =
+      viewport.top + (node.querySelector<HTMLElement>(".directory-toolbar")?.offsetHeight ?? 0);
+    if (bounds.top < top) node.scrollTop += bounds.top - top;
+    else if (bounds.bottom > viewport.bottom) node.scrollTop += bounds.bottom - viewport.bottom;
+  }, [reveal]);
+
   const previousSection = useRef(section);
 
   useLayoutEffect(() => {
     const previous = previousSection.current;
     previousSection.current = section;
-    if (
-      !previous ||
-      !section ||
-      previous === section ||
-      matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
+    if (previous === section || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
     const animation = list.current?.animate?.(
       [
@@ -31,7 +50,13 @@ export function ItemBrowser({ heading, section, children }: ItemBrowserProps) {
   return (
     <>
       <header className="directory-heading">{heading}</header>
-      <div className="directory-scroll" ref={list}>
+      <div
+        className="directory-scroll"
+        ref={list}
+        onScroll={(event) => {
+          if (!filtered) positions.current.set(section, event.currentTarget.scrollTop);
+        }}
+      >
         {children}
       </div>
     </>

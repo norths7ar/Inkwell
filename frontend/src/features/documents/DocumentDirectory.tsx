@@ -19,10 +19,15 @@ import {
 import { Columns2 } from "lucide-react";
 import { BrowserItem } from "../../components/item-browser/ItemBrowser";
 import type { Chapter, Entry, EntryFolder, EntryKind, Volume } from "../../lib/schema";
-import type { AppRoute, DocumentSelection } from "../../lib/workspaceSession";
+import type { DocumentSelection } from "../../lib/workspaceSession";
 import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 
-import { entryForRoute, isEntryRoute, type EntryRoute } from "../../lib/documentKinds";
+import {
+  entryForRoute,
+  isEntryRoute,
+  type DocumentRoute,
+  type EntryRoute,
+} from "../../lib/documentKinds";
 type EntrySortMode = "order" | "updated" | "title";
 
 export type DirectoryMenu = {
@@ -66,8 +71,9 @@ function sortEntriesList(items: Entry[], mode: EntrySortMode): Entry[] {
 
 type DirectoryProps = {
   transfer: DocumentTransfer;
-  bookId: string | null;
-  route: AppRoute;
+  route: DocumentRoute;
+  filter: string;
+  onFilterChange: (value: string) => void;
   data: { chapters: Chapter[]; entries: Entry[]; volumes: Volume[]; folders: EntryFolder[] };
   selected: DocumentSelection | null;
   loaded: boolean;
@@ -82,7 +88,7 @@ type DirectoryProps = {
   }) => void;
   setDirMenu: (menu: DirectoryMenu) => void;
   onReference: (selection: DocumentSelection) => void;
-  choose: (selection: DocumentSelection, route?: Exclude<AppRoute, "shelf">) => void;
+  choose: (selection: DocumentSelection) => void;
   createChapterDirect: (volumeId?: string | null) => void;
   createEntryDirect: (kind: EntryKind, category?: string) => void;
   moveEntry: (item: Entry, nextKind: EntryKind, nextCategory: string) => Promise<boolean>;
@@ -106,8 +112,9 @@ type DirectoryProps = {
 
 export function DocumentDirectory({
   transfer,
-  bookId,
   route,
+  filter,
+  onFilterChange,
   data,
   selected,
   loaded,
@@ -129,14 +136,6 @@ export function DocumentDirectory({
   renderFolderMenuItems,
   renderVolumeMenuItems,
 }: DirectoryProps) {
-  const [chapterFilter, setChapterFilter] = useState("");
-  const [entryFilter, setEntryFilter] = useState("");
-  const [filterBookId, setFilterBookId] = useState(bookId);
-  if (filterBookId !== bookId) {
-    setFilterBookId(bookId);
-    setChapterFilter("");
-    setEntryFilter("");
-  }
   const [entrySort, setEntrySort] = useState<EntrySortMode>("order");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
@@ -211,7 +210,7 @@ export function DocumentDirectory({
         selected={isSelected}
         title={item.title}
         meta={`${item.word_count.toLocaleString("zh-CN")} 字${relTime ? ` · ${relTime}` : ""}`}
-        onActivate={() => choose({ kind: "chapter", id: item.id }, "chapters")}
+        onActivate={() => choose({ kind: "chapter", id: item.id })}
         leading={
           <span className="directory-drag-handle" aria-hidden="true">
             <GripVertical size={13} />
@@ -309,7 +308,7 @@ export function DocumentDirectory({
   function renderEntryDirectory(activeRoute: EntryRoute) {
     const cfg = entryForRoute(activeRoute);
     const kind = cfg.kind;
-    const q = entryFilter.trim().toLowerCase();
+    const q = filter.trim().toLowerCase();
     const kindFolders = data.folders.filter((f) => f.kind === kind);
     const kindEntries = data.entries.filter((e) => e.kind === kind);
 
@@ -341,8 +340,8 @@ export function DocumentDirectory({
     return (
       <>
         <DirectoryToolbar
-          searchValue={entryFilter}
-          onSearchChange={setEntryFilter}
+          searchValue={filter}
+          onSearchChange={onFilterChange}
           searchLabel={cfg.searchLabel}
           searchPlaceholder={cfg.searchPlaceholder}
           create={
@@ -506,12 +505,11 @@ export function DocumentDirectory({
   }
 
   if (isEntryRoute(route)) return renderEntryDirectory(route);
-  if (route !== "chapters") return null;
   return (
     <>
       <DirectoryToolbar
-        searchValue={chapterFilter}
-        onSearchChange={setChapterFilter}
+        searchValue={filter}
+        onSearchChange={onFilterChange}
         searchLabel="筛选章节"
         searchPlaceholder="筛选章节…"
         create={
@@ -567,7 +565,7 @@ export function DocumentDirectory({
       />
 
       {(() => {
-        const chapterQuery = chapterFilter.trim().toLowerCase();
+        const chapterQuery = filter.trim().toLowerCase();
         const uncategorizedChapters = data.chapters.filter(
           (item) =>
             item.volume_id === null &&

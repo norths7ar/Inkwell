@@ -177,14 +177,35 @@
   right: 2%;
   top: 2.5%;
   bottom: 2%;
-  animation: spread-chat 0.32s ease-out;
+  z-index: 3;
 }
-@keyframes spread-chat {
+.folded-chat {
+  position: absolute;
+  bottom: 2%;
+  right: 7%;
+  width: 13%;
+  min-width: 172px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 16px;
+  background: #fff9ec;
+  color: var(--ink);
+  box-shadow: 0 5px 14px #4322;
+  cursor: pointer;
+  animation: folded-arrive 350ms ease-out;
+}
+.folded-chat svg:last-child {
+  margin-left: auto;
+}
+.folded-chat:hover {
+  background: #fffdf7;
+}
+@keyframes folded-arrive {
   from {
-    clip-path: inset(-3% -5% -5% 60%);
-  }
-  to {
-    clip-path: inset(-3% -5% -5% -5%);
+    opacity: 0.6;
+    transform: translateY(4px);
   }
 }
 .workspace-shell:is([data-mode="review"], [data-mode="main"]) .workspace-document {

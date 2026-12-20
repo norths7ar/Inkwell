@@ -53,6 +53,7 @@ import {
 import { useBookData } from "./useBookData";
 import {
   documents,
+  type DocumentRoute,
   entryForRoute,
   entryKinds,
   isEntryRoute,
@@ -209,6 +210,7 @@ export function Workspace({
           ? chapters.some((c) => c.id === tab.id)
           : entries.some((e) => e.id === tab.id);
       if (initial) {
+        setReveal((value) => value + 1);
         const currentBookId = bookId;
         const savedSession = loadWorkspaceSession(bookId);
         const restored = savedSession ? reconcileWorkspaceSession(savedSession, exists) : null;
@@ -266,6 +268,18 @@ export function Workspace({
   const [selectedTrash, setSelectedTrash] = useState<Pick<TrashTarget, "kind" | "id"> | null>(null);
 
   const editing = route === "chapters" || isEntryRoute(route);
+  const atDesk = editing || route === "discussion";
+  const returnToDiscussion = useRef(false);
+  useLayoutEffect(() => {
+    if (atDesk) returnToDiscussion.current = route === "discussion";
+    else if (route === "shelf") returnToDiscussion.current = false;
+  }, [atDesk, route]);
+  const [browsing, setBrowsing] = useState<DocumentRoute | null>(null);
+  const [directoryFilter, setDirectoryFilter] = useState("");
+  const [reveal, setReveal] = useState(0);
+  const manuscriptRoute = selected ? targetRouteFor(selected) : editing ? route : "chapters";
+  const category = browsing ?? manuscriptRoute;
+  const section = route === "trash" ? route : category;
   const reviewing = route === "pending" && !settingsPage;
   const layout = useWorkspaceLayout({
     bookId,
@@ -289,7 +303,7 @@ export function Workspace({
     const doc = desk.docs.get(key);
     if (doc) choose(doc.selection);
   });
-  const [sessionSidebar, setSessionSidebar] = useState<HTMLDivElement | null>(null);
+
   const [focusPending, setFocusPending] = useState<string | null>(null);
   const excerptSeqRef = useRef(0);
   const [pendingExcerpt, setPendingExcerpt] = useState<{
@@ -383,6 +397,25 @@ export function Workspace({
     lastWorkspaceUrl.current = next;
   }, [bookId, loaded, route, selected, shortcut?.document, lastWorkspaceUrl]);
 
+  const locateDocument = useCallback(
+    (selection: Selection) => {
+      setBrowsing(null);
+      setDirectoryFilter("");
+      setReveal((value) => value + 1);
+      const doc =
+        selection.kind === "chapter"
+          ? data.chapters.find((item) => item.id === selection.id)
+          : data.entries.find((item) => item.id === selection.id);
+      if (!doc) return;
+      const group =
+        "volume_id" in doc
+          ? doc.volume_id && "volume:" + doc.volume_id
+          : doc.category.trim() && "folder:" + doc.kind + ":" + doc.category.trim();
+      if (group) setCollapsedGroups((cur) => (cur[group] ? { ...cur, [group]: false } : cur));
+    },
+    [data.chapters, data.entries],
+  );
+
   useEffect(() => {
     function restoreHistoryLocation(event: PopStateEvent) {
       if (revertingHistory.current) {
@@ -443,6 +476,7 @@ export function Workspace({
               (document.kind === "chapter"
                 ? data.chapters.some((item) => item.id === document.id)
                 : data.entries.some((item) => item.id === document.id));
+            if (exists && !sameDocument(selected, document)) locateDocument(document);
             setSelected(exists ? document : null);
             if (exists)
               setOpenTabs((tabs) =>
@@ -468,6 +502,8 @@ export function Workspace({
     onOpenBook,
     onRouteChange,
     onSearchOpenChange,
+    locateDocument,
+    selected,
     flushCurrentEditor,
     beforeNavigate,
     lastWorkspaceUrl,
@@ -517,35 +553,31 @@ export function Workspace({
       });
   }
 
-  function targetRouteFor(selection: Selection): BookRoute {
+  function targetRouteFor(selection: Selection): DocumentRoute {
     if (selection.kind === "chapter") return "chapters";
     const found = data.entries.find((item) => item.id === selection.id);
     return found ? routeForEntryKind(found.kind) : "notes";
   }
 
-  function activateDocument(selection: Selection, targetRoute: BookRoute) {
+  function activateDocument(selection: Selection, targetRoute: DocumentRoute) {
+    locateDocument(selection);
     setOpenTabs((prev) =>
       prev.some((tab) => sameDocument(tab, selection)) ? prev : [...prev, selection],
     );
     setAutoFocusTarget(null);
+    if (selected && !sameDocument(selected, selection)) desk.swapPinned(selection, selected);
     setSelected(selection);
     onRouteChange(targetRoute);
   }
 
-  function choose(selection: Selection, explicitRoute?: BookRoute, beforeActivate?: () => void) {
-    const targetRoute = explicitRoute ?? targetRouteFor(selection);
-    if (selected?.id === selection.id && selected.kind === selection.kind) {
+  function choose(selection: Selection, beforeActivate?: () => void) {
+    const activate = () => {
       setSearchTarget(null);
       beforeActivate?.();
-      onRouteChange(targetRoute);
-      return;
-    }
-    navigate(() => {
-      setSearchTarget(null);
-      beforeActivate?.();
-      if (selected) desk.swapPinned(selection, selected);
-      activateDocument(selection, targetRoute);
-    });
+      activateDocument(selection, targetRouteFor(selection));
+    };
+    if (sameDocument(selected, selection)) activate();
+    else navigate(activate);
   }
 
   async function openSearchResult(hit: SearchHit, destination: SearchDestination) {
@@ -615,57 +647,31 @@ export function Workspace({
         const next = remaining[Math.min(selectedIndex, remaining.length - 1)] ?? null;
         setAutoFocusTarget(null);
         setSelected(next);
-        if (next) onRouteChange(targetRouteFor(next));
+        if (next) {
+          locateDocument(next);
+          onRouteChange(targetRouteFor(next));
+        }
       }
     };
     navigate(apply);
   }
 
   function switchRoute(next: AppRoute) {
-    if (next === "shelf") {
-      navigate(() => onRouteChange("shelf"));
-      return;
-    }
-    if (!bookId) return;
-    if (next === "chapters") {
-      if (selected?.kind === "chapter") {
-        onRouteChange("chapters");
-        return;
-      }
-      const firstChapter =
-        data.chapters.find((c) => c.volume_id === null) ??
-        data.volumes.flatMap((v) => data.chapters.filter((c) => c.volume_id === v.id))[0] ??
-        data.chapters[0];
-      if (firstChapter) choose({ kind: "chapter", id: firstChapter.id }, "chapters");
-      else
-        navigate(() => {
-          setAutoFocusTarget(null);
-          setSelected(null);
-          onRouteChange("chapters");
-        });
-      return;
-    }
-    if (isEntryRoute(next)) {
-      const targetKind = entryForRoute(next).kind;
-      const currentEntry =
-        selected?.kind === "entry" ? data.entries.find((e) => e.id === selected.id) : undefined;
-      if (currentEntry && currentEntry.kind === targetKind) {
-        onRouteChange(next);
-        return;
-      }
-      const firstEntry =
-        data.entries.find((item) => item.kind === targetKind && !item.category.trim()) ??
-        data.entries.find((item) => item.kind === targetKind);
-      if (firstEntry) choose({ kind: "entry", id: firstEntry.id }, next);
-      else
-        navigate(() => {
-          setAutoFocusTarget(null);
-          setSelected(null);
-          onRouteChange(next);
-        });
-      return;
-    }
     navigate(() => onRouteChange(next));
+  }
+
+  function returnToDesk() {
+    switchRoute(returnToDiscussion.current ? "discussion" : manuscriptRoute);
+  }
+
+  function browse(next: DocumentRoute | "trash") {
+    if (next === "trash") {
+      switchRoute("trash");
+      return;
+    }
+    setDirectoryFilter("");
+    setBrowsing(next);
+    if (route === "trash") returnToDesk();
   }
 
   async function mutate(action: () => Promise<unknown>) {
@@ -997,13 +1003,14 @@ export function Workspace({
       (doc.kind === "chapter" ? data.chapters : data.entries).some((d) => d.id === doc.id)
     ) {
       setOpenTabs((prev) => (prev.some((d) => sameDocument(d, doc)) ? prev : [...prev, doc]));
+      locateDocument(doc);
       setSelected(doc);
     } else if (doc) {
       setError("这篇文档已不在当前作品中，请从索引选择其他文档。");
       setSelected(null);
     }
     onShortcutHandled?.();
-  }, [shortcut, onShortcutHandled, loaded, data.chapters, data.entries]);
+  }, [shortcut, onShortcutHandled, loaded, data.chapters, data.entries, locateDocument]);
   const chapter =
     selected?.kind === "chapter"
       ? data.chapters.find((item) => item.id === selected.id)
@@ -1418,7 +1425,7 @@ export function Workspace({
   );
 
   const currentDocument: ChatDocument | null = useMemo(() => {
-    if (!editing || !selected) return null;
+    if (!atDesk || !selected) return null;
     if (selected.kind === "chapter") {
       const ch = data.chapters.find((item) => item.id === selected.id);
       if (!ch) return null;
@@ -1438,7 +1445,7 @@ export function Workspace({
       label: entryKindLabel(en.kind),
       visibility: en.visibility,
     };
-  }, [editing, selected, data.chapters, data.entries]);
+  }, [atDesk, selected, data.chapters, data.entries]);
 
   const notice = (
     <>
@@ -1460,10 +1467,7 @@ export function Workspace({
             settingsPage || reviewing || route === "trash"
               ? {
                   label: "返回写作桌",
-                  run: () =>
-                    settingsPage
-                      ? onRouteChange(route)
-                      : switchRoute(selected ? targetRouteFor(selected) : "chapters"),
+                  run: () => (settingsPage ? onRouteChange(route) : returnToDesk()),
                 }
               : undefined
           }
@@ -1478,10 +1482,10 @@ export function Workspace({
                     <span className="desk-count">{data.changes.length}</span>
                   )}
                 </button>
-                {(editing || route === "discussion") && (
+                {atDesk && (
                   <DeskSwitches layout={layout} reference={desk.open} toggle={desk.toggle} />
                 )}
-                {editing && <TypeMenu />}
+                {layout.mode === "editing" && <TypeMenu />}
               </>
             )
           }
@@ -1512,7 +1516,7 @@ export function Workspace({
         ready={loaded || !!loadError}
         rail={
           route !== "shelf" && (
-            <ActivityRail route={route} trashCount={trashTotalCount} onRouteChange={switchRoute} />
+            <ActivityRail route={section} trashCount={trashTotalCount} onRouteChange={browse} />
           )
         }
         directory={
@@ -1528,39 +1532,38 @@ export function Workspace({
                 全书搜索<small>Ctrl K</small>
               </button>
             }
-            section={layout.sidebarClosed ? null : route}
+            section={section}
+            filtered={Boolean((route === "trash" ? trashFilter : directoryFilter).trim())}
+            reveal={reveal}
           >
-            <DocumentDirectory
-              transfer={transfer}
-              bookId={bookId}
-              route={route}
-              data={data}
-              selected={selected}
-              loaded={loaded}
-              busy={busy}
-              collapsedGroups={collapsedGroups}
-              setCollapsedGroups={setCollapsedGroups}
-              setGroupForm={setGroupForm}
-              setDirMenu={setDirMenu}
-              choose={choose}
-              onReference={desk.pin}
-              createChapterDirect={createChapterDirect}
-              createEntryDirect={createEntryDirect}
-              moveEntry={moveEntry}
-              moveChapterToVolume={moveChapterToVolume}
-              dropEntryOnEntry={dropEntryOnEntry}
-              toggleEntryVisibility={toggleEntryVisibility}
-              renderChapterMenuItems={renderChapterMenuItems}
-              renderEntryMenuItems={renderEntryMenuItems}
-              renderFolderMenuItems={renderFolderMenuItems}
-              renderVolumeMenuItems={renderVolumeMenuItems}
-            />
-            <div
-              ref={setSessionSidebar}
-              hidden={route !== "discussion"}
-              className="session-sidebar-target"
-            />
-
+            {route !== "trash" && (
+              <DocumentDirectory
+                transfer={transfer}
+                route={category}
+                filter={directoryFilter}
+                onFilterChange={setDirectoryFilter}
+                data={data}
+                selected={selected}
+                loaded={loaded}
+                busy={busy}
+                collapsedGroups={collapsedGroups}
+                setCollapsedGroups={setCollapsedGroups}
+                setGroupForm={setGroupForm}
+                setDirMenu={setDirMenu}
+                choose={choose}
+                onReference={desk.pin}
+                createChapterDirect={createChapterDirect}
+                createEntryDirect={createEntryDirect}
+                moveEntry={moveEntry}
+                moveChapterToVolume={moveChapterToVolume}
+                dropEntryOnEntry={dropEntryOnEntry}
+                toggleEntryVisibility={toggleEntryVisibility}
+                renderChapterMenuItems={renderChapterMenuItems}
+                renderEntryMenuItems={renderEntryMenuItems}
+                renderFolderMenuItems={renderFolderMenuItems}
+                renderVolumeMenuItems={renderVolumeMenuItems}
+              />
+            )}
             {route === "trash" && (
               <>
                 <DirectoryToolbar
@@ -1630,7 +1633,7 @@ export function Workspace({
             {layout.mode !== "discussion" && !reviewing && notice}
             {settingsPage}
 
-            {editing && !settingsPage && (
+            {atDesk && !settingsPage && (
               <div className="document-content" {...manuscriptDrop}>
                 {loaded && documentValue && selected && bookId ? (
                   <>
@@ -1685,7 +1688,7 @@ export function Workspace({
                             onDropFromHand={(key, beforeKey) => {
                               const doc = desk.docs.get(key);
                               if (doc)
-                                choose(doc.selection, undefined, () =>
+                                choose(doc.selection, () =>
                                   reorderTab(key, beforeKey, doc.selection),
                                 );
                             }}
@@ -1747,7 +1750,7 @@ export function Workspace({
                             }
                       }
                       ref={editor}
-                      active={editing}
+                      active={layout.mode === "editing"}
                       autoFocusTitle={
                         autoFocusTarget?.kind === selected.kind &&
                         autoFocusTarget.id === selected.id
@@ -1811,26 +1814,18 @@ export function Workspace({
                   </>
                 ) : (
                   <>
-                    <EmptyState
-                      title={
-                        loaded
-                          ? isEntryRoute(route)
-                            ? entryForRoute(route).emptyTitle
-                            : "暂无章节"
-                          : "正在载入"
-                      }
-                    >
+                    <EmptyState title={loaded ? "从索引选择文档" : "正在载入"}>
                       {loaded && (
                         <Button
                           onClick={() =>
-                            isEntryRoute(route)
-                              ? createEntryDirect(entryForRoute(route).kind, "")
+                            isEntryRoute(category)
+                              ? createEntryDirect(entryForRoute(category).kind, "")
                               : createChapterDirect(null)
                           }
                         >
                           <Plus size={14} />
-                          {isEntryRoute(route)
-                            ? `新建${entryForRoute(route).itemLabel}`
+                          {isEntryRoute(category)
+                            ? `新建${entryForRoute(category).itemLabel}`
                             : "新建章节"}
                         </Button>
                       )}
@@ -1923,10 +1918,13 @@ export function Workspace({
             <>
               {layout.mode === "discussion" && notice}
               <ChatPanel
-                visible={layout.chatVisible}
+                visible={layout.chatVisible || !!shortcut?.sessionId}
                 key={bookId}
                 requestedSession={shortcut?.sessionId}
-                onSessionOpened={onShortcutHandled}
+                onSessionOpened={() => {
+                  if (layout.solo) layout.setFocused(false);
+                  onShortcutHandled?.();
+                }}
                 bookId={bookId}
                 chapters={data.chapters}
                 entries={data.entries}
@@ -1939,7 +1937,7 @@ export function Workspace({
                 expanded={route === "discussion"}
                 onExpand={() => {
                   if (route === "discussion") {
-                    switchRoute(selected ? targetRouteFor(selected) : "chapters");
+                    switchRoute(manuscriptRoute);
                   } else switchRoute("discussion");
                 }}
                 onCollapse={
@@ -1949,7 +1947,6 @@ export function Workspace({
                         setCompanionOpen(false);
                       }
                 }
-                sidebarTarget={sessionSidebar}
                 onPending={(id) => {
                   setFocusPending(id);
                   navigate(() => onRouteChange("pending"));
@@ -1978,7 +1975,7 @@ export function Workspace({
                 }
                 onOpenTarget={(change) => {
                   if (change.target_id)
-                    choose({ kind: change.target_type, id: change.target_id }, undefined, () =>
+                    choose({ kind: change.target_type, id: change.target_id }, () =>
                       setReviewReturn(true),
                     );
                 }}

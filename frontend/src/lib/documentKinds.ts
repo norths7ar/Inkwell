@@ -28,6 +28,7 @@ export const documents = {
   note: category("note", "notes", "笔记", NotebookPen),
 };
 export const entryKinds = Object.values(documents).filter((item) => item.kind !== "chapter");
+export type DocumentRoute = (typeof documents)[keyof typeof documents]["route"];
 export type EntryRoute = (typeof entryKinds)[number]["route"];
 export function isEntryRoute(route: AppRoute): route is EntryRoute {
   return entryKinds.some((item) => item.route === route);

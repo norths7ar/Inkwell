@@ -1,6 +1,6 @@
 import { Trash2 } from "lucide-react";
-import { documents } from "../../lib/documentKinds";
-import type { AppRoute } from "../../lib/workspaceSession";
+import { documents, type DocumentRoute } from "../../lib/documentKinds";
+type Section = DocumentRoute | "trash";
 const categories = [
   ...Object.values(documents).map(({ route, label, icon }) => [route, label, icon] as const),
   ["trash", "回收站", Trash2],
@@ -10,9 +10,9 @@ export function ActivityRail({
   trashCount,
   onRouteChange,
 }: {
-  route: AppRoute;
+  route: Section;
   trashCount: number;
-  onRouteChange: (route: AppRoute) => void;
+  onRouteChange: (route: Section) => void;
 }) {
   return (
     <nav className="activity-region" aria-label="作品导航">

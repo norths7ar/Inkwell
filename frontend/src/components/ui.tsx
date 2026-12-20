@@ -354,11 +354,13 @@ export function MenuSub({
   );
 }
 export function MenuItem({
+  label,
   children,
   onSelect,
   disabled = false,
   danger = false,
 }: {
+  label?: string;
   children: ReactNode;
   onSelect: () => void;
   disabled?: boolean;
@@ -366,6 +368,8 @@ export function MenuItem({
 }) {
   return (
     <MenuPrimitive.Item
+      aria-label={label}
+      title={label}
       className={`menu-item ${danger ? "menu-item-danger" : ""}`}
       onSelect={onSelect}
       disabled={disabled}
