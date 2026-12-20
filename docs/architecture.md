@@ -84,7 +84,7 @@ uv run python -m service stop --json
 
 `status` 默认输出 JSON（`schema_version: 1`），包含服务名、运行状态、PID、端口和数据目录。变更命令使用 `--json` 时还返回 `action` 和 `ok`。进程记录位于数据目录的 `runtime/inkwell.instance.json`，日志位于 `logs/`。开发时也可用 `uv run python -m backend serve` 前台运行，由 Ctrl+C 退出。前台进程不受管理器控制，不能与后台实例共用运行中的数据库。
 
-应用在 FastAPI lifespan 中初始化 SQLite、处理上次中断的运行、清理过期建议并启动定时清理任务，然后才标记就绪。`GET /health` 就绪时返回 200，未就绪时返回 503，不查询数据库或模型。管理器通过 Windows 命名事件请求退出，`before_stop` 先撤销就绪状态并结束 SSE，避免长连接阻塞关停。随后 lifespan 取消并等待运行中的任务，保留等待作者回答的提问，关闭模型客户端，执行 WAL 检查点并关闭数据库。
+应用在 FastAPI lifespan 中初始化 SQLite、处理上次中断的运行，然后才标记就绪。`GET /health` 就绪时返回 200，未就绪时返回 503，不查询数据库或模型。管理器通过 Windows 命名事件请求退出，`before_stop` 先撤销就绪状态并结束 SSE，避免长连接阻塞关停。随后 lifespan 取消并等待运行中的任务，保留等待作者回答的提问，关闭模型客户端，执行 WAL 检查点并关闭数据库。
 
 开发前端时，在 `frontend/` 运行 `pnpm dev`，后端使用默认端口 `18082`。依赖与工具版本以 `pyproject.toml`、`frontend/package.json` 和各自锁文件为准。
 

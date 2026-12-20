@@ -117,7 +117,6 @@ class TrashPayload(BaseModel):
     chapters: list[Chapter]
     entries: list[Entry]
     rejected_changes: list[PendingChange]
-    rejected_retention_days: int = changes.REJECTED_RETENTION_DAYS
 
 
 class BatchChangesInput(Input):
@@ -486,8 +485,8 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 else content.get_entry(runtime.conn, target_id)
             )
             if not changes.delete_document(runtime.conn, item, empty_only=empty_only):
-                raise HTTPException(409, "文档有内容或历史记录，请确认移入回收站。")
-        changed(item.book_id, kind.value, item.id)
+                raise HTTPException(409, "文档有内容、历史记录或建议，请确认移入回收站。")
+        changed(item.book_id, "trash", item.id)
         return Response(status_code=204)
 
     @router.get("/books/{book_id}/entries")
@@ -637,41 +636,46 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 )
             publish_pending(runtime, reopened)
             return reopened
-        if body.target_type == TargetType.CHAPTER:
-            existing = required(
-                content.get_chapter(runtime.conn, body.target_id, include_deleted=True)
-            )
-            if existing.book_id != book_id or existing.deleted_at is None:
-                raise HTTPException(404, "Deleted chapter not found")
-            restored: Chapter | Entry = content.restore_chapter(runtime.conn, body.target_id)
-        else:
-            existing_entry = required(
-                content.get_entry(runtime.conn, body.target_id, include_deleted=True)
-            )
-            if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
-                raise HTTPException(404, "Deleted entry not found")
-            restored = content.restore_entry(runtime.conn, body.target_id)
-        changed(book_id, body.target_type, body.target_id)
+        with ensure_transaction(runtime.conn, immediate=True):
+            if body.target_type == TargetType.CHAPTER:
+                existing = required(
+                    content.get_chapter(runtime.conn, body.target_id, include_deleted=True)
+                )
+                if existing.book_id != book_id or existing.deleted_at is None:
+                    raise HTTPException(404, "Deleted chapter not found")
+                restored: Chapter | Entry = content.restore_chapter(runtime.conn, body.target_id)
+            else:
+                existing_entry = required(
+                    content.get_entry(runtime.conn, body.target_id, include_deleted=True)
+                )
+                if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
+                    raise HTTPException(404, "Deleted entry not found")
+                restored = content.restore_entry(runtime.conn, body.target_id)
+            changes.resolve_document_suggestion(runtime.conn, restored)
+        changed(book_id, "trash", body.target_id)
         return restored
 
     @router.delete("/books/{book_id}/trash/{target_type}/{target_id}", status_code=204)
     async def purge_trash_item(book_id: str, target_type: TrashKind, target_id: str) -> Response:
         required(content.get_book(runtime.conn, book_id))
-        if target_type == "suggestion":
-            if not changes.purge_rejected_changes(runtime.conn, book_id, change_id=target_id):
-                raise HTTPException(404, "Rejected suggestion not found")
-        elif target_type == TargetType.CHAPTER:
-            existing = required(content.get_chapter(runtime.conn, target_id, include_deleted=True))
-            if existing.book_id != book_id or existing.deleted_at is None:
-                raise HTTPException(404, "Deleted chapter not found")
-            content.delete_chapter(runtime.conn, target_id, permanent=True)
-        else:
-            existing_entry = required(
-                content.get_entry(runtime.conn, target_id, include_deleted=True)
-            )
-            if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
-                raise HTTPException(404, "Deleted entry not found")
-            content.delete_entry(runtime.conn, target_id, permanent=True)
+        with ensure_transaction(runtime.conn, immediate=True):
+            if target_type == "suggestion":
+                if not changes.purge_rejected_changes(runtime.conn, book_id, change_id=target_id):
+                    raise HTTPException(404, "Rejected suggestion not found")
+            elif target_type == TargetType.CHAPTER:
+                existing = required(
+                    content.get_chapter(runtime.conn, target_id, include_deleted=True)
+                )
+                if existing.book_id != book_id or existing.deleted_at is None:
+                    raise HTTPException(404, "Deleted chapter not found")
+                content.delete_chapter(runtime.conn, target_id, permanent=True)
+            else:
+                existing_entry = required(
+                    content.get_entry(runtime.conn, target_id, include_deleted=True)
+                )
+                if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
+                    raise HTTPException(404, "Deleted entry not found")
+                content.delete_entry(runtime.conn, target_id, permanent=True)
         changed(book_id, "trash", target_id)
         return Response(status_code=204)
 
@@ -708,7 +712,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/pending-changes/{change_id}")
     async def pending_change(change_id: str) -> PendingChange:
-        item = required(changes.get_pending_change(runtime.conn, change_id))
+        item = required(changes.get_pending_change(runtime.conn, change_id, include_paused=False))
         return changes.with_preview(runtime.conn, item)
 
     def batch_changes(book_id: str, body: BatchChangesInput, *, apply: bool) -> BatchChangesResult:

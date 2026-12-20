@@ -351,11 +351,9 @@ describe("工作区会话", () => {
             chapters: [],
             entries: [],
             rejected_changes: [change],
-            rejected_retention_days: 30,
           }),
         ),
       );
-      expect(await screen.findByText(/拒绝 30 天后自动删除/)).toBeInTheDocument();
       expect(screen.getByLabelText("待采用版本")).toHaveTextContent(change.after_content);
       expect(await screen.findByRole("button", { name: "重新放回待审" })).toBeEnabled();
       expect(screen.queryByRole("button", { name: "应用变更" })).not.toBeInTheDocument();

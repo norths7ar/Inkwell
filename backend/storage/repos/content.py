@@ -40,6 +40,22 @@ class Unset(Enum):
 UNSET = Unset.VALUE
 
 
+# A targetless creation or an existing, non-trashed document can be reviewed.
+LIVE_PROPOSAL_TARGET_SQL = """
+    ((pending_changes.action = 'create' AND pending_changes.target_id IS NULL)
+     OR (pending_changes.target_type = 'chapter' AND EXISTS (
+         SELECT 1 FROM chapters
+         WHERE id = pending_changes.target_id AND book_id = pending_changes.book_id
+           AND deleted_at IS NULL
+     ))
+     OR (pending_changes.target_type = 'entry' AND EXISTS (
+         SELECT 1 FROM entries
+         WHERE id = pending_changes.target_id AND book_id = pending_changes.book_id
+           AND deleted_at IS NULL
+     )))
+"""
+
+
 def count_words(text: str) -> int:
     """Count non-whitespace characters for consistent CJK/Latin length tracking."""
     return sum(1 for char in text if not char.isspace())
@@ -282,7 +298,10 @@ def book_activity(conn: sqlite3.Connection, book_id: str) -> BookActivity:
         (book_id,),
     ).fetchone()
     pending = conn.execute(
-        "SELECT COUNT(*) FROM pending_changes WHERE book_id = ? AND status = 'pending'",
+        f"""
+        SELECT COUNT(*) FROM pending_changes
+        WHERE book_id = ? AND status = 'pending' AND {LIVE_PROPOSAL_TARGET_SQL}
+        """,
         (book_id,),
     ).fetchone()[0]
     return BookActivity(
@@ -632,6 +651,7 @@ def delete_chapter(conn: sqlite3.Connection, chapter_id: str, *, permanent: bool
     with ensure_transaction(conn):
         delete_fts(conn, target_type=TargetType.CHAPTER, target_id=chapter_id)
         if permanent:
+            _purge_document_proposals(conn, TargetType.CHAPTER, chapter_id)
             cursor = conn.execute("DELETE FROM chapters WHERE id = ?", (chapter_id,))
         else:
             now = utc_now()
@@ -831,6 +851,7 @@ def delete_entry(conn: sqlite3.Connection, entry_id: str, *, permanent: bool = F
     with ensure_transaction(conn):
         delete_fts(conn, target_type=TargetType.ENTRY, target_id=entry_id)
         if permanent:
+            _purge_document_proposals(conn, TargetType.ENTRY, entry_id)
             cursor = conn.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
         else:
             now = utc_now()
@@ -852,8 +873,36 @@ def restore_entry(conn: sqlite3.Connection, entry_id: str) -> Entry:
     return update_entry(conn, entry_id, deleted_at=None)
 
 
+def _purge_document_proposals(
+    conn: sqlite3.Connection, target_type: TargetType, target_id: str
+) -> None:
+    table = "chapters" if target_type == TargetType.CHAPTER else "entries"
+    conn.execute(
+        f"""
+        DELETE FROM pending_changes
+        WHERE status = 'pending' AND target_type = ? AND target_id = ?
+          AND book_id = (SELECT book_id FROM {table} WHERE id = ?)
+        """,
+        (target_type.value, target_id, target_id),
+    )
+
+
 def empty_trash(conn: sqlite3.Connection, book_id: str) -> int:
     with ensure_transaction(conn):
+        conn.execute(
+            """
+            DELETE FROM pending_changes
+            WHERE book_id = :book AND status = 'pending' AND (
+                (target_type = 'chapter' AND target_id IN (
+                    SELECT id FROM chapters WHERE book_id = :book AND deleted_at IS NOT NULL
+                ))
+                OR (target_type = 'entry' AND target_id IN (
+                    SELECT id FROM entries WHERE book_id = :book AND deleted_at IS NOT NULL
+                ))
+            )
+            """,
+            {"book": book_id},
+        )
         chapters_cursor = conn.execute(
             "DELETE FROM chapters WHERE book_id = ? AND deleted_at IS NOT NULL",
             (book_id,),

@@ -227,6 +227,75 @@ async def test_author_reconsiders_deletion_after_revising_the_entry() -> None:
 
 
 @pytest.mark.anyio
+async def test_recover_draft_and_author_edits_after_two_deletion_decisions() -> None:
+    async with workspace() as (_, client, _):
+        book = identifier(await client.post("/api/books", json={"title": "书"}))
+        base = f"/api/books/{book}"
+        entry = obj(
+            await client.post(
+                f"{base}/entries",
+                json={"title": "渡口", "content": "旧灯\n过江", "category": "地点"},
+            )
+        )
+        target = f"/api/entries/{entry['id']}"
+        inbox = f"{base}/pending-changes"
+        change_id = identifier(
+            await client.post(
+                inbox,
+                json={
+                    "source": "Codex",
+                    "target_type": "entry",
+                    "target_id": entry["id"],
+                    "expected_revision": entry["revision_token"],
+                    "action": "update",
+                    "content": "纸灯\n过江",
+                    "title": "渡船",
+                },
+            )
+        )
+        url = f"/api/pending-changes/{change_id}"
+        detail = (await client.get(url)).raise_for_status().json()
+        (
+            await client.patch(
+                url,
+                json={
+                    "expected_revision": detail["revision_token"],
+                    "title": "北江渡口",
+                },
+            )
+        ).raise_for_status()
+        deletion = obj(
+            await client.patch(
+                url, json={**await review_versions(client, change_id), "action": "delete"}
+            )
+        )
+        assert deletion["has_previous_draft"] and "纸灯" not in str(deletion)
+        (await client.patch(target, json={"content": "旧灯\n乘船过江"})).raise_for_status()
+        (await client.delete(target)).raise_for_status()
+        assert (await client.get(inbox, params={"status": "pending"})).json() == []
+        (
+            await client.post(
+                f"{base}/trash/restore", json={"target_type": "entry", "target_id": entry["id"]}
+            )
+        ).raise_for_status()
+        saved = await review_versions(client, change_id)
+        restored = obj(
+            await client.patch(url, json={**saved, "action": "update", "restore_draft": True})
+        )
+        assert restored["id"] == change_id and restored["after_content"] == "纸灯\n过江"
+        assert (await client.post(f"{url}/apply", json=saved)).status_code == 409
+        (
+            await client.post(f"{url}/apply", json=await review_versions(client, change_id))
+        ).raise_for_status()
+        current = obj(await client.get(target))
+        assert (current["content"], current["category"], current["title"]) == (
+            "纸灯\n乘船过江",
+            "地点",
+            "北江渡口",
+        )
+
+
+@pytest.mark.anyio
 async def test_author_continues_writing_while_reviewing_a_chapter() -> None:
     async with workspace() as (_, client, _):
         book = identifier(await client.post("/api/books", json={"title": "书"}))

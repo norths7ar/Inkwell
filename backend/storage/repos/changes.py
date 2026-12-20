@@ -32,6 +32,7 @@ from backend.storage.models import (
     validate_entry_meta,
 )
 from backend.storage.repos.content import (
+    LIVE_PROPOSAL_TARGET_SQL,
     UNSET,
     create_chapter,
     create_entry,
@@ -44,7 +45,7 @@ from backend.storage.repos.content import (
     update_entry,
 )
 
-REJECTED_RETENTION_DAYS = 30
+_VISIBLE_PROPOSAL_SQL = f"(status != 'pending' OR {LIVE_PROPOSAL_TARGET_SQL})"
 _SNAPSHOT_FIELDS = TypeAdapter(dict[str, JsonValue])
 _AUTOSAVE_REVISION_INTERVAL = timedelta(minutes=5)
 _FIELD_LABELS = {
@@ -228,11 +229,14 @@ def delete_document(
 ) -> bool:
     """Discard unused placeholders, otherwise preserve the document for recovery."""
     with ensure_transaction(conn, immediate=True):
-        permanent = _is_empty_placeholder(conn, item)
+        target_type = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
+        permanent = (
+            _is_empty_placeholder(conn, item)
+            and _pending_for_document(conn, item.book_id, target_type, item.id) is None
+        )
         if empty_only and not permanent:
             return False
         if permanent:
-            target_type = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
             conn.execute(
                 "DELETE FROM revisions WHERE book_id = ? AND target_type = ? AND target_id = ?",
                 (item.book_id, target_type.value, item.id),
@@ -576,8 +580,11 @@ def create_pending_change(
     return change
 
 
-def get_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange | None:
-    row = conn.execute("SELECT * FROM pending_changes WHERE id = ?", (change_id,)).fetchone()
+def get_pending_change(
+    conn: sqlite3.Connection, change_id: str, *, include_paused: bool = True
+) -> PendingChange | None:
+    where_sql = "id = ?" if include_paused else f"id = ? AND {_VISIBLE_PROPOSAL_SQL}"
+    row = conn.execute(f"SELECT * FROM pending_changes WHERE {where_sql}", (change_id,)).fetchone()
     return _pending_change_from_row(row) if row is not None else None
 
 
@@ -602,20 +609,16 @@ def list_pending_changes(
     *,
     status: PendingStatus | None = None,
 ) -> list[PendingChange]:
-    if status is None:
-        rows = conn.execute(
-            "SELECT * FROM pending_changes WHERE book_id = ? ORDER BY created_at DESC, id DESC",
-            (book_id,),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            """
-            SELECT * FROM pending_changes
-            WHERE book_id = ? AND status = ?
-            ORDER BY created_at DESC, id DESC
-            """,
-            (book_id, status.value),
-        ).fetchall()
+    clauses = ["book_id = ?", _VISIBLE_PROPOSAL_SQL]
+    params = [book_id]
+    if status is not None:
+        clauses.append("status = ?")
+        params.append(status.value)
+    where_sql = " AND ".join(clauses)
+    rows = conn.execute(
+        f"SELECT * FROM pending_changes WHERE {where_sql} ORDER BY created_at DESC, id DESC",
+        params,
+    ).fetchall()
     return [_pending_change_from_row(row) for row in rows]
 
 
@@ -623,9 +626,9 @@ def list_session_pending_summaries(
     conn: sqlite3.Connection, book_id: str, session_id: str
 ) -> list[PendingChangeSummary]:
     rows = conn.execute(
-        """
+        f"""
         SELECT id, title, status, run_id FROM pending_changes
-        WHERE book_id = ? AND session_id = ?
+        WHERE book_id = ? AND session_id = ? AND {_VISIBLE_PROPOSAL_SQL}
         ORDER BY created_at DESC, id DESC
         """,
         (book_id, session_id),
@@ -686,21 +689,6 @@ def purge_rejected_changes(
             """,
             (book_id, change_id, change_id),
         ).rowcount
-
-
-def purge_expired_rejections(conn: sqlite3.Connection) -> set[str]:
-    """Expire suggestions from their latest rejection and report affected books."""
-    cutoff = datetime.fromisoformat(utc_now()) - timedelta(days=REJECTED_RETENTION_DAYS)
-    with ensure_transaction(conn):
-        rows = conn.execute(
-            """
-            DELETE FROM pending_changes
-            WHERE status = 'rejected' AND resolved_at <= ?
-            RETURNING book_id
-            """,
-            (cutoff.isoformat(),),
-        )
-        return {str(row[0]) for row in rows}
 
 
 def reopen_pending_change(

@@ -1993,7 +1993,6 @@ export function Workspace({
                       key={activeTrashItem.id}
                       change={activeTrashItem.change}
                       volumes={data.volumes}
-                      rejectedRetentionDays={trash.rejected_retention_days}
                     />
                   </section>
                 ) : activeTrashItem ? (
@@ -2012,7 +2011,7 @@ export function Workspace({
                 ) : (
                   <EmptyState title={trashEmptyTitle}>
                     {!trashFilter.trim() &&
-                      `删除的章节和设定可在这里还原。已拒绝建议保留 ${trash.rejected_retention_days} 天。`}
+                      "删除的章节和设定可在这里还原，已拒绝的建议可放回审阅。"}
                   </EmptyState>
                 )}
               </div>
@@ -2251,7 +2250,7 @@ export function Workspace({
           title={trashConfirm === "empty" ? "清空回收站" : "彻底删除"}
           description={
             trashConfirm === "empty"
-              ? `确定永久清除回收站中的全部 ${trashTotalCount} 个项目吗？此操作无法撤销。`
+              ? "确定永久清除回收站中的所有文档和已拒绝的建议吗？此操作无法撤销。"
               : `确定永久删除「${trashConfirm?.title ?? ""}」吗？此操作无法撤销。`
           }
         >

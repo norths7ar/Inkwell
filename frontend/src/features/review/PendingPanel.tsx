@@ -44,11 +44,9 @@ function actionLabel(action: PendingChange["action"]) {
 export function SuggestionPreview({
   change,
   volumes,
-  rejectedRetentionDays,
 }: {
   change: PendingChange;
   volumes: Volume[];
-  rejectedRetentionDays?: number;
 }) {
   return (
     <>
@@ -56,13 +54,6 @@ export function SuggestionPreview({
         <span className="pending-meta-item">
           操作 <strong>{actionLabel(change.action)}</strong>
         </span>
-        {rejectedRetentionDays !== undefined && (
-          <span>
-            {change.resolved_at &&
-              `拒绝于 ${new Date(change.resolved_at).toLocaleString("zh-CN")} · `}
-            拒绝 {rejectedRetentionDays} 天后自动删除
-          </span>
-        )}
         {change.created_at && (
           <span className="pending-meta-item">
             创建时间 <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
