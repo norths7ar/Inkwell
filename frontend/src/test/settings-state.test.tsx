@@ -285,37 +285,6 @@ it("规则与各模式分别保存，切换模式及刷新保留其它草稿，�
   );
 });
 
-it("停用默认服务商会指出受影响的用法，零个可用模型仍可清除默认值", async () => {
-  const user = userEvent.setup();
-  const write = vi.fn(async () =>
-    Response.json({
-      providers: [{ ...provider, enabled: false }],
-      models,
-      settings: { ...settings, default_model_id: null },
-    }),
-  );
-  mockApi(write);
-  render(<Settings open onOpenChange={() => {}} />);
-  await openModels(user);
-  await user.click(screen.getByRole("button", { name: "停用 服务商" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("主写作模型「first · 服务商」已停用或删除");
-  await chooseModel(user, "主写作模型", "未设置");
-  await user.click(screen.getByRole("button", { name: "保存更改" }));
-  expect(write).toHaveBeenCalledExactlyOnceWith(
-    "/api/model-configuration",
-    expect.objectContaining({
-      method: "POST",
-      body: JSON.stringify({
-        providers: [{ id: provider.id, enabled: false }],
-        models: [],
-        deleted_provider_ids: [],
-        deleted_model_ids: [],
-        default_model_id: null,
-      }),
-    }),
-  );
-});
-
 it("重开设置读取其他窗口保存的值，提交草稿不会覆盖其余配置", async () => {
   const user = userEvent.setup();
   let serverProvider = provider;

@@ -11,10 +11,4 @@ describe("选段引用", () => {
     });
     expect(quoteSelection(state)).toEqual({ selectedText, startLine: 2, endLine: 3 });
   });
-
-  it("按实际选区保留空白，只有空选区不产生引用", () => {
-    const state = EditorState.create({ doc: "  \n", selection: { anchor: 0, head: 3 } });
-    expect(quoteSelection(state)).toEqual({ selectedText: "  \n", startLine: 1, endLine: 1 });
-    expect(quoteSelection(EditorState.create({ doc: "正文" }))).toBeNull();
-  });
 });

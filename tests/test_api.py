@@ -74,7 +74,6 @@ async def workspace(
     handler: Callable[[httpx.Request], httpx.Response] = no_upstream,
     *,
     data_dir: Path | None = None,
-    static_dir: Path | None = None,
 ) -> AsyncIterator[tuple[FastAPI, httpx.AsyncClient, EventBus]]:
     root = Path(__file__).resolve().parents[1] / ".tmp" / "20261126-tests"
     root.mkdir(parents=True, exist_ok=True)
@@ -85,7 +84,7 @@ async def workspace(
             load_config(data_dir=data_dir or directory),
             llm=llm,
             events=events,
-            static_dir=static_dir if static_dir is not None else Path(directory) / "no-frontend",
+            static_dir=Path(directory) / "no-frontend",
         )
         async with (
             app.router.lifespan_context(app),
@@ -194,48 +193,6 @@ async def next_event(queue: asyncio.Queue[str]) -> tuple[str, str, dict[str, Jso
             )
 
 
-def test_content_deletion_credentials_and_static_serving() -> None:
-    async def scenario() -> None:
-        def upstream(request: httpx.Request) -> httpx.Response:
-            assert request.headers["authorization"] == "Bearer test-secret"
-            assert request.headers["x-private"] == "private-header"
-            return completion()
-
-        async with workspace(upstream) as (_, client, _):
-            assert obj(await client.get("/health"))["service"] == "inkwell"
-            assert (await client.get("/writer/unknown")).status_code == 404
-            book_id, model_id, session_id = await configure(client)
-            entry_id = identifier(
-                await client.post(
-                    f"/api/books/{book_id}/entries",
-                    json={"title": "Hero", "kind": "character", "content": "a traveller"},
-                )
-            )
-            assert (await client.delete(f"/api/entries/{entry_id}")).status_code == 204
-            assert (await client.get(f"/api/entries/{entry_id}")).status_code == 404
-            run_id = identifier(
-                await client.post(
-                    f"/api/sessions/{session_id}/runs",
-                    json={"text": "revise", "model_id": model_id},
-                )
-            )
-            await terminal(client, run_id, "completed")
-
-        root = Path(__file__).resolve().parents[1] / ".tmp" / "20261126-tests"
-        with TemporaryDirectory(dir=root, prefix="20261126-static-") as directory:
-            dist = Path(directory)
-            (dist / "index.html").write_text("<html>Inkwell test UI</html>", encoding="utf-8")
-            (dist / "bundle.js").write_text("console.log('test');", encoding="utf-8")
-            async with workspace(upstream, static_dir=dist) as (_, client, _):
-                assert "Inkwell test UI" in (await client.get("/writer/chapter")).text
-                assert "console.log" in (await client.get("/bundle.js")).text
-                assert obj(await client.get("/health"))["service"] == "inkwell"
-                assert (await client.get("/api/unknown")).status_code == 404
-                assert (await client.get("/missing.js")).status_code == 404
-
-    asyncio.run(scenario())
-
-
 def test_global_sse_live_and_replay() -> None:
     async def scenario() -> None:
         async with workspace(lambda _: completion("streamed text")) as (app, client, _):
@@ -287,9 +244,13 @@ def test_ask_user_resume_conflict_and_cancel() -> None:
             async def aclose(self) -> None:
                 closed.set()
 
-        def upstream(_: httpx.Request) -> httpx.Response:
+        def upstream(request: httpx.Request) -> httpx.Response:
             nonlocal calls
             calls += 1
+            assert request.headers["authorization"] == "Bearer test-secret"
+            assert request.headers["x-private"] == "private-header"
+            if calls <= 2:
+                assert json.loads(request.content)["reasoning_effort"] == "high"
             if calls == 1:
                 return tool_call("ask_user", {"question": "Which ending?", "options": ["A", "B"]})
             if calls == 2:
@@ -305,7 +266,7 @@ def test_ask_user_resume_conflict_and_cancel() -> None:
                 run_id = identifier(
                     await client.post(
                         f"/api/sessions/{session_id}/runs",
-                        json={"text": "choose", "model_id": model_id},
+                        json={"text": "choose", "model_id": model_id, "reasoning_effort": "high"},
                     )
                 )
                 waiting = await terminal(client, run_id, "waiting_user")

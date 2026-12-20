@@ -213,6 +213,8 @@ def test_google_discovery_pagination_reasoning_and_errors() -> None:
                     "models": [
                         {
                             "name": "models/gemini-2.5-pro",
+                            "inputTokenLimit": 1048576,
+                            "outputTokenLimit": 65536,
                             "supportedGenerationMethods": ["generateContent"],
                         }
                     ]
@@ -223,7 +225,7 @@ def test_google_discovery_pagination_reasoning_and_errors() -> None:
             models = await client.list_models(endpoint)
         assert pages == ["", "page/2"]
         assert [model.model_id for model in models] == ["gemini-2.5-flash", "gemini-2.5-pro"]
-        assert models[0].display_name == "Gemini Flash"
+        assert (models[1].context_window, models[1].max_output_tokens) == (1048576, 65536)
         for model, effort, expected in [
             ("gemini-2.5-flash", "none", {"includeThoughts": False, "thinkingBudget": 0}),
             ("gemini-2.5-pro", "none", {"includeThoughts": False, "thinkingBudget": 128}),

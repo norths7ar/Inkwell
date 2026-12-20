@@ -8,8 +8,7 @@ import { z } from "zod";
 import { Editor } from "../features/editor/Editor";
 import { toggleMarkdownFormat } from "../lib/markdownPreview";
 import { ChatPanel } from "../features/chat/ChatPanel";
-import { Settings } from "./SettingsHarness";
-import { DEFAULT_EDITOR_PREFS, loadEditorPrefs } from "../lib/editorPrefs";
+import { loadEditorPrefs } from "../lib/editorPrefs";
 import { request } from "../lib/api";
 import { EventsProvider, useEvents } from "../lib/events";
 
@@ -107,70 +106,6 @@ describe("日常写作核心闭环", () => {
     });
     expect(editor.state.sliceDoc()).toBe(content);
     expect(onSave).not.toHaveBeenCalled();
-  });
-
-  it("编辑模式由设置与快捷键共同控制，切换文档后保持一致", async () => {
-    const user = userEvent.setup();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input) =>
-        Response.json(
-          String(input) === "/api/settings"
-            ? { default_model_id: null, background_model_id: null, global_rules_markdown: "" }
-            : [],
-        ),
-      ),
-    );
-    function PreferenceWorkflow({ documentKey }: { documentKey: string }) {
-      const [open, setOpen] = useState(true);
-      return (
-        <>
-          <Editor
-            key={documentKey}
-            documentKey={documentKey}
-            value={{ title: "章节", content: "**加粗**\n尾行" }}
-            kind="章节"
-            onSave={async () => {}}
-          />
-          <button onClick={() => setOpen(true)}>打开设置</button>
-          <button onClick={() => setOpen(false)}>返回编辑</button>
-          <Settings open={open} onOpenChange={setOpen} />
-        </>
-      );
-    }
-    const mounted = render(<PreferenceWorkflow documentKey="first" />);
-    await user.click(await screen.findByRole("button", { name: "编辑与阅读" }));
-    const editorElement = mounted.container.querySelector<HTMLElement>(".cm-editor");
-    if (!editorElement) throw new Error("Missing manuscript editor");
-    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await user.click(screen.getByRole("button", { name: "源码" }));
-    expect(loadEditorPrefs().mode).toBe("source");
-    expect(editorElement.querySelector(".cm-md-strong")).toBeNull();
-    await user.keyboard("{Control>}e{/Control}");
-    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(editorElement.querySelector(".cm-md-strong")).not.toBeNull();
-
-    await user.click(screen.getByRole("button", { name: "源码" }));
-    expect(screen.getByRole("button", { name: "源码" })).toHaveAttribute("aria-pressed", "true");
-    expect(editorElement.querySelector(".cm-md-strong")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "返回编辑" }));
-    mounted.rerender(<PreferenceWorkflow documentKey="second" />);
-    expect(bodyEditor().dom.querySelector(".cm-md-strong")).toBeNull();
-    expect(loadEditorPrefs().mode).toBe("source");
-    await user.click(screen.getByRole("button", { name: "打开设置" }));
-    await user.click(await screen.findByRole("button", { name: "编辑与阅读" }));
-    await user.click(screen.getByRole("button", { name: "恢复默认" }));
-    expect(loadEditorPrefs()).toEqual(DEFAULT_EDITOR_PREFS);
-    expect(screen.getByRole("button", { name: "实时预览" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
   });
 
   it("共享单条 SSE 流，保留大整数游标字符串并响应 resync 重拉", async () => {

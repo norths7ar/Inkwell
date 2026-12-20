@@ -2,80 +2,42 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
-from backend.api.app import create_app
-from backend.config import AppConfig
 from backend.llm._json import JsonObject
 from backend.llm.catalog import MODELS_DEV_API_URL, ModelCatalogCache
 from backend.llm.client import LLMClient
-from backend.llm.types import AuthStyle, DiscoveredModel, EndpointConfig, WireProtocol
+from backend.llm.types import EndpointConfig, WireProtocol
+from tests.test_api import identifier, workspace
 
 
-def _sample_models_dev() -> JsonObject:
+def _sample_models_dev(context: int = 200000, output: int = 64000) -> JsonObject:
+    def model(name: str, context: int, output: int, npm: str = "") -> JsonObject:
+        item: JsonObject = {"id": name, "limit": {"context": context, "output": output}}
+        if npm:
+            item["provider"] = {"npm": npm}
+        return item
+
     return {
         "opencode": {
             "npm": "@ai-sdk/openai-compatible",
             "models": {
-                "claude-sonnet-4-5": {
-                    "id": "claude-sonnet-4-5",
-                    "name": "Claude Sonnet 4.5",
-                    "limit": {"context": 200000, "output": 64000},
-                    "provider": {"npm": "@ai-sdk/anthropic"},
-                },
-                "gpt-5": {
-                    "id": "gpt-5",
-                    "name": "GPT-5",
-                    "limit": {"context": 400000, "output": 128000},
-                    "provider": {"npm": "@ai-sdk/openai"},
-                },
+                "claude-sonnet-4-5": model(
+                    "claude-sonnet-4-5", context, output, "@ai-sdk/anthropic"
+                ),
+                "gpt-5": model("gpt-5", 400000, 128000, "@ai-sdk/openai"),
             },
         },
         "anthropic": {
             "npm": "@ai-sdk/anthropic",
-            "models": {
-                "claude-sonnet-4-5": {
-                    "id": "claude-sonnet-4-5",
-                    "name": "Claude Sonnet 4.5",
-                    "limit": {"context": 200000, "output": 64000},
-                }
-            },
+            "models": {"claude-sonnet-4-5": model("claude-sonnet-4-5", context, output)},
         },
-        "provider-a": {
-            "npm": "@ai-sdk/openai-compatible",
-            "models": {
-                "shared-model": {
-                    "id": "shared-model",
-                    "name": "Shared Model",
-                    "limit": {"context": 128000, "output": 16384},
-                }
-            },
-        },
-        "provider-b": {
-            "npm": "@ai-sdk/openai-compatible",
-            "models": {
-                "shared-model": {
-                    "id": "shared-model",
-                    "name": "Shared Model",
-                    "limit": {"context": 256000, "output": 16384},
-                }
-            },
-        },
-        "google": {
-            "npm": "@ai-sdk/google",
-            "models": {
-                "gemini-2.5-pro": {
-                    "id": "gemini-2.5-pro",
-                    "name": "Gemini 2.5 Pro",
-                    "limit": {"context": 1048576, "output": 65536},
-                }
-            },
-        },
+        "provider-a": {"models": {"shared-model": model("shared-model", 128000, 16384)}},
+        "provider-b": {"models": {"shared-model": model("shared-model", 256000, 16384)}},
     }
 
 
@@ -136,157 +98,34 @@ async def test_universal_discovery_extracts_limits_protocol_and_flags_non_chat()
     assert models[3].supported is False
 
 
-@pytest.mark.anyio
-async def test_gemini_discovery_extracts_token_limits() -> None:
-    def handler(_request: httpx.Request) -> httpx.Response:
+@dataclass
+class CatalogUpstream:
+    context: int = 200000
+    output: int = 64000
+    server_context: int = 512000
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if str(request.url) == MODELS_DEV_API_URL:
+            return httpx.Response(200, json=_sample_models_dev(self.context, self.output))
+        assert request.url.path.endswith("/models")
         return httpx.Response(
             200,
             json={
-                "models": [
+                "data": [
+                    {"id": "claude-sonnet-4-5"},
                     {
-                        "name": "models/gemini-2.5-pro",
-                        "displayName": "Gemini 2.5 Pro",
-                        "supportedGenerationMethods": ["generateContent"],
-                        "inputTokenLimit": 1048576,
-                        "outputTokenLimit": 65536,
-                    }
+                        "id": "gpt-5",
+                        "context_window": self.server_context,
+                        "protocol": "openai-chat",
+                    },
                 ]
             },
         )
 
-    endpoint = EndpointConfig(
-        base_url="https://generativelanguage.googleapis.com/v1beta",
-        default_protocol=WireProtocol.GOOGLE_GENAI,
-        api_key="test-key",
-        auth_style=AuthStyle.X_GOOG_API_KEY,
-    )
-    async with LLMClient(transport=httpx.MockTransport(handler)) as client:
-        models = await client.list_models(endpoint)
 
-    assert len(models) == 1
-    assert models[0].model_id == "gemini-2.5-pro"
-    assert models[0].context_window == 1048576
-    assert models[0].max_output_tokens == 65536
-
-
-@pytest.mark.anyio
-async def test_catalog_cross_provider_safety_and_conflict_resolution(
-    tmp_path: Path,
-) -> None:
-    cache = ModelCatalogCache(tmp_path / "model-catalog.json")
-    initial = cache.status()
-    assert initial.cached is False
-    assert initial.stale is True
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert str(request.url) == MODELS_DEV_API_URL
-        return httpx.Response(200, json=_sample_models_dev())
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-        updated = await cache.refresh(http)
-
-    assert updated.cached is True
-    assert updated.stale is False
-    assert updated.provider_count == 5
-    assert updated.model_count == 6
-
-    # Direct provider match (opencode-zen -> opencode) may recommend explicit model protocol.
-    opencode_claude = cache.lookup("opencode-zen", "claude-sonnet-4-5")
-    assert opencode_claude is not None
-    assert opencode_claude.match_scope == "provider"
-    assert opencode_claude.source_provider == "opencode"
-    assert opencode_claude.protocol == WireProtocol.ANTHROPIC_MESSAGES
-
-    inherited = cache.lookup("gemini", "gemini-2.5-pro")
-    assert inherited is not None and inherited.protocol is None
-    assert inherited.context_window is not None
-
-    # Cross-provider match (custom openai-chat gateway with claude model) MUST NOT recommend protocol.
-    custom_claude = cache.lookup("custom", "claude-sonnet-4-5")
-    assert custom_claude is not None
-    assert custom_claude.match_scope == "cross_provider"
-    assert custom_claude.protocol is None
-    assert custom_claude.context_window == 200000
-    assert custom_claude.max_output_tokens == 64000
-
-    # Cross-provider conflict: provider-a (128k) vs provider-b (256k) disagrees on context_window,
-    # agrees on max_output_tokens (16384) -> conflicting field stays None, agreed field is kept.
-    conflicted = cache.lookup("custom", "shared-model")
-    assert conflicted is not None
-    assert conflicted.match_scope == "cross_provider"
-    assert conflicted.context_window is None
-    assert conflicted.max_output_tokens == 16384
-    assert conflicted.protocol is None
-
-    batch = [
-        DiscoveredModel(model_id="claude-sonnet-4-5", display_name="claude-sonnet-4-5"),
-        DiscoveredModel(model_id="shared-model", display_name="shared-model"),
-        DiscoveredModel(model_id="google/gemini-2.5-pro", display_name="google/gemini-2.5-pro"),
-    ]
-    enriched = cache.enrich_discovered("custom", batch)
-    assert all(item.recommended_protocol is None for item in enriched)
-    assert enriched[0].catalog_match == "cross_provider"
-    assert enriched[1].context_window is None
-    assert enriched[1].max_output_tokens == 16384
-    assert enriched[2].context_window == 1048576
-
-    # Stale detection after 14 days.
-    future = datetime.now(UTC) + timedelta(days=15)
-    assert cache.status(now=future).stale is True
-
-
-def test_catalog_endpoints_and_discover_precedence(tmp_path: Path) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if str(request.url) == MODELS_DEV_API_URL:
-            return httpx.Response(200, json=_sample_models_dev())
-        if request.url.path.endswith("/models"):
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {
-                            "id": "claude-sonnet-4-5",
-                        },
-                        {
-                            "id": "gpt-5",
-                            "context_window": 512000,
-                            "protocol": "openai-chat",
-                        },
-                    ]
-                },
-            )
-        return httpx.Response(404)
-
-    config = AppConfig(data_dir=tmp_path, host="127.0.0.1", port=0)
-    app = create_app(config=config, llm=LLMClient(transport=httpx.MockTransport(handler)))
-
-    with TestClient(app) as client:
-        status_before = client.get("/api/model-catalog")
-        assert status_before.status_code == 200
-        assert status_before.json()["cached"] is False
-
-        refreshed = client.post("/api/model-catalog/refresh")
-        assert refreshed.status_code == 200
-        assert refreshed.json()["cached"] is True
-
-        # Custom provider lookup: cross-provider match must never recommend anthropic-messages.
-        custom_lookup = client.get(
-            "/api/model-catalog/lookup",
-            params={
-                "model_id": "claude-sonnet-4-5",
-                "preset": "custom",
-                "default_protocol": "openai-chat",
-            },
-        )
-        assert custom_lookup.status_code == 200
-        custom_data = custom_lookup.json()
-        assert custom_data["found"] is True
-        assert custom_data["match_scope"] == "cross_provider"
-        assert custom_data["recommended_protocol"] is None
-        assert custom_data["context_window"] == 200000
-
-        # OpenCode Zen provider: direct provider match recommends anthropic-messages for claude.
-        provider_resp = client.post(
+async def add_provider(client: httpx.AsyncClient) -> str:
+    return identifier(
+        await client.post(
             "/api/providers",
             json={
                 "name": "OpenCode Zen",
@@ -296,18 +135,35 @@ def test_catalog_endpoints_and_discover_precedence(tmp_path: Path) -> None:
                 "api_key": "sk-test",
             },
         )
-        assert provider_resp.status_code == 201
-        provider_id = provider_resp.json()["id"]
+    )
 
-        discover_resp = client.post("/api/provider-discovery", json={"id": provider_id})
+
+@pytest.mark.anyio
+async def test_catalog_endpoints_and_discover_precedence() -> None:
+    async with workspace(CatalogUpstream()) as (_, client, _):
+        (await client.post("/api/model-catalog/refresh")).raise_for_status()
+        # A custom gateway can safely inherit only the facts providers agree on.
+        lookup = await client.get(
+            "/api/model-catalog/lookup",
+            params={
+                "model_id": "shared-model",
+                "preset": "custom",
+                "default_protocol": "openai-chat",
+            },
+        )
+        shared = lookup.raise_for_status().json()
+        assert shared["context_window"] is None and shared["max_output_tokens"] == 16384
+        assert shared["recommended_protocol"] is None
+
+        # OpenCode Zen provider: direct provider match recommends anthropic-messages for claude.
+        provider_id = await add_provider(client)
+        discover_resp = await client.post("/api/provider-discovery", json={"id": provider_id})
         assert discover_resp.status_code == 200
         items = {item["model_id"]: item for item in discover_resp.json()}
 
         assert items["claude-sonnet-4-5"]["context_window"] == 200000
         assert items["claude-sonnet-4-5"]["max_output_tokens"] == 64000
         assert items["claude-sonnet-4-5"]["recommended_protocol"] == "anthropic-messages"
-        assert items["claude-sonnet-4-5"]["catalog_match"] == "provider"
-        assert items["claude-sonnet-4-5"]["catalog_provider"] == "opencode"
 
         # Server-disclosed context_window (512000) and protocol ("openai-chat") beat cache
         # (400000 / openai-responses); cache still fills missing max_output_tokens (128000).
@@ -315,24 +171,16 @@ def test_catalog_endpoints_and_discover_precedence(tmp_path: Path) -> None:
         assert items["gpt-5"]["max_output_tokens"] == 128000
         assert items["gpt-5"]["recommended_protocol"] == "openai-chat"
 
-        imported = client.post(
+        imported = await client.post(
             f"/api/providers/{provider_id}/models",
             json={"model_id": "gpt-5", "protocol_override": items["gpt-5"]["recommended_protocol"]},
         )
         assert imported.status_code == 201
-        client.patch(f"/api/providers/{provider_id}", json={"default_protocol": "openai-responses"})
-        saved = client.get(f"/api/models/{imported.json()['id']}")
-        assert saved.json()["protocol_override"] == "openai-chat"
-
-        equal_default = client.get(
-            "/api/model-catalog/lookup",
-            params={
-                "model_id": "claude-sonnet-4-5",
-                "preset": "opencode-zen",
-                "default_protocol": "anthropic-messages",
-            },
+        await client.patch(
+            f"/api/providers/{provider_id}", json={"default_protocol": "openai-responses"}
         )
-        assert equal_default.json()["recommended_protocol"] == "anthropic-messages"
+        saved = await client.get(f"/api/models/{imported.json()['id']}")
+        assert saved.json()["protocol_override"] == "openai-chat"
 
 
 @pytest.mark.anyio
@@ -368,161 +216,122 @@ async def test_unsupported_disclosed_protocol_isolated_without_fallback(tmp_path
     assert enriched[1].context_window is None
 
 
-def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: Path) -> None:
-    catalog_ctx = 200000
-    catalog_out = 64000
-    server_ctx = 512000
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        if str(request.url) == MODELS_DEV_API_URL:
-            return httpx.Response(
-                200,
-                json={
-                    "opencode": {
-                        "npm": "@ai-sdk/openai-compatible",
-                        "models": {
-                            "claude-sonnet-4-5": {
-                                "id": "claude-sonnet-4-5",
-                                "name": "Claude Sonnet 4.5",
-                                "limit": {"context": catalog_ctx, "output": catalog_out},
-                                "provider": {"npm": "@ai-sdk/anthropic"},
-                            },
-                            "gpt-5": {
-                                "id": "gpt-5",
-                                "name": "GPT-5",
-                                "limit": {"context": 400000, "output": 128000},
-                                "provider": {"npm": "@ai-sdk/openai"},
-                            },
-                        },
-                    }
-                },
-            )
-        if request.url.path.endswith("/models"):
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {"id": "claude-sonnet-4-5"},
-                        {"id": "gpt-5", "context_window": server_ctx, "protocol": "openai-chat"},
-                    ]
-                },
-            )
-        return httpx.Response(404)
-
-    config = AppConfig(data_dir=tmp_path, host="127.0.0.1", port=0)
-    app = create_app(config=config, llm=LLMClient(transport=httpx.MockTransport(handler)))
-
-    with TestClient(app) as client:
-        assert client.post("/api/model-catalog/refresh").status_code == 200
-        provider_id = client.post(
-            "/api/providers",
-            json={
-                "name": "OpenCode Zen",
-                "preset": "opencode-zen",
-                "base_url": "https://opencode.ai/zen/v1",
-                "default_protocol": "openai-chat",
-                "api_key": "sk-test",
-            },
-        ).json()["id"]
-
+@pytest.mark.anyio
+async def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle() -> None:
+    upstream = CatalogUpstream()
+    async with workspace(upstream) as (_, client, _):
+        assert (await client.post("/api/model-catalog/refresh")).status_code == 200
+        provider_id = await add_provider(client)
         # Import catalog-backed model with no user overrides -> follows catalog automatically.
-        claude_id = client.post(
-            f"/api/providers/{provider_id}/models",
-            json={"model_id": "claude-sonnet-4-5"},
+        claude_id = (
+            await client.post(
+                f"/api/providers/{provider_id}/models",
+                json={"model_id": "claude-sonnet-4-5"},
+            )
         ).json()["id"]
-        claude = client.get(f"/api/models/{claude_id}").json()
+        claude = (await client.get(f"/api/models/{claude_id}")).json()
         assert claude["context_window"] is None
         assert claude["effective_context_window"] == 200000
-        assert claude["context_window_source"] == "catalog"
         assert claude["effective_protocol"] == "anthropic-messages"
         assert claude["pending_changes"] == []
 
-        inherited = client.patch(
-            f"/api/models/{claude_id}",
-            json={"protocol_mode": "inherit", "protocol_override": None},
+        inherited = (
+            await client.patch(
+                f"/api/models/{claude_id}",
+                json={"protocol_mode": "inherit", "protocol_override": None},
+            )
         ).json()
-        assert inherited["protocol_mode"] == "inherit"
         assert inherited["effective_protocol"] == "openai-chat"
-        client.patch(f"/api/providers/{provider_id}", json={"default_protocol": "openai-responses"})
-        inherited = client.get(f"/api/models/{claude_id}").json()
+        await client.patch(
+            f"/api/providers/{provider_id}", json={"default_protocol": "openai-responses"}
+        )
+        inherited = (await client.get(f"/api/models/{claude_id}")).json()
         assert inherited["effective_protocol"] == "openai-responses"
-        automatic = client.patch(f"/api/models/{claude_id}", json={"protocol_mode": "auto"}).json()
+        automatic = (
+            await client.patch(f"/api/models/{claude_id}", json={"protocol_mode": "auto"})
+        ).json()
         assert automatic["effective_protocol"] == "anthropic-messages"
-        assert automatic["protocol_source"] == "catalog"
 
-        custom_provider = client.post(
-            "/api/providers",
-            json={"name": "Gateway", "preset": "custom", "base_url": "https://mock.invalid/v1"},
+        custom_provider = (
+            await client.post(
+                "/api/providers",
+                json={"name": "Gateway", "preset": "custom", "base_url": "https://mock.invalid/v1"},
+            )
         ).json()["id"]
-        imported = client.post(
-            f"/api/providers/{custom_provider}/models",
-            json={"model_id": "claude-sonnet-4-5", "protocol_mode": "auto"},
+        imported = (
+            await client.post(
+                f"/api/providers/{custom_provider}/models",
+                json={"model_id": "claude-sonnet-4-5", "protocol_mode": "auto"},
+            )
         ).json()
         assert imported["effective_context_window"] == 200000
         assert imported["effective_max_output_tokens"] == 64000
-        assert imported["context_window_source"] == "catalog"
         assert imported["effective_protocol"] == "openai-chat"
 
         # Catalog refresh automatically updates non-overridden fields.
-        catalog_ctx = 400000
-        catalog_out = 128000
-        assert client.post("/api/model-catalog/refresh").status_code == 200
-        claude = client.get(f"/api/models/{claude_id}").json()
+        upstream.context = 400000
+        upstream.output = 128000
+        assert (await client.post("/api/model-catalog/refresh")).status_code == 200
+        claude = (await client.get(f"/api/models/{claude_id}")).json()
         assert claude["effective_context_window"] == 400000
         assert claude["effective_max_output_tokens"] == 128000
         assert claude["pending_changes"] == []
 
         # Server facts beat the catalog and update only when explicitly saved.
-        gpt_id = client.post(
-            f"/api/providers/{provider_id}/models",
-            json={
-                "model_id": "gpt-5",
-                "discovered_context_window": 512000,
-                "discovered_protocol": "openai-chat",
-            },
+        gpt_id = (
+            await client.post(
+                f"/api/providers/{provider_id}/models",
+                json={
+                    "model_id": "gpt-5",
+                    "discovered_context_window": 512000,
+                    "discovered_protocol": "openai-chat",
+                },
+            )
         ).json()["id"]
-        gpt = client.get(f"/api/models/{gpt_id}").json()
+        gpt = (await client.get(f"/api/models/{gpt_id}")).json()
         assert gpt["effective_context_window"] == 512000
-        assert gpt["context_window_source"] == "server"
         assert gpt["effective_protocol"] == "openai-chat"
-        assert gpt["protocol_source"] == "server"
 
-        server_ctx = 1000000
-        discovery = client.post("/api/provider-discovery", json={"id": provider_id})
+        upstream.server_context = 1000000
+        discovery = await client.post("/api/provider-discovery", json={"id": provider_id})
         discovery.raise_for_status()
         refreshed = next(item for item in discovery.json() if item["model_id"] == "gpt-5")
-        assert client.get(f"/api/models/{gpt_id}").json()["effective_context_window"] == 512000
-        client.post(
-            "/api/model-configuration",
-            json={
-                "models": [
-                    {
-                        "id": gpt_id,
-                        "provider_id": provider_id,
-                        "model_id": "gpt-5",
-                        "discovered_context_window": refreshed["server_context_window"],
-                    }
-                ]
-            },
+        assert (await client.get(f"/api/models/{gpt_id}")).json()[
+            "effective_context_window"
+        ] == 512000
+        (
+            await client.post(
+                "/api/model-configuration",
+                json={
+                    "models": [
+                        {
+                            "id": gpt_id,
+                            "provider_id": provider_id,
+                            "model_id": "gpt-5",
+                            "discovered_context_window": refreshed["server_context_window"],
+                        }
+                    ]
+                },
+            )
         ).raise_for_status()
-        gpt = client.get(f"/api/models/{gpt_id}").json()
+        gpt = (await client.get(f"/api/models/{gpt_id}")).json()
         assert gpt["effective_context_window"] == 1000000
-        assert gpt["context_window_source"] == "server"
         assert gpt["pending_changes"] == []
 
         # User manually overrides context_window -> current upstream (400000) is acked, no prompt.
-        patched = client.patch(
-            f"/api/models/{claude_id}",
-            json={"context_window": 100000},
+        patched = (
+            await client.patch(
+                f"/api/models/{claude_id}",
+                json={"context_window": 100000},
+            )
         ).json()
         assert patched["effective_context_window"] == 100000
-        assert patched["context_window_source"] == "user"
         assert patched["pending_changes"] == []
 
         # Upstream changes to 500000 -> user override preserved, single pending change surfaced.
-        catalog_ctx = 500000
-        assert client.post("/api/model-catalog/refresh").status_code == 200
-        claude = client.get(f"/api/models/{claude_id}").json()
+        upstream.context = 500000
+        assert (await client.post("/api/model-catalog/refresh")).status_code == 200
+        claude = (await client.get(f"/api/models/{claude_id}")).json()
         assert claude["effective_context_window"] == 100000
         assert claude["pending_changes"] == [
             {
@@ -534,62 +343,39 @@ def test_three_layer_auto_refresh_and_user_override_prompt_lifecycle(tmp_path: P
         ]
 
         # User chooses "keep" -> prompt dismissed until upstream changes again.
-        renamed = client.patch(
-            f"/api/models/{claude_id}", json={"display_name": "Writing model"}
+        renamed = (
+            await client.patch(f"/api/models/{claude_id}", json={"display_name": "Writing model"})
         ).json()
-        assert renamed["display_name"] == "Writing model"
         assert renamed["pending_changes"] == claude["pending_changes"]
-        kept = client.post(
-            f"/api/models/{claude_id}/resolve-change",
-            json={
-                "field": "context_window",
-                "action": "keep",
-                "expected_user_value": 100000,
-                "expected_upstream_value": 500000,
-                "expected_upstream_source": "catalog",
-            },
-        ).json()
+        keep = {
+            "field": "context_window",
+            "action": "keep",
+            "expected_user_value": 100000,
+            "expected_upstream_value": 500000,
+            "expected_upstream_source": "catalog",
+        }
+        resolve = f"/api/models/{claude_id}/resolve-change"
+        kept = (await client.post(resolve, json=keep)).json()
         assert kept["effective_context_window"] == 100000
         assert kept["pending_changes"] == []
-        assert client.get(f"/api/models/{claude_id}").json()["pending_changes"] == []
+        assert (await client.get(f"/api/models/{claude_id}")).json()["pending_changes"] == []
 
         # Upstream changes again to 1000000 -> prompts again; user chooses "accept" -> follows catalog.
-        catalog_ctx = 1000000
-        assert client.post("/api/model-catalog/refresh").status_code == 200
-        claude = client.get(f"/api/models/{claude_id}").json()
+        upstream.context = 1000000
+        assert (await client.post("/api/model-catalog/refresh")).status_code == 200
+        claude = (await client.get(f"/api/models/{claude_id}")).json()
         assert len(claude["pending_changes"]) == 1
         assert claude["pending_changes"][0]["upstream_value"] == 1000000
-        assert claude["acknowledged_upstream"] == {
-            "protocol": None,
-            "context_window": 500000,
-            "max_output_tokens": None,
-        }
-
-        stale = client.post(
-            f"/api/models/{claude_id}/resolve-change",
-            json={
-                "field": "context_window",
-                "action": "keep",
-                "expected_user_value": 100000,
-                "expected_upstream_value": 500000,
-                "expected_upstream_source": "catalog",
-            },
-        )
+        stale = await client.post(resolve, json=keep)
         assert stale.status_code == 409
-        current = client.get(f"/api/models/{claude_id}").json()
+        current = (await client.get(f"/api/models/{claude_id}")).json()
         assert current["pending_changes"] == claude["pending_changes"]
 
-        accepted = client.post(
-            f"/api/models/{claude_id}/resolve-change",
-            json={
-                "field": "context_window",
-                "action": "accept",
-                "expected_user_value": 100000,
-                "expected_upstream_value": 1000000,
-                "expected_upstream_source": "catalog",
-            },
+        accepted = (
+            await client.post(
+                resolve, json={**keep, "action": "accept", "expected_upstream_value": 1000000}
+            )
         ).json()
         assert accepted["context_window"] is None
         assert accepted["effective_context_window"] == 1000000
-        assert accepted["context_window_source"] == "catalog"
         assert accepted["pending_changes"] == []

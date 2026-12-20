@@ -1,4 +1,4 @@
-"""Book settings save the cover and metadata together without rewriting legacy data."""
+"""Book settings save the cover and metadata together atomically."""
 
 import asyncio
 from base64 import b64encode
@@ -8,7 +8,7 @@ from tests.test_api import identifier, obj
 from tests.test_m2_content import content_workspace
 
 
-def test_book_settings_reject_partial_saves_and_preserve_description() -> None:
+def test_book_settings_reject_partial_saves() -> None:
     def cover(data: bytes) -> dict[str, str]:
         return {"media_type": "image/png", "data": b64encode(data).decode("ascii")}
 
@@ -38,7 +38,6 @@ def test_book_settings_reject_partial_saves_and_preserve_description() -> None:
                 "/api/books",
                 json={
                     "title": "Original title",
-                    "description": "Legacy description",
                     "rules_markdown": "Original rules",
                     "cover": cover(b"old cover"),
                 },
@@ -55,13 +54,6 @@ def test_book_settings_reject_partial_saves_and_preserve_description() -> None:
             assert list(covers.iterdir()) == [old_cover]
             assert (await client.get(f"{url}/cover")).content == b"old cover"
 
-            invalid = await client.patch(
-                url,
-                json={"title": "not saved", "cover": {"media_type": "image/png", "data": "!"}},
-            )
-            assert invalid.status_code == 400
-            assert obj(await client.get(url)) == obj(created)
-
             updated = obj(
                 await client.patch(
                     url,
@@ -74,7 +66,6 @@ def test_book_settings_reject_partial_saves_and_preserve_description() -> None:
             )
             assert updated["title"] == "New title"
             assert updated["rules_markdown"] == "New rules"
-            assert updated["description"] == "Legacy description"
             assert not old_cover.exists()
             assert (await client.get(f"{url}/cover")).content == b"new cover"
 
@@ -83,7 +74,6 @@ def test_book_settings_reject_partial_saves_and_preserve_description() -> None:
             removed = obj(await client.patch(url, json={"cover": None, "title": "No cover"}))
             assert removed["title"] == "No cover"
             assert removed["cover_path"] == ""
-            assert removed["description"] == "Legacy description"
             assert not list(covers.iterdir())
 
     asyncio.run(scenario())

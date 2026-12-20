@@ -9,7 +9,6 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx
 from pydantic import TypeAdapter
 
 from backend import archive
@@ -18,13 +17,9 @@ from backend.storage.models import Book, Chapter, Entry, SearchPage, Volume
 from tests.test_api import identifier, obj, workspace
 
 
-def no_upstream(_request: httpx.Request) -> httpx.Response:
-    raise AssertionError("Transfers must not contact a model provider")
-
-
 def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> None:
     async def scenario() -> None:
-        async with workspace(no_upstream) as (_, client, _):
+        async with workspace() as (_, client, _):
             book_id = identifier(
                 await client.post(
                     "/api/books",
@@ -154,7 +149,7 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
 
 def test_rejected_archives_are_atomic_and_snapshot_contains_committed_wal_data() -> None:
     async def scenario() -> None:
-        async with workspace(no_upstream) as (_, client, _):
+        async with workspace() as (_, client, _):
             book_id = identifier(await client.post("/api/books", json={"title": "Snapshot book"}))
             cover = await client.patch(
                 f"/api/books/{book_id}",

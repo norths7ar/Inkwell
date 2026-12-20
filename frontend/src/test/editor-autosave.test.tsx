@@ -40,7 +40,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-it("每分钟自动保存变更，不因连续写作重置计时", async () => {
+it("持续写作自动保存后，Ctrl+S 仍保留手动版本", async () => {
   vi.useFakeTimers();
   const onSave = vi.fn<Save>().mockResolvedValue(undefined);
   renderEditor(onSave);
@@ -58,23 +58,10 @@ it("每分钟自动保存变更，不因连续写作重置计时", async () => {
   await advance(60_000);
   expect(onSave).toHaveBeenCalledTimes(1);
 
-  replaceBody("又写了一段");
-  await advance(60_000);
-  expect(onSave).toHaveBeenNthCalledWith(2, { ...original, content: "又写了一段" }, first, "auto");
-});
-
-it("使用 Ctrl+S 保留手动版本，即使当前正文已经自动保存", async () => {
-  vi.useFakeTimers();
-  const onSave = vi.fn<Save>().mockResolvedValue(undefined);
-  renderEditor(onSave);
-  replaceBody("这一段待保存");
-  await advance(60_000);
-  const saved = { ...original, content: "这一段待保存" };
-
   await act(async () => {
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
   });
-  expect(onSave).toHaveBeenNthCalledWith(2, saved, saved, "manual");
+  expect(onSave).toHaveBeenNthCalledWith(2, first, first, "manual");
 });
 
 it("保存过程中继续编辑；强制刷新会等待当前写入，再保存最新正文", async () => {

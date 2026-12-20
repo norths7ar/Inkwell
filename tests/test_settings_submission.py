@@ -19,13 +19,9 @@ from tests.test_chat_steer import HeldResponse
 from tests.test_m2_sessions import objects
 
 
-def no_upstream(request: httpx.Request) -> httpx.Response:
-    raise AssertionError(f"Unexpected request: {request.url}")
-
-
 def test_model_configuration_is_atomic_and_keeps_client_created_ids() -> None:
     async def scenario() -> None:
-        async with workspace(no_upstream) as (_, client, _):
+        async with workspace() as (_, client, _):
             provider = identifier(
                 await client.post("/api/providers", json={"base_url": "https://mock.invalid/v1"})
             )
@@ -183,7 +179,7 @@ def test_draft_discovery_uses_edited_connection_and_preserves_stored_credentials
 
 def test_editing_an_unrelated_model_field_does_not_acknowledge_upstream_changes() -> None:
     async def scenario() -> None:
-        async with workspace(no_upstream) as (_, client, _):
+        async with workspace() as (_, client, _):
             provider = identifier(
                 await client.post("/api/providers", json={"base_url": "https://mock.invalid/v1"})
             )
