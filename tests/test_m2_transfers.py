@@ -118,13 +118,13 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
             ]
             assert volumes[0].id != volume_id
             chapters = TypeAdapter(list[Chapter]).validate_json(
-                (await client.get(f"/api/books/{copied.id}/chapters")).content
+                (await client.get(f"/api/books/{copied.id}/chapters?view=full")).content
             )
             assert len(chapters) == 2
             assert {item.content for item in chapters} == {"卷内正文\n\n保留空行", "未分卷正文"}
             assert {item.volume_id for item in chapters} == {volumes[0].id, None}
             entries = TypeAdapter(list[Entry]).validate_json(
-                (await client.get(f"/api/books/{copied.id}/entries")).content
+                (await client.get(f"/api/books/{copied.id}/entries?view=full")).content
             )
             assert len(entries) == 3
             assert {item.kind.value: item.visibility.value for item in entries} == {

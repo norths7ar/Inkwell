@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.api import views
 from backend.api.runtime import ApiRuntime
 from backend.storage.ids import new_id
 from backend.storage.migrations import ensure_transaction
@@ -235,7 +236,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     def save_document(
         target_type: TargetType, target_id: str, body: DocumentSaveInput
-    ) -> Chapter | Entry:
+    ) -> views.ChapterDetail | views.EntryDetail:
         try:
             item, did_change = changes.save_document(
                 runtime.conn,
@@ -253,7 +254,11 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             raise HTTPException(404, "Resource not found") from exc
         if did_change:
             changed(item.book_id, target_type.value, item.id)
-        return item
+        return (
+            views.ChapterDetail.read(item)
+            if isinstance(item, Chapter)
+            else views.EntryDetail.read(item)
+        )
 
     @router.get("/books")
     async def books() -> list[Book]:
@@ -372,12 +377,20 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return Response(status_code=204)
 
     @router.get("/books/{book_id}/chapters")
-    async def chapters(book_id: str, volume_id: str | None = None) -> list[Chapter]:
+    async def chapters(
+        book_id: str, volume_id: str | None = None, view: views.View = "summary"
+    ) -> list[views.ChapterDetail] | list[views.ChapterSummary]:
         required(content.get_book(runtime.conn, book_id))
-        return content.list_chapters(runtime.conn, book_id, volume_id=volume_id)
+        items = content.list_chapters(runtime.conn, book_id, volume_id=volume_id)
+        documents = [views.ChapterDetail.read(item) for item in items]
+        if view == "full":
+            return documents
+        return [
+            views.ChapterSummary.model_validate(item, from_attributes=True) for item in documents
+        ]
 
     @router.post("/books/{book_id}/chapters", status_code=201)
-    async def add_chapter(book_id: str, body: ChapterInput) -> Chapter:
+    async def add_chapter(book_id: str, body: ChapterInput) -> views.ChapterDetail:
         required(content.get_book(runtime.conn, book_id))
         check_volume(book_id, body.volume_id)
         with ensure_transaction(runtime.conn):
@@ -392,11 +405,11 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             )
             revision(item)
         changed(book_id, "chapter", item.id)
-        return item
+        return views.ChapterDetail.read(item)
 
     @router.get("/chapters/{chapter_id}")
-    async def chapter(chapter_id: str) -> Chapter:
-        return required(content.get_chapter(runtime.conn, chapter_id))
+    async def chapter(chapter_id: str) -> views.ChapterDetail:
+        return views.ChapterDetail.read(required(content.get_chapter(runtime.conn, chapter_id)))
 
     @router.post("/chapters/{chapter_id}/move", status_code=204)
     async def move_chapter(chapter_id: str, body: ChapterMoveInput) -> Response:
@@ -411,12 +424,14 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             changed(chapter.book_id, "chapter", chapter_id)
         return Response(status_code=204)
 
-    @router.put("/chapters/{chapter_id}/document", response_model=Chapter)
-    async def save_chapter_document(chapter_id: str, body: DocumentSaveInput) -> Chapter | Entry:
+    @router.put("/chapters/{chapter_id}/document", response_model=views.ChapterDetail)
+    async def save_chapter_document(
+        chapter_id: str, body: DocumentSaveInput
+    ) -> views.ChapterDetail | views.EntryDetail:
         return save_document(TargetType.CHAPTER, chapter_id, body)
 
     @router.patch("/chapters/{chapter_id}")
-    async def edit_chapter(chapter_id: str, body: ChapterInput) -> Chapter:
+    async def edit_chapter(chapter_id: str, body: ChapterInput) -> views.ChapterDetail:
         with ensure_transaction(runtime.conn, immediate=True):
             existing = required(content.get_chapter(runtime.conn, chapter_id))
             if "volume_id" in body.model_fields_set:
@@ -433,7 +448,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             changes.record_chapter_edit(runtime.conn, existing, item)
         if item != existing:
             changed(item.book_id, "chapter", item.id)
-        return item
+        return views.ChapterDetail.read(item)
 
     @router.delete("/chapters/{chapter_id}", status_code=204)
     async def remove_chapter(chapter_id: str, empty_only: bool = False) -> Response:
@@ -453,13 +468,20 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/books/{book_id}/entries")
     async def entries(
-        book_id: str, kind: EntryKind | None = None, visibility: EntryVisibility | None = None
-    ) -> list[Entry]:
+        book_id: str,
+        kind: EntryKind | None = None,
+        visibility: EntryVisibility | None = None,
+        view: views.View = "summary",
+    ) -> list[views.EntryDetail] | list[views.EntrySummary]:
         required(content.get_book(runtime.conn, book_id))
-        return content.list_entries(runtime.conn, book_id, kind=kind, visibility=visibility)
+        items = content.list_entries(runtime.conn, book_id, kind=kind, visibility=visibility)
+        documents = [views.EntryDetail.read(item) for item in items]
+        if view == "full":
+            return documents
+        return [views.EntrySummary.model_validate(item, from_attributes=True) for item in documents]
 
     @router.post("/books/{book_id}/entries", status_code=201)
-    async def add_entry(book_id: str, body: EntryInput) -> Entry:
+    async def add_entry(book_id: str, body: EntryInput) -> views.EntryDetail:
         required(content.get_book(runtime.conn, book_id))
         with ensure_transaction(runtime.conn):
             item = content.create_entry(
@@ -475,18 +497,20 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             )
             revision(item)
         changed(book_id, "entry", item.id)
-        return item
+        return views.EntryDetail.read(item)
 
     @router.get("/entries/{entry_id}")
-    async def entry(entry_id: str) -> Entry:
-        return required(content.get_entry(runtime.conn, entry_id))
+    async def entry(entry_id: str) -> views.EntryDetail:
+        return views.EntryDetail.read(required(content.get_entry(runtime.conn, entry_id)))
 
-    @router.put("/entries/{entry_id}/document", response_model=Entry)
-    async def save_entry_document(entry_id: str, body: DocumentSaveInput) -> Chapter | Entry:
+    @router.put("/entries/{entry_id}/document", response_model=views.EntryDetail)
+    async def save_entry_document(
+        entry_id: str, body: DocumentSaveInput
+    ) -> views.ChapterDetail | views.EntryDetail:
         return save_document(TargetType.ENTRY, entry_id, body)
 
     @router.patch("/entries/{entry_id}")
-    async def edit_entry(entry_id: str, body: EntryInput) -> Entry:
+    async def edit_entry(entry_id: str, body: EntryInput) -> views.EntryDetail:
         with ensure_transaction(runtime.conn):
             item = content.update_entry(
                 runtime.conn,
@@ -501,7 +525,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             )
             revision(item)
         changed(item.book_id, "entry", item.id)
-        return item
+        return views.EntryDetail.read(item)
 
     @router.delete("/entries/{entry_id}", status_code=204)
     async def remove_entry(entry_id: str, empty_only: bool = False) -> Response:
@@ -754,12 +778,18 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
 
     @router.get("/books/{book_id}/revisions")
     async def revisions(
-        book_id: str, target_type: TargetType | None = None, target_id: str | None = None
-    ) -> list[Revision]:
+        book_id: str,
+        target_type: TargetType | None = None,
+        target_id: str | None = None,
+        view: views.View = "summary",
+    ) -> list[Revision] | list[views.RevisionSummary]:
         required(content.get_book(runtime.conn, book_id))
-        return changes.list_revisions(
+        items = changes.list_revisions(
             runtime.conn, book_id, target_type=target_type, target_id=target_id
         )
+        if view == "full":
+            return items
+        return [views.RevisionSummary.model_validate(item, from_attributes=True) for item in items]
 
     @router.get("/revisions/{revision_id}")
     async def get_revision(revision_id: str) -> Revision:

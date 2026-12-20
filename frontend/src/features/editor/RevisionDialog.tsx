@@ -93,7 +93,7 @@ export function RevisionDialog({
     setShowAutosaves(false);
     setError("");
     void request(
-      `/books/${bookId}/revisions?target_type=${targetType}&target_id=${targetId}`,
+      `/books/${bookId}/revisions?view=full&target_type=${targetType}&target_id=${targetId}`,
       z.array(revisionSchema),
     )
       .then((list) => {

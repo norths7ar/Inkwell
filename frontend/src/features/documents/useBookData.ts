@@ -78,8 +78,8 @@ export function useBookData(
       try {
         const [volumes, chapters, entries, folders, changes] = await Promise.all([
           request(`/books/${currentBookId}/volumes`, z.array(volumeSchema), { signal }),
-          request(`/books/${currentBookId}/chapters`, z.array(chapterSchema), { signal }),
-          request(`/books/${currentBookId}/entries`, z.array(entrySchema), { signal }),
+          request(`/books/${currentBookId}/chapters?view=full`, z.array(chapterSchema), { signal }),
+          request(`/books/${currentBookId}/entries?view=full`, z.array(entrySchema), { signal }),
           request(`/books/${currentBookId}/folders`, z.array(entryFolderSchema), { signal }),
           request(
             `/books/${currentBookId}/pending-changes?status=pending`,

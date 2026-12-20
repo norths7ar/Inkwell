@@ -31,7 +31,9 @@ async def content_workspace() -> AsyncIterator[tuple[httpx.AsyncClient, AppConfi
 
 
 async def history(client: httpx.AsyncClient, book_id: str, target_id: str) -> list[Revision]:
-    response = await client.get(f"/api/books/{book_id}/revisions", params={"target_id": target_id})
+    response = await client.get(
+        f"/api/books/{book_id}/revisions", params={"target_id": target_id, "view": "full"}
+    )
     response.raise_for_status()
     return TypeAdapter(list[Revision]).validate_json(response.content)
 

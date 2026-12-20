@@ -3,7 +3,7 @@
 from dataclasses import replace
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.references import EntityReference
@@ -93,6 +93,19 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if content.get_book(runtime.conn, book_id) is None:
             raise LookupError("Book not found")
         return sessions.list_sessions(runtime.conn, book_id)
+
+    @router.get("/books/{book_id}/sessions/search")
+    async def search_sessions(
+        book_id: str,
+        q: str,
+        limit: int = Query(default=20, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> sessions.SessionSearchPage:
+        if content.get_book(runtime.conn, book_id) is None:
+            raise LookupError("Book not found")
+        return sessions.search_session_messages(
+            runtime.conn, book_id, q, limit=limit, offset=offset
+        )
 
     @router.post("/books/{book_id}/sessions", status_code=201)
     async def create_session(book_id: str, body: SessionInput) -> Session:

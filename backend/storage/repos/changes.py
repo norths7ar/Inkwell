@@ -78,6 +78,11 @@ def _document_fields(item: Chapter | Entry) -> dict[str, FieldValue]:
     return fields
 
 
+def document_revision_token(item: Chapter | Entry) -> str:
+    data = json.dumps([item.id, _document_fields(item), item.content], ensure_ascii=False)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 def _proposal_fields(change: PendingChange) -> dict[str, FieldValue]:
     payload = (
         _ChapterChangePayload.model_validate_json(change.payload_json)

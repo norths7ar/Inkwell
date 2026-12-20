@@ -110,7 +110,7 @@ describe("工作区会话", () => {
       vi.fn<typeof fetch>(async (input) => {
         const url = String(input);
         if (url === "/api/books") return Response.json([book]);
-        if (url.endsWith("/chapters")) return Response.json(chapters);
+        if (url.endsWith("/chapters?view=full")) return Response.json(chapters);
         if (url.endsWith("/trash")) return Response.json({ chapters: [], entries: [] });
         if (url.includes("/search?"))
           return Response.json({
@@ -181,7 +181,7 @@ describe("工作区会话", () => {
     const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
       const url = String(input);
       if (url === "/api/books") return Response.json([book]);
-      if (url.endsWith("/chapters"))
+      if (url.endsWith("/chapters?view=full"))
         return Response.json([
           {
             id: first.id,
@@ -295,7 +295,7 @@ describe("工作区会话", () => {
       const fetchMock = vi.fn<typeof fetch>(async (input, options) => {
         const url = String(input);
         if (url === "/api/books") return Response.json([book, otherBook]);
-        if (url.endsWith("/chapters"))
+        if (url.endsWith("/chapters?view=full"))
           return Response.json(url.includes(otherBook.id) ? [] : [chapter]);
         if (url.endsWith("/trash")) {
           if (options?.method === "HEAD")
@@ -466,7 +466,7 @@ describe("工作区会话", () => {
       vi.fn<typeof fetch>(async (input) => {
         const url = String(input);
         if (url === "/api/books") return Response.json([book]);
-        if (url.endsWith("/chapters"))
+        if (url.endsWith("/chapters?view=full"))
           return Response.json(
             [first, second].map((document, index) => ({
               id: document.id,

@@ -140,7 +140,9 @@ def test_private_entry_blocks_new_references_but_preserves_sent_snapshots() -> N
                     headers={"content-type": "application/zip"},
                 )
             )
-            imported = (await client.get(f"/api/books/{imported_id}/entries")).raise_for_status()
+            imported = (
+                await client.get(f"/api/books/{imported_id}/entries?view=full")
+            ).raise_for_status()
             assert imported.json()[0]["visibility"] == "private"
             assert imported.json()[0]["content"] == "private-body"
 

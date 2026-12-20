@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
 
 from pydantic import TypeAdapter
 
@@ -125,6 +128,69 @@ def list_sessions(conn: sqlite3.Connection, book_id: str) -> list[Session]:
         (book_id,),
     ).fetchall()
     return [_session_from_row(row) for row in rows]
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSearchHit:
+    session_id: str
+    session_title: str
+    message_id: str
+    role: MessageRole
+    created_at: str
+    snippet: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSearchPage:
+    items: list[SessionSearchHit]
+    has_more: bool
+    next_offset: int | None
+
+
+def search_session_messages(
+    conn: sqlite3.Connection, book_id: str, query: str, *, limit: int, offset: int
+) -> SessionSearchPage:
+    """Return one excerpt per matching message, excluding references and tool data."""
+    term = query.strip()
+    if not term:
+        return SessionSearchPage([], False, None)
+    pattern = re.compile(re.escape(term), re.IGNORECASE)
+    rows = conn.execute(
+        """
+        SELECT m.session_id, s.title, m.id, m.role, m.created_at,
+               (SELECT group_concat(b.value ->> '$.text', char(10) ORDER BY b.key)
+                FROM json_each(m.blocks_json) AS b
+                WHERE b.value ->> '$.type' = 'text') AS body
+        FROM messages AS m JOIN sessions AS s ON s.id = m.session_id
+        WHERE m.book_id = ? AND m.role IN ('user', 'assistant')
+        ORDER BY m.created_at DESC, m.session_id, m.seq DESC
+        """,
+        (book_id,),
+    )
+    items: list[SessionSearchHit] = []
+    skipped = 0
+    with closing(rows):
+        for row in rows:
+            body = str(row["body"] or "")
+            match = pattern.search(body)
+            if not match:
+                continue
+            if skipped < offset:
+                skipped += 1
+                continue
+            if len(items) == limit:
+                return SessionSearchPage(items, True, offset + limit)
+            items.append(
+                SessionSearchHit(
+                    session_id=str(row["session_id"]),
+                    session_title=str(row["title"]),
+                    message_id=str(row["id"]),
+                    role=MessageRole(row["role"]),
+                    created_at=str(row["created_at"]),
+                    snippet=body[max(0, match.start() - 48) : match.end() + 48],
+                )
+            )
+    return SessionSearchPage(items, False, None)
 
 
 def update_session(
