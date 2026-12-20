@@ -186,7 +186,8 @@ namespace Inkwell.Desktop
                     view.Visible = true;
                     ReportState();
                 };
-                core.Navigate(origin.AbsoluteUri);
+                // Use a distinct entry URL so existing profiles bypass cached copies of "/".
+                core.Navigate(new Uri(origin, "index.html").AbsoluteUri);
             }
             catch (OperationCanceledException) { }
             catch (WebView2RuntimeNotFoundException)

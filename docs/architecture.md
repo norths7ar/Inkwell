@@ -6,7 +6,7 @@
 
 墨匣由 React 前端、FastAPI 单进程后端和本地 SQLite 数据库组成。后端同源托管 `frontend/dist`，前端通过相对路径访问 REST 与 SSE；开发时由 Vite 代理 `/api`。`service/__main__.py` 声明服务名 `inkwell`、仓库根目录、默认端口和环境变量前缀。`local-service` 负责 CLI、实例配置解析、进程归属、端口检查、锁和启停。只有工作进程才加载 FastAPI 应用，并把已解析的配置交给 `serve_backend`。
 
-前端使用单一入口：`frontend/index.html` 加载 `src/main.tsx`，由它挂载 `src/app/App.tsx`。应用层连接作品数据与导航，协调 [首页](../frontend/src/features/home/README.md)、工作区和设置的切换与过渡。
+前端使用单一入口：`frontend/index.html` 加载 `src/main.tsx`，由它挂载 `src/app/App.tsx`。入口 HTML 使用 `no-store`，带哈希的静态资源按文件名缓存。更新前关闭窗口，部署后重启服务并重新打开墨匣。应用层连接作品数据与导航，协调 [首页](../frontend/src/features/home/README.md)、工作区和设置的切换与过渡。
 
 `src/layouts/workspace` 负责索引、参考页、主稿和讨论区的布局和收折。专注临时隐藏其他区域；在侧栏与全页讨论之间切换时，布局改变，同一个讨论实例继续使用。`src/features` 按业务组织：首页负责书籍展示，文档功能组装目录、标签页与编辑现场，编辑、对话、审阅、搜索、作品设置和全局设置各自维护区内行为。目录和列表复用 `src/components/item-browser` 的条目结构；交互原语与公共样式统一控件、表面、状态和焦点。页面和交互的设计依据见 [设计原则与取舍](design.md)。
 
