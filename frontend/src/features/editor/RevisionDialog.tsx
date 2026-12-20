@@ -17,7 +17,7 @@ const sourceLabels: Readonly<Record<Revision["source"], string>> = {
   user: "手动保存",
   autosave: "自动保存",
   checkpoint: "操作前备份",
-  pending_apply: "采用建议",
+  pending_apply: "采纳建议",
   restore: "版本恢复",
 };
 

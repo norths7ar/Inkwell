@@ -77,7 +77,7 @@ export function ContentDiff({
   after,
   mode,
   beforeLabel = "提出建议时的内容",
-  afterLabel = "待采用版本",
+  afterLabel = "建议内容",
 }: {
   before: string;
   after: string;

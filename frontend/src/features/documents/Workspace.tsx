@@ -1,3 +1,4 @@
+import { clearReviewDraft } from "../../lib/reviewDraft";
 import {
   useCallback,
   useEffect,
@@ -24,8 +25,6 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
-  PanelRightClose,
-  PanelRightOpen,
   Pencil,
   Plus,
   RotateCcw,
@@ -114,7 +113,6 @@ import "./documents.css";
 
 export type { AppRoute } from "../../lib/workspaceSession";
 type BookRoute = Exclude<AppRoute, "shelf">;
-type PendingSortMode = "newest" | "oldest";
 type Selection = DocumentSelection;
 type TrashTarget = { id: string; title: string } & (
   { kind: "chapter" | "entry" } | { kind: "suggestion"; change: PendingChange }
@@ -195,7 +193,6 @@ export function Workspace({
   const approvedHistory = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
 
-  const [pendingFilter, setPendingFilter] = useState("");
   const {
     count: trashTotalCount,
     contents: trash,
@@ -266,14 +263,10 @@ export function Workspace({
   );
   const [reviewReturn, setReviewReturn] = useState(false);
   const [trashFilter, setTrashFilter] = useState("");
-  const [pendingSort, setPendingSort] = useState<PendingSortMode>("newest");
   const [selectedTrash, setSelectedTrash] = useState<Pick<TrashTarget, "kind" | "id"> | null>(null);
 
   const editing = route === "chapters" || isEntryRoute(route);
-  const [reviewChat, setReviewChat] = useState(false);
   const reviewing = route === "pending" && !settingsPage;
-  if (reviewChat && route !== "pending") setReviewChat(false);
-  const reviewChatOpen = reviewing && reviewChat;
   const layout = useWorkspaceLayout({
     bookId,
     mode:
@@ -288,7 +281,6 @@ export function Workspace({
               : editing
                 ? "editing"
                 : "main",
-    companionRequested: reviewChatOpen,
   });
   const { setCompanionOpen } = layout;
   const desk = useReferences(bookId, data.chapters, data.entries);
@@ -1303,31 +1295,59 @@ export function Workspace({
             : current.changes.filter((item) => item.id !== change.id),
       }));
       if (change.status === "pending") {
-        setPendingFilter("");
         setFocusPending(change.id);
       }
     }
     refresh();
   }
 
-  const visiblePending = useMemo(() => {
-    const q = pendingFilter.trim().toLowerCase();
-    const filtered = data.changes.filter(
-      (change) =>
-        !q ||
-        change.title.toLowerCase().includes(q) ||
-        change.after_content.toLowerCase().includes(q),
-    );
-    filtered.sort((a, b) => {
-      const ta = a.created_at ?? "";
-      const tb = b.created_at ?? "";
-      return pendingSort === "newest" ? tb.localeCompare(ta) : ta.localeCompare(tb);
-    });
-    return filtered;
-  }, [data.changes, pendingFilter, pendingSort]);
+  async function resolveSuggestion(
+    change: PendingChange,
+    action: "apply" | "reject",
+    content?: string,
+    confirmConflict?: boolean,
+  ) {
+    const existing = action === "apply" && change.action !== "create";
+    if (existing) {
+      const key = change.book_id + ":" + change.target_type + ":" + change.target_id;
+      await flushCreativeDocuments(change.book_id, [key]);
+      if (
+        (editor.current?.dirty &&
+          change.target_type === selected?.kind &&
+          change.target_id === selected.id) ||
+        hasDirtyDocumentDraft(key)
+      )
+        throw new Error("本地修改尚未保存，请先打开并保存后再操作。");
+    }
+    try {
+      const updated = await request("/pending-changes/" + change.id + "/" + action, pendingSchema, {
+        method: "POST",
+        body: {
+          expected_revision: change.revision_token,
+          expected_document_revision: existing ? change.preview?.document_revision : undefined,
+          content,
+          confirm_conflict: confirmConflict || undefined,
+        },
+      });
+      clearReviewDraft(change);
+      reviewChanged(updated);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) refresh();
+      throw failure;
+    }
+  }
 
-  const currentPending =
-    visiblePending.find((change) => change.id === focusPending) ?? visiblePending[0];
+  function reviewLocation(change: PendingChange) {
+    if (change.target_type === "chapter") {
+      const chapter = data.chapters.find((c) => c.id === change.target_id);
+      const volume = data.volumes.find((v) => v.id === chapter?.volume_id);
+      return ["章节", volume?.title].filter(Boolean).join("　·　");
+    }
+    const entry = data.entries.find((e) => e.id === change.target_id);
+    return entry
+      ? [entryKindLabel(entry.kind), entry.category].filter(Boolean).join("　·　")
+      : "资料";
+  }
 
   const trashItems = useMemo(() => {
     if (!trash) return [];
@@ -1353,7 +1373,7 @@ export function Workspace({
       ...trash.rejected_changes.map((change) => ({
         kind: "suggestion" as const,
         id: change.id,
-        title: change.title || "正文变更",
+        title: change.title || "无标题",
         kindLabel: "已拒绝建议",
         deletedAt: change.resolved_at ?? change.created_at ?? "",
         change,
@@ -1430,7 +1450,7 @@ export function Workspace({
       {book && route !== "shelf" && (
         <DeskHeader
           onHome={() => switchRoute("shelf")}
-          onSettings={settingsPage ? undefined : () => navigate(onSettings)}
+          onSettings={settingsPage || reviewing ? undefined : () => navigate(onSettings)}
           back={
             settingsPage || reviewing || route === "trash"
               ? {
@@ -1531,65 +1551,6 @@ export function Workspace({
               className="session-sidebar-target"
             />
 
-            {route === "pending" && !settingsPage && (
-              <>
-                <DirectoryToolbar
-                  searchValue={pendingFilter}
-                  onSearchChange={setPendingFilter}
-                  searchLabel="筛选待审变更"
-                  searchPlaceholder="筛选待审变更…"
-                  badge={
-                    data.changes.length > 0 ? (
-                      <span className="directory-toolbar-badge">{data.changes.length}</span>
-                    ) : null
-                  }
-                  more={
-                    <Menu label="待审变更排序" iconOnly size="toolbar-icon">
-                      <MenuItem onSelect={() => setPendingSort("newest")}>
-                        <Check
-                          size={14}
-                          className={pendingSort === "newest" ? "opacity-100" : "opacity-0"}
-                        />
-                        最新优先
-                      </MenuItem>
-                      <MenuItem onSelect={() => setPendingSort("oldest")}>
-                        <Check
-                          size={14}
-                          className={pendingSort === "oldest" ? "opacity-100" : "opacity-0"}
-                        />
-                        最旧优先
-                      </MenuItem>
-                    </Menu>
-                  }
-                />
-                {visiblePending.map((change) => (
-                  <BrowserItem
-                    key={change.id}
-                    selected={currentPending?.id === change.id}
-                    title={change.title || "正文变更"}
-                    meta={
-                      <>
-                        {change.action === "create"
-                          ? "新增"
-                          : change.action === "delete"
-                            ? "删除"
-                            : "修改"}
-                        {" · "}
-                        {change.target_type === "chapter" ? "章节" : "设定"}
-                        {change.created_at ? ` · ${formatRelativeTime(change.created_at)}` : ""}
-                      </>
-                    }
-                    onActivate={() => setFocusPending(change.id)}
-                  />
-                ))}
-                {visiblePending.length === 0 && (
-                  <p className="directory-empty">
-                    {pendingFilter ? "没有匹配的建议" : "暂无待审变更"}
-                  </p>
-                )}
-              </>
-            )}
-
             {route === "trash" && (
               <>
                 <DirectoryToolbar
@@ -1614,7 +1575,7 @@ export function Workspace({
                   const isSelected =
                     activeTrashItem?.kind === item.kind && activeTrashItem.id === item.id;
                   const deletedTime = formatRelativeTime(item.deletedAt);
-                  const restoreLabel = item.kind === "suggestion" ? "放回待审" : "还原";
+                  const restoreLabel = item.kind === "suggestion" ? "放回审阅" : "还原";
                   return (
                     <BrowserItem
                       key={`${item.kind}:${item.id}`}
@@ -1656,7 +1617,7 @@ export function Workspace({
         }
         main={
           <>
-            {layout.mode !== "discussion" && notice}
+            {layout.mode !== "discussion" && !reviewing && notice}
             {settingsPage}
 
             {editing && !settingsPage && (
@@ -1745,7 +1706,6 @@ export function Workspace({
                       onHistory={() => navigate(() => setHistoryOpen(true))}
                       pendingCount={currentDocPending.length}
                       onOpenPending={() => {
-                        setPendingFilter("");
                         const first = currentDocPending[0];
                         if (first) setFocusPending(first.id);
                         navigate(() => onRouteChange("pending"));
@@ -1795,8 +1755,8 @@ export function Workspace({
                             <Button
                               variant="ghost"
                               size="icon"
-                              title="返回待审变更"
-                              aria-label="返回待审变更"
+                              title="返回审阅"
+                              aria-label="返回审阅"
                               onClick={() =>
                                 navigate(() => {
                                   setReviewReturn(false);
@@ -1869,67 +1829,6 @@ export function Workspace({
               </div>
             )}
 
-            {(reviewing || reviewReturn) && (
-              <div
-                className={`pending-content${reviewing ? "" : " is-parked"}`}
-                aria-hidden={!reviewing}
-                inert={!reviewing}
-              >
-                <div className="panel-toolbar review-toolbar">
-                  <h2>待审建议</h2>
-                  <span className="muted">{data.changes.length} 项待确认</span>
-                  <Button
-                    variant="ghost"
-                    size="toolbar-icon"
-                    className="review-chat-toggle"
-                    aria-label={reviewChatOpen ? "收起讨论面板" : "展开讨论面板"}
-                    title={reviewChatOpen ? "收起讨论面板" : "展开讨论面板"}
-                    aria-expanded={reviewChatOpen}
-                    aria-controls="workspace-chat"
-                    disabled={!bookId}
-                    onClick={() => setReviewChat(!reviewChatOpen)}
-                  >
-                    {reviewChatOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-                  </Button>
-                </div>
-                <PendingPanel
-                  key={bookId}
-                  showHeading={false}
-                  changes={currentPending ? [currentPending] : []}
-                  totalCount={data.changes.length}
-                  emptyTitle={pendingFilter ? "没有匹配的建议" : "暂无待审变更"}
-                  onChanged={reviewChanged}
-                  volumes={data.volumes}
-                  canOpenTarget={(change) =>
-                    (change.target_type === "chapter" ? data.chapters : data.entries).some(
-                      (item) => item.id === change.target_id,
-                    )
-                  }
-                  onOpenTarget={(change) => {
-                    if (change.target_id) {
-                      choose({ kind: change.target_type, id: change.target_id }, undefined, () =>
-                        setReviewReturn(true),
-                      );
-                    }
-                  }}
-                  focusedId={currentPending?.id ?? null}
-                  beforeApply={async (change) => {
-                    await flushCreativeDocuments(bookId ?? undefined, [
-                      `${bookId}:${change.target_type}:${change.target_id}`,
-                    ]);
-                    return (
-                      !(
-                        editor.current?.dirty &&
-                        change.target_type === selected?.kind &&
-                        change.target_id === selected?.id
-                      ) &&
-                      !hasDirtyDocumentDraft(`${bookId}:${change.target_type}:${change.target_id}`)
-                    );
-                  }}
-                />
-              </div>
-            )}
-
             {route === "trash" && !settingsPage && (
               <div className="trash-content">
                 <div className="panel-toolbar">
@@ -1955,7 +1854,7 @@ export function Workspace({
                         onClick={() => void restoreTrashItem(activeTrashItem)}
                       >
                         <RotateCcw size={14} />
-                        {activeTrashItem.kind === "suggestion" ? "重新放回待审" : "还原"}
+                        {activeTrashItem.kind === "suggestion" ? "放回审阅" : "还原"}
                       </Button>
                       <Button
                         tone="danger"
@@ -1980,23 +1879,13 @@ export function Workspace({
                     正在读取回收站…
                   </p>
                 ) : activeTrashItem?.kind === "suggestion" ? (
-                  <section className="pending-panel" aria-label="已拒绝建议">
-                    <div className="pending-review-header">
-                      <div className="pending-review-title">
-                        <h3>
-                          {activeTrashItem.change.target_type === "chapter" ? "章节" : "设定"}：
-                          {activeTrashItem.title}
-                        </h3>
-                      </div>
-                    </div>
-                    <SuggestionPreview
-                      key={activeTrashItem.id}
-                      change={activeTrashItem.change}
-                      volumes={data.volumes}
-                    />
-                  </section>
+                  <SuggestionPreview
+                    key={activeTrashItem.id}
+                    change={activeTrashItem.change}
+                    volumes={data.volumes}
+                  />
                 ) : activeTrashItem ? (
-                  <div className="trash-preview">
+                  <div key={activeTrashItem.id} className="trash-preview">
                     <h2 className="trash-preview-title">{activeTrashItem.title || "无标题"}</h2>
                     <p className="trash-preview-meta">
                       {activeTrashItem.kindLabel}
@@ -2046,13 +1935,11 @@ export function Workspace({
                   route === "discussion"
                     ? undefined
                     : () => {
-                        if (reviewing) setReviewChat(false);
-                        else setCompanionOpen(false);
+                        setCompanionOpen(false);
                       }
                 }
                 sidebarTarget={sessionSidebar}
                 onPending={(id) => {
-                  setPendingFilter("");
                   setFocusPending(id);
                   navigate(() => onRouteChange("pending"));
                 }}
@@ -2061,6 +1948,33 @@ export function Workspace({
           )
         }
       >
+        {reviewing && bookId && (
+          <main className="review-stage">
+            {notice}
+            {loaded && (
+              <PendingPanel
+                key={bookId}
+                changes={data.changes}
+                focusedId={focusPending}
+                onSelect={setFocusPending}
+                onResolve={resolveSuggestion}
+                volumes={data.volumes}
+                getLocation={reviewLocation}
+                canOpenTarget={(change) =>
+                  (change.target_type === "chapter" ? data.chapters : data.entries).some(
+                    (item) => item.id === change.target_id,
+                  )
+                }
+                onOpenTarget={(change) => {
+                  if (change.target_id)
+                    choose({ kind: change.target_type, id: change.target_id }, undefined, () =>
+                      setReviewReturn(true),
+                    );
+                }}
+              />
+            )}
+          </main>
+        )}
         {bookId && (
           <BookSearch
             key={bookId}

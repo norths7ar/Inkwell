@@ -15,15 +15,7 @@ function readLayout(key: string | null) {
     return defaults;
   }
 }
-export function useWorkspaceLayout({
-  bookId,
-  mode,
-  companionRequested,
-}: {
-  bookId: string | null;
-  mode: Mode;
-  companionRequested: boolean;
-}) {
+export function useWorkspaceLayout({ bookId, mode }: { bookId: string | null; mode: Mode }) {
   const key = bookId && "inkwell:layout:" + bookId;
   const [preferences, setPreferences] = useState(() => readLayout(key));
   useEffect(() => {
@@ -38,11 +30,11 @@ export function useWorkspaceLayout({
   const solo = focused && mode === "editing";
   const sidebarClosed =
     mode === "hidden" ||
+    mode === "review" ||
     mode === "settings" ||
     solo ||
     ((mode === "editing" || mode === "discussion") && sidebarCollapsed);
-  const chatVisible =
-    mode === "discussion" || companionRequested || (mode === "editing" && companionOpen && !solo);
+  const chatVisible = !solo && (mode === "discussion" || (mode === "editing" && companionOpen));
   return {
     mode,
     sidebarClosed,
@@ -123,7 +115,7 @@ export function WorkspaceLayout({
   references: ReactNode;
 }) {
   const { mode, sidebarClosed, chatVisible, solo } = layout;
-  const discussion = mode === "discussion";
+  const hideDocument = mode === "discussion" || mode === "review";
   return (
     <div
       className="app-shell workspace-shell"
@@ -146,7 +138,7 @@ export function WorkspaceLayout({
       </aside>
       {references}
       <div className={mode === "settings" ? "workspace-body settings-view" : "workspace-body"}>
-        <main className="workspace-document" aria-hidden={discussion} inert={discussion}>
+        <main className="workspace-document" aria-hidden={hideDocument} inert={hideDocument}>
           {main}
         </main>
         <div

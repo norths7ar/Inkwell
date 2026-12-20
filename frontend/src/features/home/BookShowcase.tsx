@@ -76,7 +76,7 @@ export function BookShowcase({
             {pending > 0 && (
               <button type="button" onClick={() => launch({ route: "pending" })}>
                 <FileCheck2 size={17} />
-                <span>{pending} 处修改待审阅</span>
+                <span>审阅 · {pending} 条建议</span>
               </button>
             )}
           </>

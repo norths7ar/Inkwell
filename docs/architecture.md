@@ -2,7 +2,7 @@
 
 ## 系统边界
 
-[Windows 桌面端](../desktop/README.md) 使用 WebView2 加载与浏览器相同的页面。窗口管理由桌面端负责，通过 `python -m service start --json` 启动或复用后端。两个入口共享数据库，各自保留本地草稿和浏览位置。首页按选中的作品请求 `GET /api/books/{book_id}/activity`，只读取最近文档和会话的摘要及待审数量。
+[Windows 桌面端](../desktop/README.md) 使用 WebView2 加载与浏览器相同的页面。窗口管理由桌面端负责，通过 `python -m service start --json` 启动或复用后端。两个入口共享数据库，各自保留本地草稿和浏览位置。首页按选中的作品请求 `GET /api/books/{book_id}/activity`，只读取最近文档和会话的摘要及需要审阅的建议数。
 
 墨匣由 React 前端、FastAPI 单进程后端和本地 SQLite 数据库组成。后端同源托管 `frontend/dist`，前端通过相对路径访问 REST 与 SSE；开发时由 Vite 代理 `/api`。`service/__main__.py` 声明服务名 `inkwell`、仓库根目录、默认端口和环境变量前缀。`local-service` 负责 CLI、实例配置解析、进程归属、端口检查、锁和启停。只有工作进程才加载 FastAPI 应用，并把已解析的配置交给 `serve_backend`。
 
@@ -107,4 +107,4 @@ pnpm test
 pnpm build
 ```
 
-测试使用模拟模型响应与独立临时数据，不需要真实模型凭据。
+前端的创作流程测试会调用仓库根目录的 `.venv`，首次运行前先执行 `uv sync --locked`。在 `frontend/` 执行 `pnpm exec vitest run writing.test.tsx discussion.test.tsx` 可单独检查写作、审阅、导出和讨论流程。每个场景在随机回环端口启动独立的 FastAPI 实例，使用 `.tmp/` 下的临时 SQLite 数据库。组件在 jsdom 中发出真实 HTTP 请求，模型回复由本地样本提供。下载由测试接收，跨窗口更新通过重新加载或过期提交触发的刷新验证，不依赖正在运行的墨匣服务或真实模型凭据。

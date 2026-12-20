@@ -24,7 +24,7 @@ export function BookMenu({
       </MenuItem>
       <MenuItem onSelect={() => void downloadBook(book.id, "zip").catch(onError)}>
         <Download size={15} />
-        导出作品
+        导出作品包
       </MenuItem>
       {books.length > 1 && (
         <>

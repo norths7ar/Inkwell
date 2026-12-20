@@ -1,56 +1,3 @@
-.pending-panel {
-  flex: 1 1 0;
-  height: auto;
-}
-
-.pending-panel .pending-review {
-  flex: 1 1 0;
-}
-
-.pending-panel .pending-review-header {
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-inline: clamp(14px, 2.5vw, 42px);
-  padding-block: clamp(10px, 1.8vh, 22px);
-  background: #faf5e9;
-}
-
-.pending-panel .pending-review-actions {
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.pending-panel .pending-review-title {
-  flex: 1 1 12rem;
-}
-
-.pending-panel .pending-review-title h3 {
-  font:
-    650 clamp(16px, 1.3vw, 25px) / 1.5 "Noto Serif SC Variable",
-    Georgia,
-    serif;
-}
-
-.pending-panel .pending-meta-strip {
-  padding-inline: clamp(14px, 2.5vw, 42px);
-  background: #f7f0e2;
-}
-
-.pending-panel .pending-review-actions > button {
-  white-space: nowrap;
-}
-
-.pending-panel .pending-review-body {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  padding: clamp(12px, 2vh, 28px) clamp(14px, 2.5vw, 42px);
-}
-
-.pending-panel .pending-review-body > :not(.review-diff-area) {
-  flex: none;
-}
-
 .review-diff-area {
   display: flex;
   flex: 1 0 12rem;
@@ -118,23 +65,332 @@
   outline-offset: -2px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .pending-content:not(.is-parked) .review-diff-grid > div {
-    animation: review-sheet-lay 240ms cubic-bezier(0.23, 0.8, 0.22, 1);
+.review-proof {
+  --ink: #254b66;
+  --serif: "Noto Serif SC Variable", serif;
+  color: #393932;
+  width: 100%;
+  font:
+    14px "Microsoft YaHei",
+    sans-serif;
+  button {
+    display: flex;
+    align-items: center;
+    color: inherit;
+    gap: 9px;
+    cursor: pointer;
+    padding: 7px;
+    border-radius: 6px;
+    transition: 0.18s;
+  }
+  button:hover:not(:disabled) {
+    background: #fff9;
+    color: var(--ink);
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  svg {
+    width: 18px;
+    height: 18px;
+    stroke-width: 1.65;
+    flex: none;
+  }
+  .actions .ink {
+    background: #23455d;
+    color: #fffdf6;
+    box-shadow: 0 3px 8px #15304920;
+  }
+  .actions .ink:hover:not(:disabled) {
+    background: #365970;
+    color: white;
+  }
+  .actions .remove:hover:not(:disabled) {
+    background: #803924;
+    color: white;
+  }
+  h2 {
+    overflow-wrap: anywhere;
+  }
+  .folio button {
+    padding: 2px;
+    color: inherit;
+  }
+  .review-notice {
+    color: #8c4128;
+    flex: 1 1 12rem;
+    overflow-wrap: anywhere;
+  }
+  &.rejected {
+    padding: 12px 18px;
+    flex: 1;
+    min-height: 0;
+  }
+  &.rejected .diff article {
+    padding: 22px 6%;
+    font-size: 16px;
+  }
+  &.rejected .decision {
+    font-size: 13px;
+    min-height: unset;
+  }
+  & {
+    display: flex;
+    height: 100%;
+    gap: 3vw;
+    padding: 2vh 6vw 2.4vh;
+  }
+  h2 {
+    font: 600 clamp(23px, 1.65vw, 32px) var(--serif);
+    color: var(--ink);
+    margin: 0 0 1.15em;
+  }
+  .queue {
+    width: 18%;
+    overflow: auto;
+    padding-top: 1.6vh;
+  }
+  .queue h2 {
+    padding-left: 12px;
+    margin-bottom: 0.82em;
+  }
+  .queue h2 small {
+    font-size: 0.72em;
+    font-weight: 450;
+  }
+  .queue button {
+    font: 500 clamp(15px, 1vw, 19px) var(--serif);
+    width: 100%;
+    margin: 5px 0;
+    padding: 15px 12px;
+    text-align: left;
+  }
+  .queue button.on {
+    background: #fffdf6b8;
+    color: var(--ink);
+    font-weight: 650;
+  }
+  .queue button div {
+    overflow-wrap: anywhere;
+  }
+  .queue button svg {
+    flex: none;
+    width: 16px;
+    color: #486479;
+  }
+  .queue button small {
+    flex: none;
+    font: 13px "Microsoft YaHei";
+    color: #896a50;
+    margin-left: auto;
+  }
+  .diff {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 2vh 1.5vw;
+  }
+  .diff.single {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: min(51vw, 940px);
+    margin: 0 auto;
+  }
+  .diff article {
+    background: #fffdf7;
+    box-shadow: 0 7px 20px #45362119;
+    min-height: 0;
+    overscroll-behavior: contain;
+    padding: clamp(24px, 3.7vw, 80px) 8.5% 10%;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #88786440 transparent;
+    font: clamp(17px, 1.14vw, 21px)/2 var(--serif);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: review-sheets 0.25s ease-out;
+    }
+  }
+  .folio {
+    font: 14px/1.8 "Microsoft YaHei";
+    letter-spacing: 0.06em;
+    color: #837863;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 1.1em;
+  }
+  .folio svg {
+    width: 15px;
+  }
+  .proof-text .cm-editor,
+  .proof-text .cm-scroller,
+  .proof-text .cm-content {
+    font: inherit;
+    letter-spacing: 0.025em;
+    background: none;
+    padding: 0;
+    outline: none;
+    overflow: visible;
+  }
+  .proof-text .cm-content {
+    caret-color: var(--ink);
+  }
+  .proof-text .cm-line {
+    padding: 0;
+    margin-bottom: 0.52em;
+    white-space: pre-wrap;
+    display: block;
+  }
+  .proof-text span {
+    display: inline;
+  }
+  .proof-text .cm-selectionBackground {
+    background: #ccdeeb;
+  }
+  .old .revision,
+  h2 del {
+    --stroke: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 22' preserveAspectRatio='none' fill='%23ce623c'><path opacity='.25' d='M1 1.6 Q32 .5 69 1.2 L158 .5 160 18.6 Q135 20 93 19.6 L0 20.8Z'/><path opacity='.12' d='M1 3.6 L85 2.7 159 2.3 158 16.8 87 18 2 18.4Z'/></svg>");
+  }
+  .new .revision {
+    --stroke: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 22' preserveAspectRatio='none' fill='%235ba568'><path opacity='.25' d='M1 1.6 Q32 .5 69 1.2 L158 .5 160 18.6 Q135 20 93 19.6 L0 20.8Z'/><path opacity='.12' d='M1 3.6 L85 2.7 159 2.3 158 16.8 87 18 2 18.4Z'/></svg>");
+  }
+  .revision,
+  h2 del {
+    background: var(--stroke) center calc(83% + 0.12em) / 100% 62% no-repeat;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  .decision,
+  .actions,
+  .flip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .decision {
+    flex-wrap: wrap;
+    grid-column: 1/-1;
+    color: #705f49;
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .actions {
+    margin-left: auto;
+    color: #393932;
+  }
+  .actions button {
+    white-space: nowrap;
+    font-size: 16px;
+    padding: 10px 22px;
+  }
+  .actions .remove {
+    background: #914d39;
+    color: white;
+  }
+  .flip {
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+  .restore {
+    color: var(--ink);
+  }
+  .review-end {
+    margin: auto;
+    text-align: center;
+    padding-right: 18%;
+  }
+  .review-end svg {
+    width: 44px;
+    height: 44px;
+    color: var(--ink);
+    margin-bottom: 24px;
+  }
+  @media (max-width: 1100px) {
+    & {
+      gap: 1vw;
+    }
+    .queue button {
+      padding: 12px 6px;
+      gap: 5px;
+    }
+    .diff article {
+      padding: 24px 6%;
+    }
+    .actions button {
+      padding: 9px 12px;
+    }
+    .decision {
+      gap: 5px;
+      font-size: 13px;
+    }
+    .diff.single {
+      max-width: 66vw;
+    }
   }
 
-  .pending-content .review-diff-grid > div:first-child {
-    --review-sheet-origin: 14px;
+  @media (max-width: 1400px) {
+    & {
+      padding-inline: 3vw;
+    }
+    & {
+      gap: 2vw;
+    }
+    .diff article {
+      padding: 32px 7%;
+    }
+    .queue {
+      width: 17%;
+    }
+  }
+  @media (max-width: 900px) {
+    .queue button {
+      font-size: 14px;
+      flex-wrap: wrap;
+    }
+    .queue button svg {
+      display: none;
+    }
+    .diff article {
+      font-size: 16px;
+    }
+    .decision {
+      flex-wrap: wrap;
+    }
+    .actions {
+      gap: 3px;
+    }
   }
 
-  .pending-content .review-diff-grid > div:last-child {
-    --review-sheet-origin: -14px;
+  .old .target-change {
+    box-shadow: inset 0 -2px #bc795f;
+  }
+  .new .target-change {
+    box-shadow: inset 0 -2px #67916a;
+  }
+
+  h2 mark {
+    color: inherit;
+  }
+  h2 mark:not(.revision) {
+    background: none;
+  }
+  h2 del {
+    text-decoration: none;
+  }
+  h2 .title-arrow {
+    display: inline;
+    margin: 0 0.7em;
+    color: #8f826c;
+    font-weight: 400;
   }
 }
 
-@keyframes review-sheet-lay {
+@keyframes review-sheets {
   from {
-    opacity: 0;
-    translate: var(--review-sheet-origin, 0) 10px;
+    opacity: 0.38;
+    transform: translateY(6px);
   }
 }

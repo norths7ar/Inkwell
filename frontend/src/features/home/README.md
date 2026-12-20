@@ -6,7 +6,7 @@
 
 `HomeScene` 从 `books` 接收展示数据，把进入作品、新建、导入与打开全局设置交给 `onEnterWorkspace(bookId)`、`onNewBook()`、`onImportBook()`、`onOpenSettings()`。它负责场景内的选择与书籍过渡；作品加载、管理与导航由 `src/app/App.tsx` 接入。
 
-`renderHeader({ selectedBook, returnToDesk, onOpenSettings })` 允许应用接入它的窗口标题栏，`renderShowcase({ book, onEnterWorkspace })` 允许应用接入作品信息与管理菜单。正式应用在作品详情中显示简介、字数和章节数，以及可用的文档、讨论和待审阅入口。
+`renderHeader({ selectedBook, returnToDesk, onOpenSettings })` 允许应用接入它的窗口标题栏，`renderShowcase({ book, onEnterWorkspace })` 允许应用接入作品信息与管理菜单。正式应用在作品详情中显示简介、字数和章节数，以及可用的文档、讨论和审阅入口。
 
 空书架在中央提供「添加第一本书」入口，新建与导入在该入口内选择；全局设置仍可访问。
 

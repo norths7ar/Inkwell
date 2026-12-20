@@ -1,16 +1,11 @@
 @layer components {
   .document-content,
-  .pending-content,
   .trash-content {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
     min-width: 0;
-  }
-
-  .pending-content {
-    overflow-y: auto;
   }
 
   .trash-content > .empty-state {
@@ -203,7 +198,6 @@
   .markdown-input .cm-scroller {
     overscroll-behavior: contain;
   }
-  .pending-content,
   .trash-content {
     margin: clamp(8px, 1.5vw, 24px);
     background: #fffdf7;
@@ -212,19 +206,8 @@
     box-shadow: 0 7px 20px #45362119;
     overflow: auto;
   }
-  .pending-content.is-parked {
-    /* Retain the two diff scrollboxes while the author checks the current document. */
-    position: absolute;
-    inset: 0;
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .review-toolbar {
-    flex: none;
-  }
-  .review-chat-toggle {
-    flex: none;
-    margin-inline-start: auto;
+  .trash-content:has(.rejected .diff:not(.single)) {
+    width: min(100% - 6vw, 1740px);
   }
   .trash-preview-title,
   .trash-preview-body {

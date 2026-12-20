@@ -9,7 +9,7 @@ import { COVER_TYPES, useBookSettingsDraft } from "./bookSettingsForm";
 import "./book-settings-page.css";
 
 const EXPORT_FORMATS = [
-  { value: "zip", label: "ZIP 完整包" },
+  { value: "zip", label: "作品包（ZIP）" },
   { value: "md", label: "Markdown 正文" },
   { value: "txt", label: "TXT 正文" },
 ] as const;
@@ -208,6 +208,9 @@ export function BookSettingsPage({
 
             <section className="book-settings-page-exports">
               <h2>导出作品</h2>
+              <p className="muted">
+                作品包包含正式正文、设定、封面和作品设置，可导入墨匣。不含讨论、建议、历史版本和回收站。
+              </p>
               <div className="book-settings-page-export-actions">
                 {EXPORT_FORMATS.map(({ value, label }) => (
                   <Button

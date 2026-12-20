@@ -477,11 +477,11 @@ export function Editor({
             <button
               type="button"
               className="editor-pending-pill"
-              title={`查看当前文档的 ${pendingCount} 条待审变更`}
+              title={`审阅当前文档的 ${pendingCount} 条建议`}
               onClick={onOpenPending}
             >
               <GitCompareArrows size={13} />
-              <span>待审 {pendingCount}</span>
+              <span>审阅 {pendingCount}</span>
             </button>
           )}
           {onQuoteSelection && hasSelection && (

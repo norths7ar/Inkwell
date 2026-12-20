@@ -1,279 +1,469 @@
-import { useState, type ReactNode } from "react";
-import { Check, RotateCcw, X } from "lucide-react";
-import { ContentDiff } from "../../components/ContentDiff";
-import { Alert, Badge, Button, EmptyState } from "../../components/ui";
-import { errorText, request } from "../../lib/api";
-import { pendingSchema, type PendingChange, type Volume } from "../../lib/schema";
-
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { EditorView } from "@codemirror/view";
+import {
+  Check,
+  Feather,
+  ChevronLeft,
+  ChevronRight,
+  PencilLine,
+  RotateCcw,
+  Trash2,
+  Plus,
+  ArrowUpRight,
+} from "lucide-react";
+import { entryKinds } from "../../lib/documentKinds";
+import { useReviewDraft } from "../../lib/reviewDraft";
+import type { PendingChange, Volume } from "../../lib/schema";
+import { compare, ReviewText } from "./ReviewText";
 import "./pending-review.css";
 
-const fieldLabels: Readonly<Record<string, string>> = {
-  title: "标题",
-  volume_id: "所属分卷",
-  summary: "摘要",
-  sort_order: "排序值",
-  kind: "资料类型",
-  category: "分类",
-  visibility: "可见范围",
-  meta_json: "附带属性",
-};
-const kindLabels: Readonly<Record<string, string>> = {
-  character: "角色",
-  world: "世界观",
-  outline: "提纲",
-  note: "笔记",
-};
-
-function fieldValue(field: string, value: string | number | null, volumes: Volume[]): string {
-  if (value === null || value === "") return "（无）";
-  if (field === "volume_id")
-    return volumes.find((volume) => volume.id === value)?.title ?? "已删除的分卷";
-  if (field === "visibility") {
-    if (value === "local") return "公开";
-    if (value === "global") return "仅全局";
-    if (value === "private") return "仅自己";
-  }
-  if (field === "kind") return kindLabels[String(value)] ?? String(value);
-  return String(value);
-}
-
-function actionLabel(action: PendingChange["action"]) {
-  return action === "create" ? "新增" : action === "delete" ? "删除" : "修改";
-}
-
-export function SuggestionPreview({
-  change,
-  volumes,
-}: {
-  change: PendingChange;
+type Action = "apply" | "reject";
+type Props = {
+  changes: PendingChange[];
+  focusedId: string | null;
+  onSelect: (id: string) => void;
   volumes: Volume[];
-}) {
+  getLocation: (change: PendingChange) => string;
+  onOpenTarget: (change: PendingChange) => void;
+  canOpenTarget: (change: PendingChange) => boolean;
+  onResolve: (
+    change: PendingChange,
+    action: Action,
+    content?: string,
+    confirmConflict?: boolean,
+  ) => Promise<void>;
+};
+type PreviewProps = { change: PendingChange; volumes: Volume[] };
+
+function locationOf(change: PendingChange, volumes: Volume[]) {
+  const value = (field: string) => change.field_changes?.find((f) => f.field === field)?.after;
+  if (change.target_type === "chapter") {
+    const id = value("volume_id");
+    return (
+      "章节　·　" + (id ? (volumes.find((v) => v.id === id)?.title ?? "分卷已移除") : "未分卷")
+    );
+  }
+  const kind = entryKinds.find((k) => k.kind === value("kind"))?.label ?? "资料";
+  return kind + "　·　" + (value("category") || "未分类");
+}
+
+function currentTitle(change: PendingChange) {
   return (
-    <>
-      <div className="pending-meta-strip">
-        <span className="pending-meta-item">
-          操作 <strong>{actionLabel(change.action)}</strong>
-        </span>
-        {change.created_at && (
-          <span className="pending-meta-item">
-            创建时间 <strong>{new Date(change.created_at).toLocaleString("zh-CN")}</strong>
-          </span>
-        )}
-      </div>
-      <div className="pending-review-body">
-        {change.baseline_available === false && (
-          <p className="muted">
-            这条旧建议未记录完整的修改基线，无法安全应用。请让 AI 根据当前文档重新提出建议。
-          </p>
-        )}
-        {change.action === "delete" && (
-          <p>应用后，文档将移入回收站。仍用默认标题、从未填写过内容的空白文档会直接删除。</p>
-        )}
-        {!!change.field_changes?.length && (
-          <table className="review-fields">
-            <caption>文档信息变化</caption>
-            <thead>
-              <tr>
-                <th scope="col">项目</th>
-                <th scope="col">提出建议时</th>
-                <th scope="col">应用后</th>
-              </tr>
-            </thead>
-            <tbody>
-              {change.field_changes.map((field) => (
-                <tr key={field.field}>
-                  <th scope="row">{fieldLabels[field.field] ?? field.field}</th>
-                  <td>{fieldValue(field.field, field.before, volumes)}</td>
-                  <td>{fieldValue(field.field, field.after, volumes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <ContentDiff
-          key={change.id}
-          before={change.before_content}
-          after={change.action === "delete" ? "" : change.after_content}
-          mode="split"
-          beforeLabel="提出建议时的内容"
-          afterLabel={change.action === "delete" ? "删除后" : "待采用版本"}
-        />
-      </div>
-    </>
+    change.preview?.current_title ??
+    String(change.field_changes?.find((f) => f.field === "title")?.before ?? change.title)
   );
+}
+
+function presentationKey(change: PendingChange) {
+  return JSON.stringify([change.id, change.revision_token, change.preview?.document_revision]);
+}
+function blocked(change: PendingChange) {
+  const preview = change.preview;
+  if (!change.revision_token) return "无法核对建议版本，请刷新后再试。";
+  if (change.action === "create") return "";
+  if (!preview?.document_revision) return "无法核对当前稿，请刷新后再试。";
+  if (
+    preview.status === "conflict" &&
+    (change.action === "delete" || !preview.conflict_fields.length)
+  )
+    return preview.message || "当前稿已变化，请重新提出建议。";
+  if (
+    change.action === "update" &&
+    (preview.merged_title === null || preview.merged_content === null)
+  )
+    return preview.message || "无法核对建议稿，请刷新后再试。";
+  return "";
 }
 
 export function PendingPanel({
   changes,
-  totalCount,
-  onChanged,
-  beforeApply,
   focusedId,
-  showHeading = true,
-  toolbarStart,
+  onSelect,
+  onResolve,
+  volumes,
   onOpenTarget,
   canOpenTarget,
-  volumes = [],
-  emptyTitle = "暂无待审变更",
-}: {
-  changes: PendingChange[];
-  totalCount?: number;
-  onChanged: (change?: PendingChange) => void;
-  beforeApply: (change: PendingChange) => boolean | Promise<boolean>;
-  focusedId: string | null;
-  showHeading?: boolean;
-  toolbarStart?: ReactNode;
-  onOpenTarget?: (change: PendingChange) => void;
-  canOpenTarget?: (change: PendingChange) => boolean;
-  volumes?: Volume[];
-  emptyTitle?: string;
-}) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<{ id: string; text: string } | null>(null);
-  const [resolved, setResolved] = useState<PendingChange | null>(null);
-
-  async function resolve(change: PendingChange, action: "apply" | "reject" | "reopen") {
-    setBusy(change.id);
+  getLocation,
+}: Props) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
+  const lock = useRef(0);
+  const index = Math.max(
+    0,
+    changes.findIndex((c) => c.id === focusedId),
+  );
+  const change = changes[index];
+  const [reviewed, setReviewed] = useState(false);
+  const queue = useRef<HTMLDivElement>(null);
+  const selectedId = change?.id;
+  useLayoutEffect(() => {
+    if (selectedId && selectedId !== focusedId) onSelect(selectedId);
+    queue.current?.querySelector(".on")?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedId, focusedId, onSelect]);
+  async function resolve(action: Action, content?: string, confirmConflict?: boolean) {
+    if (!change || busy || Date.now() < lock.current) return;
+    setBusy(true);
     setError(null);
+    const next = changes[index + 1] ?? changes[index - 1];
     try {
-      if (action === "apply" && !(await beforeApply(change))) {
-        setError({
-          id: change.id,
-          text: "本地修改尚未保存，请处理保存失败后再应用此变更。",
-        });
-        return;
-      }
-      const updated = await request(`/pending-changes/${change.id}/${action}`, pendingSchema, {
-        method: "POST",
-        body: {
-          expected_revision: change.revision_token,
-          expected_document_revision:
-            action === "apply" ? change.preview?.document_revision : undefined,
-        },
+      await onResolve(change, action, content, confirmConflict);
+      lock.current = Date.now() + 390;
+      setReviewed(true);
+      if (next) onSelect(next.id);
+    } catch (reason) {
+      setError({
+        key: presentationKey(change),
+        message: reason instanceof Error ? reason.message : "未能处理建议，请重试。",
       });
-      setResolved(action === "reopen" ? null : updated);
-      onChanged(updated);
-    } catch (failure) {
-      setError({ id: change.id, text: errorText(failure) });
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
-
-  function openButton(change: PendingChange) {
-    if (!onOpenTarget || !change.target_id) return null;
-    return (
-      <Button
-        variant="ghost"
-        disabled={busy !== null || (canOpenTarget && !canOpenTarget(change))}
-        onClick={() => onOpenTarget(change)}
-      >
-        打开当前文档
-      </Button>
-    );
-  }
-
-  const visibleError =
-    error && (changes.some((change) => change.id === error.id) || resolved?.id === error.id)
-      ? error.text
-      : "";
-
   return (
-    <section className="pending-panel" aria-label="待审变更">
-      {showHeading && (
-        <div className="panel-toolbar">
-          <div className="row">
-            {toolbarStart}
-            <h2>待审变更</h2>
-          </div>
-          <Badge>{totalCount ?? changes.length} 项待确认</Badge>
-        </div>
-      )}
-      {!showHeading && changes.length === 0 && toolbarStart && (
-        <div className="pending-review-header">{toolbarStart}</div>
-      )}
-      {resolved && (
-        <div className="pending-feedback" role="status">
-          <span>
-            {resolved.status === "rejected"
-              ? `已将“${resolved.title || "正文变更"}”移入回收站。`
-              : `已应用“${resolved.title || "正文变更"}”。`}
-          </span>
-          {resolved.status === "rejected" ? (
-            <Button
-              variant="link"
-              disabled={busy !== null}
-              onClick={() => void resolve(resolved, "reopen")}
-            >
-              <RotateCcw size={14} />
-              撤销拒绝
-            </Button>
-          ) : (
-            openButton(resolved)
-          )}
-        </div>
-      )}
-      <Alert>{visibleError}</Alert>
-      {visibleError && (
-        <Button
-          variant="link"
-          disabled={busy !== null}
-          onClick={() => {
-            setError(null);
-            onChanged();
-          }}
-        >
-          刷新建议
-        </Button>
-      )}
-      {changes.length === 0 ? (
-        <EmptyState title={emptyTitle} />
-      ) : (
-        changes.map((change, index) => (
-          <article
-            key={change.id}
-            id={`pending-${change.id}`}
-            className={`pending-review ${focusedId === change.id ? "focused" : ""}`}
+    <section aria-label="审阅" className="review-proof" aria-busy={busy}>
+      <div className="queue" ref={queue}>
+        <h2>
+          审阅 <small>· {changes.length}</small>
+        </h2>
+        {changes.map((s) => (
+          <button
+            key={s.id}
+            className={s === change ? "on" : ""}
+            aria-pressed={s === change}
+            disabled={busy}
+            onClick={() => onSelect(s.id)}
+            title={[s.source, s.created_at && new Date(s.created_at).toLocaleString("zh-CN")]
+              .filter(Boolean)
+              .join(" · ")}
           >
-            <div className="pending-review-header">
-              <div className="pending-review-title">
-                {!showHeading && index === 0 && toolbarStart && (
-                  <>
-                    {toolbarStart}
-                    <span className="toolbar-divider" aria-hidden="true" />
-                  </>
-                )}
-                <h3>
-                  {actionLabel(change.action)}
-                  {change.target_type === "chapter" ? "章节" : "资料"}：{change.title || "正文变更"}
-                </h3>
-              </div>
-              <div className="pending-review-actions">
-                {openButton(change)}
-                <Button
-                  variant="primary"
-                  size="compact"
-                  disabled={busy !== null || change.baseline_available === false}
-                  onClick={() => void resolve(change, "apply")}
-                >
-                  <Check size={14} />
-                  {busy === change.id ? "处理中" : "应用变更"}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="compact"
-                  disabled={busy !== null}
-                  onClick={() => void resolve(change, "reject")}
-                >
-                  <X size={14} />
-                  拒绝
-                </Button>
-              </div>
-            </div>
-            <SuggestionPreview change={change} volumes={volumes} />
-          </article>
-        ))
+            {s.action === "create" ? <Plus /> : s.action === "delete" ? <Trash2 /> : <Feather />}
+            <div>{currentTitle(s) || "无标题"}</div>
+            <small>
+              {s.action === "delete"
+                ? "删除"
+                : s.action === "create"
+                  ? "新增"
+                  : s.preview?.status === "conflict"
+                    ? "冲突"
+                    : ""}
+            </small>
+          </button>
+        ))}
+      </div>
+      {change ? (
+        <ActiveSuggestion
+          key={change.id}
+          change={change}
+          volumes={volumes}
+          busy={busy}
+          error={error?.key === presentationKey(change) ? error.message : ""}
+          resolve={resolve}
+          location={change.action === "delete" ? getLocation(change) : undefined}
+          open={change.target_id && canOpenTarget(change) ? () => onOpenTarget(change) : undefined}
+        />
+      ) : (
+        <div className="review-end">
+          <Check />
+          <h2>{reviewed ? "已审完全部建议" : "暂无建议"}</h2>
+        </div>
       )}
     </section>
+  );
+}
+
+type Controls = {
+  busy: boolean;
+  error: string;
+  open?: () => void;
+  location?: string;
+  resolve: (action: Action, content?: string, confirmConflict?: boolean) => Promise<void>;
+};
+function ActiveSuggestion(props: PreviewProps & Controls) {
+  const { change } = props;
+  const suggested = (
+    change.action === "create" ? change.after_content : (change.preview?.merged_content ?? "")
+  ).replace(/\r\n?/g, "\n");
+  const draft = useReviewDraft(change, suggested);
+  return (
+    <Sheets
+      key={presentationKey(change)}
+      change={change}
+      volumes={props.volumes}
+      controls={props}
+      draft={draft}
+      suggested={suggested}
+    />
+  );
+}
+
+export function SuggestionPreview({ change, volumes }: PreviewProps) {
+  return (
+    <section className="review-proof rejected" aria-label="已拒绝建议">
+      <Sheets
+        change={change}
+        volumes={volumes}
+        suggested={change.after_content.replace(/\r\n?/g, "\n")}
+      />
+    </section>
+  );
+}
+function Sheets({
+  change,
+  volumes,
+  controls,
+  draft,
+  suggested,
+}: PreviewProps & {
+  controls?: Controls;
+  draft?: ReturnType<typeof useReviewDraft>;
+  suggested: string;
+}) {
+  const [step, move] = useState(0),
+    [confirm, ask] = useState(false);
+  const create = change.action === "create",
+    remove = change.action === "delete";
+  const preview = controls ? change.preview : null;
+  const unavailable = controls ? blocked(change) : "";
+  const a = (controls ? (preview?.current_content ?? "") : change.before_content).replace(
+    /\r\n?/g,
+    "\n",
+  );
+  const b = draft?.text ?? suggested;
+  const title = currentTitle(change);
+  const nextTitle = remove ? title : (preview?.merged_title ?? change.title);
+  const rename = change.action === "update" && title !== nextTitle;
+  const titleOnly = rename && suggested === a && b === a && !draft?.stale;
+  const pair = !create && (draft?.stale || (!remove && !titleOnly && !unavailable));
+  const editable = !!draft && !unavailable && !titleOnly && !remove && !draft.stale;
+  const titleStop = Number(rename && pair);
+  const { left, right, stops } = useMemo(
+    () => (pair ? compare(a, b) : { left: [], right: [], stops: [] }),
+    [pair, a, b],
+  );
+  const count = stops.length + titleStop;
+  const pos = Math.min(step, Math.max(0, count - 1));
+  const focus = count > 1 ? pos - titleStop : -1;
+  const titleMark = rename ? (pos === 0 && pair ? "revision target-change" : "revision") : "";
+  const originalView = useRef<EditorView | null>(null);
+  const paper = useRef<HTMLElement | null>(null),
+    mirror = useRef<HTMLElement | null>(null),
+    view = useRef<EditorView | null>(null);
+  const synced = useRef(new WeakMap<HTMLElement, number>());
+
+  function position(el: HTMLElement, top: number) {
+    el.scrollTop = top;
+    synced.current.set(el, el.scrollTop);
+  }
+  function sync(from: HTMLElement, to: HTMLElement | null) {
+    if (!to || synced.current.get(from) === from.scrollTop) return;
+    synced.current.delete(from);
+    position(
+      to,
+      (from.scrollTop / Math.max(1, from.scrollHeight - from.clientHeight)) *
+        (to.scrollHeight - to.clientHeight),
+    );
+  }
+  function jump(i: number, initial = false) {
+    if (!count) return;
+    const index = i - titleStop;
+    for (const el of [mirror.current, paper.current]) {
+      if (!el) continue;
+      if (index < 0) {
+        position(el, 0);
+        continue;
+      }
+      const marked = el.querySelector<HTMLElement>('[data-change="' + index + '"]');
+      const old = el === mirror.current;
+      const v = old ? originalView.current : view.current;
+      if (!v) continue;
+      const stop = stops[index];
+      if (!stop) continue;
+      const offset = old ? stop.old : stop.new;
+      const top =
+        (marked?.getBoundingClientRect().top ?? v.documentTop + v.lineBlockAt(offset).top) -
+        el.getBoundingClientRect().top;
+      if (!initial || top > el.clientHeight - 65)
+        position(
+          el,
+          i === 0 && top + el.scrollTop < el.clientHeight - 65
+            ? 0
+            : el.scrollTop + top - el.clientHeight * 0.32,
+        );
+    }
+    move(i);
+  }
+  const revealFirst = useEffectEvent(() => jump(0, true));
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => revealFirst());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const conflict = [
+    rename && preview?.conflict_fields.includes("title") ? "标题" : "",
+    a !== b && preview?.conflict_fields.includes("content") ? "正文" : "",
+  ]
+    .filter(Boolean)
+    .join("和");
+  const unchanged = !draft?.stale && pair && !rename && a === b;
+  const changed = draft && b !== suggested;
+  const message = draft?.stale
+    ? "建议或当前稿已更新。已保留你的润改，请先复制需要保留的文字，再读取新版。"
+    : unavailable;
+  const place =
+    controls?.location ??
+    (remove ? (change.target_type === "entry" ? "资料" : "章节") : locationOf(change, volumes));
+  function apply() {
+    if (conflict && !confirm) {
+      ask(true);
+      return;
+    }
+    void controls?.resolve("apply", changed ? b : undefined, preview?.status === "conflict");
+  }
+  const open = controls?.open && (
+    <button title="打开当前文档" aria-label="打开当前文档" onClick={controls.open}>
+      <ArrowUpRight />
+    </button>
+  );
+  return (
+    <div className={"diff" + (pair ? "" : " single")} inert={controls?.busy}>
+      {pair && (
+        <article
+          ref={mirror}
+          onScroll={(e) => sync(e.currentTarget, paper.current)}
+          className="old"
+        >
+          <div className="folio">
+            {controls ? "当前稿" : "提出建议时"}
+            {open}
+          </div>
+          <h2>
+            <mark className={titleMark}>{title}</mark>
+          </h2>
+          <ReviewText text={a} ranges={left} view={originalView} focus={focus} />
+        </article>
+      )}
+      <article ref={paper} onScroll={(e) => sync(e.currentTarget, mirror.current)} className="new">
+        <div className="folio">
+          {draft?.stale
+            ? "此前的润改"
+            : create
+              ? "新增" + place
+              : remove
+                ? "删除" + place
+                : unavailable
+                  ? "当前稿"
+                  : titleOnly
+                    ? "修改标题"
+                    : conflict || !controls
+                      ? "建议稿"
+                      : "拟采用稿"}
+          {editable && <PencilLine />}
+          {!pair && open}
+        </div>
+        <h2>
+          {titleOnly && (
+            <>
+              <del>{title}</del>
+              <span className="title-arrow">→</span>
+            </>
+          )}
+          <mark className={titleMark}>{unavailable ? title : nextTitle}</mark>
+        </h2>
+        <ReviewText
+          text={!draft?.stale && (remove || unavailable) ? a : b}
+          ranges={right}
+          view={view}
+          focus={focus}
+          edit={
+            editable
+              ? (t) => {
+                  draft.write(t);
+                  ask(false);
+                }
+              : undefined
+          }
+        />
+      </article>
+      <div className="decision">
+        {pair && count > 1 && (
+          <div className="flip">
+            <button aria-label="上一处" onClick={() => jump((pos + count - 1) % count)}>
+              <ChevronLeft />
+            </button>
+            改动 {pos + 1} / {count}
+            <button aria-label="下一处" onClick={() => jump((pos + 1) % count)}>
+              <ChevronRight />
+            </button>
+          </div>
+        )}
+        {controls ? (
+          <>
+            {controls.error && (
+              <div role="alert" className="review-notice">
+                {controls.error}
+              </div>
+            )}
+            {message ? (
+              <div role="alert" className="review-notice">
+                {message}
+              </div>
+            ) : remove ? (
+              preview?.message
+            ) : conflict ? (
+              confirm ? (
+                a === b ? (
+                  "将标题改为《" + nextTitle + "》？"
+                ) : (
+                  "以右侧稿件替换当前稿？"
+                )
+              ) : (
+                conflict + "有不同改写"
+              )
+            ) : null}
+            {draft && (changed || draft.stale) && (
+              <button
+                className="restore"
+                onClick={() => {
+                  draft.reset();
+                  ask(false);
+                }}
+              >
+                <RotateCcw />
+                {draft.stale ? "读取新版" : "还原拟稿"}
+              </button>
+            )}
+            <div className="actions">
+              <button onClick={() => (confirm ? ask(false) : void controls.resolve("reject"))}>
+                {confirm ? "取消" : "拒绝"}
+              </button>
+              {!unchanged && (
+                <button
+                  className={remove ? "remove" : "ink"}
+                  disabled={!!unavailable || draft?.stale || controls.busy}
+                  onClick={apply}
+                >
+                  {!remove && <Check />}
+                  {remove
+                    ? "确认删除"
+                    : confirm
+                      ? "确认采纳"
+                      : conflict
+                        ? a === b
+                          ? "采纳标题"
+                          : "采纳右稿"
+                        : "采纳"}
+                </button>
+              )}
+            </div>
+          </>
+        ) : (
+          [
+            change.source,
+            change.resolved_at && "拒绝于 " + new Date(change.resolved_at).toLocaleString("zh-CN"),
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        )}
+      </div>
+    </div>
   );
 }
