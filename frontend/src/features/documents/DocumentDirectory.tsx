@@ -1,10 +1,4 @@
-import {
-  useState,
-  type Dispatch,
-  type DragEvent,
-  type ReactNode,
-  type SetStateAction,
-} from "react";
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import {
   Check,
   ChevronDown,
@@ -26,7 +20,7 @@ import { Columns2 } from "lucide-react";
 import { BrowserItem } from "../../components/item-browser/ItemBrowser";
 import type { Chapter, Entry, EntryFolder, EntryKind, Volume } from "../../lib/schema";
 import type { AppRoute, DocumentSelection } from "../../lib/workspaceSession";
-import { setDocumentDrag } from "./documentTransfer";
+import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 
 import { entryForRoute, isEntryRoute, type EntryRoute } from "../../lib/documentKinds";
 type EntrySortMode = "order" | "updated" | "title";
@@ -71,6 +65,7 @@ function sortEntriesList(items: Entry[], mode: EntrySortMode): Entry[] {
 }
 
 type DirectoryProps = {
+  transfer: DocumentTransfer;
   bookId: string | null;
   route: AppRoute;
   data: { chapters: Chapter[]; entries: Entry[]; volumes: Volume[]; folders: EntryFolder[] };
@@ -110,6 +105,7 @@ type DirectoryProps = {
 };
 
 export function DocumentDirectory({
+  transfer,
   bookId,
   route,
   data,
@@ -142,33 +138,37 @@ export function DocumentDirectory({
     setEntryFilter("");
   }
   const [entrySort, setEntrySort] = useState<EntrySortMode>("order");
-  const [dragItem, setDragItem] = useState<{
-    kind: "chapter" | "entry";
-    id: string;
-  } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
 
-  const draggedIndex =
-    dragItem?.kind === "chapter"
-      ? data.chapters.findIndex((chapter) => chapter.id === dragItem.id)
-      : -1;
-  const draggedChapter = data.chapters[draggedIndex];
-  const nextSibling =
-    draggedChapter &&
-    data.chapters.find(
-      (chapter, index) => index > draggedIndex && chapter.volume_id === draggedChapter.volume_id,
-    );
-
-  function draggedEntryId(targetId: string) {
-    if (dragItem?.kind !== "entry" || dragItem.id === targetId || entrySort !== "order")
-      return null;
-    return dragItem.id;
+  function directoryTarget(target: string, resolve: (id: string) => (() => void) | null) {
+    return documentTarget(({ from, key }) => {
+      if (from !== "directory" || key === target) return null;
+      const drop = resolve(key.slice(key.indexOf(":") + 1));
+      if (!drop) return null;
+      return { preview: () => setDropTarget(target), leave: () => setDropTarget(null), drop };
+    });
   }
 
-  function leaveDropTarget(event: DragEvent<HTMLElement>, key: string) {
-    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
-      return;
-    setDropTarget((current) => (current === key ? null : current));
+  function volumeTarget(target: string, volumeId: string | null, before?: Chapter) {
+    return directoryTarget(target, (id) => {
+      const index = data.chapters.findIndex((item) => item.id === id);
+      const chapter = data.chapters[index];
+      if (!chapter) return null;
+      if (chapter.volume_id === volumeId) {
+        if (!before) return null;
+        const next = data.chapters.find((item, i) => i > index && item.volume_id === volumeId);
+        if (next?.id === before.id) return null;
+      }
+      return () => void moveChapterToVolume(chapter, volumeId, before?.id);
+    });
+  }
+
+  function folderTarget(target: string, kind: EntryKind, category: string) {
+    return directoryTarget(target, (id) => {
+      if (entrySort !== "order") return null;
+      const entry = data.entries.find((item) => item.id === id);
+      return entry ? () => void moveEntry(entry, kind, category) : null;
+    });
   }
 
   function referenceButton(selection: DocumentSelection, title: string) {
@@ -188,8 +188,6 @@ export function DocumentDirectory({
     );
   }
   function renderChapterRow(item: Chapter) {
-    const canMoveBefore =
-      draggedChapter && draggedChapter.id !== item.id && nextSibling?.id !== item.id;
     const dropKey = `chapter:${item.id}`;
     const isSelected = selected?.kind === "chapter" && selected.id === item.id;
     const relTime = formatRelativeTime(item.updated_at || item.created_at);
@@ -197,7 +195,7 @@ export function DocumentDirectory({
       <BrowserItem
         key={item.id}
         className={`${dropTarget === dropKey ? "is-drop-before" : ""}`}
-        draggable
+        {...transfer.source("directory", dropKey, item.title)}
         onMouseDown={(event) => {
           if (event.button === 0 && event.detail > 1) event.preventDefault();
         }}
@@ -209,31 +207,7 @@ export function DocumentDirectory({
             target: { kind: "chapter", id: item.id },
           });
         }}
-        onDragStart={(event) => {
-          setDocumentDrag(event.dataTransfer, dropKey);
-          setDragItem({ kind: "chapter", id: item.id });
-        }}
-        onDragOver={(event) => {
-          event.stopPropagation();
-          if (canMoveBefore) {
-            event.preventDefault();
-            setDropTarget(dropKey);
-          } else {
-            setDropTarget(null);
-          }
-        }}
-        onDragLeave={(event) => leaveDropTarget(event, dropKey)}
-        onDrop={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setDropTarget(null);
-          if (canMoveBefore) void moveChapterToVolume(draggedChapter, item.volume_id, item.id);
-          setDragItem(null);
-        }}
-        onDragEnd={() => {
-          setDragItem(null);
-          setDropTarget(null);
-        }}
+        ref={volumeTarget(dropKey, item.volume_id, item)}
         selected={isSelected}
         title={item.title}
         meta={`${item.word_count.toLocaleString("zh-CN")} 字${relTime ? ` · ${relTime}` : ""}`}
@@ -270,7 +244,7 @@ export function DocumentDirectory({
       <BrowserItem
         className={`${dropTarget === dropKey ? "is-drop-before" : ""}`}
         key={item.id}
-        draggable
+        {...transfer.source("directory", dropKey, item.title)}
         onContextMenu={(event) => {
           event.preventDefault();
           setDirMenu({
@@ -279,33 +253,9 @@ export function DocumentDirectory({
             target: { kind: "entry", id: item.id },
           });
         }}
-        onDragStart={(event) => {
-          setDocumentDrag(event.dataTransfer, dropKey);
-          if (entrySort !== "order") return;
-          setDragItem({ kind: "entry", id: item.id });
-        }}
-        onDragOver={(event) => {
-          event.stopPropagation();
-          if (draggedEntryId(item.id)) {
-            event.preventDefault();
-            setDropTarget(dropKey);
-          } else {
-            setDropTarget(null);
-          }
-        }}
-        onDragLeave={(event) => leaveDropTarget(event, dropKey)}
-        onDrop={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          setDropTarget(null);
-          const dragId = draggedEntryId(item.id);
-          if (dragId) void dropEntryOnEntry(dragId, item);
-          setDragItem(null);
-        }}
-        onDragEnd={() => {
-          setDragItem(null);
-          setDropTarget(null);
-        }}
+        ref={directoryTarget(dropKey, (id) =>
+          entrySort === "order" ? () => void dropEntryOnEntry(id, item) : null,
+        )}
         selected={isSelected}
         title={item.title}
         meta={relTime}
@@ -472,22 +422,7 @@ export function DocumentDirectory({
 
         <div
           className={`directory-uncategorized ${dropTarget === uncategorizedDropKey ? "is-drop-target" : ""}`}
-          onDragOver={(event) => {
-            if (entrySort === "order" && dragItem?.kind === "entry") {
-              event.preventDefault();
-              setDropTarget(uncategorizedDropKey);
-            }
-          }}
-          onDragLeave={(event) => leaveDropTarget(event, uncategorizedDropKey)}
-          onDrop={(event) => {
-            event.preventDefault();
-            setDropTarget(null);
-            if (entrySort === "order" && dragItem?.kind === "entry") {
-              const dragged = data.entries.find((e) => e.id === dragItem.id);
-              if (dragged) void moveEntry(dragged, kind, "");
-            }
-            setDragItem(null);
-          }}
+          ref={folderTarget(uncategorizedDropKey, kind, "")}
         >
           {uncategorized.map((item) => renderEntryRow(item))}
         </div>
@@ -508,22 +443,7 @@ export function DocumentDirectory({
                     target: { kind: "folder", id: folder.id, entryKind: kind },
                   });
                 }}
-                onDragOver={(event) => {
-                  if (dragItem?.kind === "entry") {
-                    event.preventDefault();
-                    setDropTarget(folderKey);
-                  }
-                }}
-                onDragLeave={(event) => leaveDropTarget(event, folderKey)}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setDropTarget(null);
-                  if (dragItem?.kind === "entry") {
-                    const dragged = data.entries.find((e) => e.id === dragItem.id);
-                    if (dragged) void moveEntry(dragged, kind, folder.title);
-                  }
-                  setDragItem(null);
-                }}
+                ref={folderTarget(folderKey, kind, folder.title)}
               >
                 <button
                   type="button"
@@ -658,19 +578,7 @@ export function DocumentDirectory({
           <>
             <div
               className={`directory-uncategorized ${dropTarget === uncategorizedDropKey ? "is-drop-target" : ""}`}
-              onDragOver={(event) => {
-                if (draggedChapter && draggedChapter.volume_id !== null) {
-                  event.preventDefault();
-                  setDropTarget(uncategorizedDropKey);
-                }
-              }}
-              onDragLeave={(event) => leaveDropTarget(event, uncategorizedDropKey)}
-              onDrop={(event) => {
-                event.preventDefault();
-                setDropTarget(null);
-                if (draggedChapter) void moveChapterToVolume(draggedChapter, null);
-                setDragItem(null);
-              }}
+              ref={volumeTarget(uncategorizedDropKey, null)}
             >
               {uncategorizedChapters.map((item) => renderChapterRow(item))}
             </div>
@@ -700,19 +608,7 @@ export function DocumentDirectory({
                         target: { kind: "volume", id: volume.id },
                       });
                     }}
-                    onDragOver={(event) => {
-                      if (draggedChapter && draggedChapter.volume_id !== volume.id) {
-                        event.preventDefault();
-                        setDropTarget(dropKey);
-                      }
-                    }}
-                    onDragLeave={(event) => leaveDropTarget(event, dropKey)}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      setDropTarget(null);
-                      if (draggedChapter) void moveChapterToVolume(draggedChapter, volume.id);
-                      setDragItem(null);
-                    }}
+                    ref={volumeTarget(dropKey, volume.id)}
                   >
                     <button
                       type="button"

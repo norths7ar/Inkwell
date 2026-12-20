@@ -138,7 +138,8 @@
 .desk-pile {
   bottom: 3%;
   height: 68px;
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 .desk-pile small {
@@ -154,7 +155,6 @@
 .desk-slip,
 .empty-slip {
   position: relative;
-  flex: 1;
   min-width: 0;
   transform: rotate(-2deg);
   transition: transform 0.18s;
@@ -217,6 +217,28 @@
   font-size: 13px;
   border: 1px dashed #88745165;
   border-radius: 4px;
+}
+[data-document-source] {
+  user-select: none;
+}
+.desk-pile[data-dragging="true"] {
+  z-index: 2;
+}
+.document-drag-card {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  padding: 16px 18px;
+  box-shadow: 0 15px 27px #543e2438;
+  max-width: 190px;
+  background: #fffaf0;
+  color: #224357;
+  border-top: 3px solid #34536d;
+  font: 600 16px var(--home-serif);
+  transform: translate(-12%, -38%) rotate(-5deg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .empty-slip {
   overflow: hidden;

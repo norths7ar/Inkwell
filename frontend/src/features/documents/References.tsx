@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, useRef, type DragEvent } from "react";
+import { memo, useEffect, useMemo, useState, useRef } from "react";
 import { Bookmark, GripHorizontal, ArrowLeftRight, PanelBottomClose, X } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -7,12 +7,7 @@ import { z } from "zod";
 import type { Chapter, Entry } from "../../lib/schema";
 import { type DocumentSelection, documentKey } from "../../lib/workspaceSession";
 import { usePaperDrag } from "../../layouts/workspace/usePaperDrag";
-import {
-  draggedDocument,
-  dragStayedInside,
-  hasDocumentDrag,
-  setDocumentDrag,
-} from "./documentTransfer";
+import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 import "./reference.css";
 
 const handCapacity = 3;
@@ -43,6 +38,7 @@ function read(key: string) {
   }
 }
 export function useReferences(bookId: string | null, chapters: Chapter[], entries: Entry[]) {
+  const scroll = useRef(new Map<string, number>());
   const key = "inkwell:references:" + bookId;
   const [state, set] = useState(() => ({ key, ...read(key) }));
   if (key !== state.key) set({ key, ...read(key) });
@@ -79,6 +75,7 @@ export function useReferences(bookId: string | null, chapters: Chapter[], entrie
   };
   return {
     key,
+    scroll,
     open: state.open,
     docs,
     hand,
@@ -105,67 +102,31 @@ const ReferenceBody = memo(function ReferenceBody({ content }: { content: string
     </Markdown>
   );
 });
-function pileSlot(event: DragEvent) {
-  const bounds = event.currentTarget.getBoundingClientRect();
+function pileSlot(x: number, node: HTMLElement) {
+  const bounds = node.getBoundingClientRect();
   if (!bounds.width) return 0;
-  const position = Math.floor(((event.clientX - bounds.left) / bounds.width) * handCapacity);
+  const position = Math.floor(((x - bounds.left) / bounds.width) * handCapacity);
   return Math.max(0, Math.min(handCapacity - 1, position));
 }
 
 export function References({
+  solo,
   desk,
+  transfer,
   selected,
   swap,
 }: {
+  solo: boolean;
+  transfer: DocumentTransfer;
   desk: ReturnType<typeof useReferences>;
   selected: DocumentSelection | null;
   swap: (doc: DocumentSelection) => void;
 }) {
-  const { docs, hand, pin, toggle, pinned, stack } = desk;
+  const { docs, hand, pin, toggle, pinned, stack, scroll } = desk;
   const { sheet, handle } = usePaperDrag(desk.key + ":top", toggle);
-  const [moving, move] = useState("");
+  const moving = transfer.moving?.key ?? "";
   const [over, hover] = useState<"ref" | number | null>(null);
-  const scroll = useRef(new Map<string, number>());
   const [query, search] = useState("");
-  useEffect(() => {
-    function start(e: globalThis.DragEvent) {
-      move(e.dataTransfer ? draggedDocument(e.dataTransfer) : "");
-    }
-    function end() {
-      move("");
-      hover(null);
-    }
-    window.addEventListener("dragstart", start);
-    window.addEventListener("dragend", end, true);
-    window.addEventListener("drop", end, true);
-    return () => {
-      window.removeEventListener("dragstart", start);
-      window.removeEventListener("dragend", end, true);
-      window.removeEventListener("drop", end, true);
-    };
-  }, []);
-  function drop(target: "ref" | "pile") {
-    return {
-      onDragOver(e: DragEvent) {
-        if (!hasDocumentDrag(e.dataTransfer)) return;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "copy";
-        hover(target === "ref" ? "ref" : pileSlot(e));
-      },
-      onDragLeave(e: DragEvent) {
-        if (!dragStayedInside(e)) hover(null);
-      },
-      onDrop(e: DragEvent) {
-        if (!hasDocumentDrag(e.dataTransfer)) return;
-        e.preventDefault();
-        const id = draggedDocument(e.dataTransfer);
-        const item = docs.get(id);
-        if (!item) return;
-        if (target === "ref") pin(item.selection);
-        else stack(arrange(hand, id, pileSlot(e)));
-      },
-    };
-  }
   const id = pinned ? documentKey(pinned.selection) : "";
   const preview = typeof over === "number" && docs.has(moving) ? arrange(hand, moving, over) : hand;
   const incoming = !hand.ids.includes(moving) && preview.ids.includes(moving);
@@ -175,13 +136,21 @@ export function References({
       <section
         className="reference-sheet"
         aria-label="参考页"
-        ref={sheet}
-        inert={!desk.open && !moving}
+        ref={documentTarget(({ key }) => {
+          const item = docs.get(key);
+          return item
+            ? {
+                preview: () => hover("ref"),
+                leave: () => hover(null),
+                drop: () => pin(item.selection),
+              }
+            : null;
+        }, sheet)}
+        inert={solo || (!desk.open && !moving)}
         data-open={desk.open}
         data-over={over === "ref"}
-        {...drop("ref")}
       >
-        {!desk.open ? (
+        {!desk.open && moving ? (
           <div className="reference-target">在此展开参考页</div>
         ) : (
           <>
@@ -245,10 +214,19 @@ export function References({
       </section>
       <div
         className="desk-pile"
+        inert={solo}
         role="group"
         aria-label="手边资料"
+        data-dragging={!!moving}
         data-over={typeof over === "number"}
-        {...drop("pile")}
+        ref={documentTarget(({ key }, x, node) => {
+          const slot = pileSlot(x, node);
+          return {
+            preview: () => hover(slot),
+            leave: () => hover(null),
+            drop: () => stack(arrange(hand, key, slot)),
+          };
+        })}
       >
         <small>
           {replacing
@@ -272,10 +250,7 @@ export function References({
                 className="slip-face"
                 title={d.title}
                 aria-pressed={desk.open && id === key}
-                draggable
-                onDragStart={(e) => {
-                  setDocumentDrag(e.dataTransfer, key, true);
-                }}
+                {...transfer.source("hand", key, d.title)}
                 onClick={() => (desk.open && key === id ? toggle() : pin(d.selection))}
               >
                 <Bookmark size={15} />

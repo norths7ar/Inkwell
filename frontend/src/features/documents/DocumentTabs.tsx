@@ -3,14 +3,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type DragEvent,
   type ReactNode,
   type RefObject,
 } from "react";
 import { Check, ChevronDown, X } from "lucide-react";
 import { Menu, MenuItem } from "../../components/ui";
 import { DocumentTabMenu, type TabCloseAction } from "./DocumentTabMenu";
-import { draggedDocument, dragStayedInside, isHandDrag, setDocumentDrag } from "./documentTransfer";
+import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 import "./document-tabs.css";
 
 type DocumentTab = {
@@ -22,6 +21,7 @@ type DocumentTab = {
 
 export function DocumentTabs({
   tabs,
+  transfer,
   activeKey,
   onActivate,
   onClose,
@@ -29,6 +29,7 @@ export function DocumentTabs({
   onDropFromHand,
   scrollMemory,
 }: {
+  transfer: DocumentTransfer;
   tabs: readonly DocumentTab[];
   activeKey: string | null;
   onActivate: (key: string) => void;
@@ -42,7 +43,7 @@ export function DocumentTabs({
   const strip = useRef<HTMLDivElement>(null);
   const active = useRef<HTMLButtonElement>(null);
   const [overflow, setOverflow] = useState(false);
-  const [dragKey, setDragKey] = useState<string | null>(null);
+  const dragKey = transfer.moving?.from === "tab" ? transfer.moving.key : null;
   const [marker, setMarker] = useState<number | null>(null);
   const drag = useRef<{ x: number; frame: number | null } | null>(null);
   const dropFocus = useRef<HTMLButtonElement | null>(null);
@@ -60,19 +61,9 @@ export function DocumentTabs({
   }, [dragKey]);
 
   useEffect(() => {
-    function stop() {
+    return () => {
       const frame = drag.current?.frame;
       if (frame != null) cancelAnimationFrame(frame);
-      drag.current = null;
-    }
-    function clearMarker() {
-      stop();
-      setMarker(null);
-    }
-    window.addEventListener("dragend", clearMarker);
-    return () => {
-      window.removeEventListener("dragend", clearMarker);
-      stop();
     };
   }, []);
 
@@ -167,11 +158,6 @@ export function DocumentTabs({
     }
   }
 
-  function endDrag() {
-    stopTracking();
-    setDragKey(null);
-  }
-
   function stopTracking() {
     const frame = drag.current?.frame;
     if (frame != null) cancelAnimationFrame(frame);
@@ -179,55 +165,39 @@ export function DocumentTabs({
     setMarker(null);
   }
 
-  function isInside(event: DragEvent<HTMLDivElement>) {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    return (
-      event.clientX >= bounds.left &&
-      event.clientX < bounds.right &&
-      event.clientY >= bounds.top &&
-      event.clientY < bounds.bottom
-    );
-  }
+  const tabTarget = documentTarget(({ from, key }, x) => {
+    if (from === "directory" || (from === "hand" && !onDropFromHand)) return null;
+    return {
+      preview() {
+        const state = (drag.current ??= { x, frame: null });
+        state.x = x;
+        setMarker(insertionAt(x)?.offset ?? null);
+        state.frame ??= requestAnimationFrame(moveAtEdge);
+      },
+      leave: stopTracking,
+      drop() {
+        const insertion = insertionAt(x);
+        if (!insertion) return;
+        if (from === "hand") onDropFromHand?.(key, insertion.beforeKey);
+        else if (key !== insertion.beforeKey) {
+          const focused = document.activeElement;
+          if (focused instanceof HTMLButtonElement && strip.current?.contains(focused))
+            dropFocus.current = focused;
+          onReorder(key, insertion.beforeKey);
+        }
+      },
+    };
+  }, track);
 
   if (!hasTabs) return null;
 
   return (
     <div ref={container} className="document-tabs">
       <div
-        ref={track}
+        ref={tabTarget}
         className="doc-tabs-bar"
-        data-document-tab-drop=""
         onScroll={(event) => {
           scrollMemory.current = event.currentTarget.scrollLeft;
-        }}
-        onDragOver={(event) => {
-          const fromHand = isHandDrag(event.dataTransfer);
-          if ((!dragKey && !(fromHand && onDropFromHand)) || !isInside(event)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = fromHand ? "copy" : "move";
-          const state = (drag.current ??= { x: event.clientX, frame: null });
-          state.x = event.clientX;
-          setMarker(insertionAt(state.x)?.offset ?? null);
-          state.frame ??= requestAnimationFrame(moveAtEdge);
-        }}
-        onDragLeave={(event) => {
-          if (!dragStayedInside(event)) stopTracking();
-        }}
-        onDrop={(event) => {
-          const fromHand = isHandDrag(event.dataTransfer);
-          if ((!dragKey && !(fromHand && onDropFromHand)) || !isInside(event)) return;
-          event.preventDefault();
-          const insertion = insertionAt(event.clientX);
-          if (insertion && fromHand) {
-            onDropFromHand?.(draggedDocument(event.dataTransfer), insertion.beforeKey);
-          } else if (insertion && dragKey && dragKey !== insertion.beforeKey) {
-            const focused = document.activeElement;
-            if (focused instanceof HTMLButtonElement && strip.current?.contains(focused)) {
-              dropFocus.current = focused;
-            }
-            onReorder(dragKey, insertion.beforeKey);
-          }
-          endDrag();
         }}
       >
         <div ref={strip} className="document-tab-strip" role="tablist" aria-label="已打开文档">
@@ -247,17 +217,7 @@ export function DocumentTabs({
                 className="doc-tab-trigger"
                 title={tab.title}
                 data-tab-key={tab.key}
-                draggable
-                onDragStart={(event) => {
-                  setDocumentDrag(event.dataTransfer, tab.key);
-                  event.dataTransfer.setDragImage(
-                    event.currentTarget.parentElement ?? event.currentTarget,
-                    24,
-                    22,
-                  );
-                  setDragKey(tab.key);
-                }}
-                onDragEnd={endDrag}
+                {...transfer.source("tab", tab.key, tab.title)}
                 onClick={() => onActivate(tab.key)}
               >
                 {tab.dirty && <span className="doc-tab-dirty-dot" role="img" aria-label="未保存" />}

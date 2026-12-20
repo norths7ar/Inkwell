@@ -41,7 +41,7 @@ export function useBookData(
   const receive = useEffectEvent(onLoaded);
   const refreshRequest = useRef(() => {});
   const refresh = useCallback(() => refreshRequest.current(), []);
-  // A read started before a successful write must not overwrite the confirmed result.
+  // A read started before a write or an invalidation cannot confirm the latest state.
   const revision = useRef(0);
   const setData = useCallback((update: (data: WorkspaceData) => WorkspaceData) => {
     revision.current++;
@@ -119,7 +119,10 @@ export function useBookData(
         void load();
       }, 60);
     }
-    refreshRequest.current = schedule;
+    refreshRequest.current = () => {
+      revision.current++;
+      schedule();
+    };
     void load();
     return () => {
       controller.abort();

@@ -101,7 +101,7 @@ import { PaperSurface } from "./PaperSurface";
 import { DocumentTabs } from "./DocumentTabs";
 import { BrowserItem, ItemBrowser } from "../../components/item-browser/ItemBrowser";
 import { TypeMenu } from "../../app/TypeMenu";
-import { useManuscriptDrop } from "./documentTransfer";
+import { useDocumentTransfer, useManuscriptDrop } from "./documentTransfer";
 import { References, useReferences } from "./References";
 import {
   DeskSwitches,
@@ -284,6 +284,7 @@ export function Workspace({
   });
   const { setCompanionOpen } = layout;
   const desk = useReferences(bookId, data.chapters, data.entries);
+  const transfer = useDocumentTransfer();
   const manuscriptDrop = useManuscriptDrop((key) => {
     const doc = desk.docs.get(key);
     if (doc) choose(doc.selection);
@@ -315,6 +316,10 @@ export function Workspace({
     await editor.current?.flush();
   }, []);
   const [editorDirty, setEditorDirty] = useState(false);
+  const searchRevision = useMemo(
+    () => [...data.chapters, ...data.entries].map((doc) => doc.id + ":" + doc.updated_at).join("|"),
+    [data.chapters, data.entries],
+  );
   const dirtyDrafts = useDirtyDocumentDrafts(
     openTabs.map((tab) => `${bookId}:${tab.kind}:${tab.id}`),
   );
@@ -1493,11 +1498,15 @@ export function Workspace({
       <WorkspaceLayout
         layout={layout}
         references={
-          bookId &&
-          loaded &&
-          !layout.solo &&
-          (layout.mode === "editing" || layout.mode === "discussion") ? (
-            <References key={bookId} desk={desk} selected={selected} swap={(doc) => choose(doc)} />
+          bookId && loaded && (layout.mode === "editing" || layout.mode === "discussion") ? (
+            <References
+              solo={layout.solo}
+              transfer={transfer}
+              key={bookId}
+              desk={desk}
+              selected={selected}
+              swap={(doc) => choose(doc)}
+            />
           ) : null
         }
         ready={loaded || !!loadError}
@@ -1522,6 +1531,7 @@ export function Workspace({
             section={layout.sidebarClosed ? null : route}
           >
             <DocumentDirectory
+              transfer={transfer}
               bookId={bookId}
               route={route}
               data={data}
@@ -1637,6 +1647,7 @@ export function Workspace({
                       tabsBar={
                         openTabs.length > 0 ? (
                           <DocumentTabs
+                            transfer={transfer}
                             scrollMemory={tabScrollMemory}
                             tabs={openTabs.flatMap((tab) => {
                               const item = (
@@ -1979,6 +1990,7 @@ export function Workspace({
           <BookSearch
             key={bookId}
             bookId={bookId}
+            revision={editorDirty ? "editing" : searchRevision}
             open={searchOpen}
             onOpenChange={onSearchOpenChange}
             onNavigate={openSearchResult}

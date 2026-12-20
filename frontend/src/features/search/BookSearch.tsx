@@ -25,12 +25,14 @@ function Highlight({ text, ranges }: { text: string; ranges: { from: number; to:
 
 export function BookSearch({
   bookId,
+  revision = "",
   open,
   onOpenChange,
   describe,
   onNavigate,
 }: {
   bookId: string;
+  revision?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   describe: (hit: SearchHit) => { label: string; icon: ReactNode };
@@ -38,14 +40,19 @@ export function BookSearch({
 }) {
   const [query, setQuery] = useState("");
   const term = query.trim();
-  const [results, setResults] = useState<{ term: string; items: SearchHit[]; next: number | null }>(
-    {
-      term: "",
-      items: [],
-      next: null,
-    },
-  );
-  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<{
+    term: string;
+    revision: string;
+    retry: number;
+    items: SearchHit[];
+    next: number | null;
+  }>({
+    term: "",
+    revision,
+    retry: 0,
+    items: [],
+    next: null,
+  });
   const [loadingMore, setLoadingMore] = useState(false);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
@@ -54,12 +61,12 @@ export function BookSearch({
   const generation = useRef(0);
   const navigation = useRef(false);
   const navigated = useRef(false);
-  const completedSearch = useRef<{ term: string; retry: number } | null>(null);
   const activeButton = useRef<HTMLButtonElement>(null);
   const savedScroll = useRef(0);
   const keyboardMove = useRef(false);
-  const items = term === results.term ? results.items : NO_RESULTS;
-  const waiting = searching || (Boolean(term) && term !== results.term);
+  const current = term === results.term && revision === results.revision && retry === results.retry;
+  const items = current ? results.items : NO_RESULTS;
+  const waiting = Boolean(term) && !current;
   const actions = useMemo(
     () =>
       items.flatMap((hit) => {
@@ -80,13 +87,10 @@ export function BookSearch({
   );
 
   useEffect(() => {
-    if (!open) return;
-    if (completedSearch.current?.term === term && completedSearch.current.retry === retry) return;
+    if (!open || !waiting) return;
     const version = ++generation.current;
     const abort = new AbortController();
-    if (!term) return () => abort.abort();
     const timer = window.setTimeout(() => {
-      setSearching(true);
       setError("");
       void flushCreativeDocuments(bookId)
         .then(() => {
@@ -99,8 +103,13 @@ export function BookSearch({
         })
         .then((page) => {
           if (abort.signal.aborted || generation.current !== version) return;
-          completedSearch.current = { term, retry };
-          setResults({ term, items: page.items, next: page.has_more ? page.next_offset : null });
+          setResults({
+            term,
+            revision,
+            retry,
+            items: page.items,
+            next: page.has_more ? page.next_offset : null,
+          });
           setActive((value) =>
             Math.min(
               value,
@@ -117,9 +126,6 @@ export function BookSearch({
         })
         .catch((failure: unknown) => {
           if (!abort.signal.aborted && generation.current === version) setError(errorText(failure));
-        })
-        .finally(() => {
-          if (!abort.signal.aborted && generation.current === version) setSearching(false);
         });
     }, 240);
     return () => {
@@ -127,7 +133,7 @@ export function BookSearch({
       abort.abort();
       generation.current = version + 1;
     };
-  }, [bookId, open, term, retry]);
+  }, [bookId, open, term, revision, retry, waiting]);
 
   useEffect(() => {
     if (keyboardMove.current) {
@@ -150,7 +156,7 @@ export function BookSearch({
       setResults((current) => {
         const known = new Set(current.items.map((hit) => `${hit.target_type}:${hit.target_id}`));
         return {
-          term,
+          ...current,
           items: [
             ...current.items,
             ...page.items.filter((hit) => !known.has(`${hit.target_type}:${hit.target_id}`)),
@@ -213,8 +219,6 @@ export function BookSearch({
                 if (event.target.value.trim() === term) return;
                 setActive(0);
                 setError("");
-                setSearching(false);
-                completedSearch.current = null;
                 savedScroll.current = 0;
               }}
               onKeyDown={(event) => {
@@ -236,7 +240,7 @@ export function BookSearch({
               placeholder="搜索章节、角色、背景设定、提纲与笔记…"
               aria-label="搜索全书"
             />
-            {items.length > 0 && (
+            {term && !error && (
               <Button
                 variant="ghost"
                 size="compact"
@@ -330,7 +334,7 @@ export function BookSearch({
                 );
               })
             )}
-            {results.term === term && results.next !== null && !waiting && (
+            {current && results.next !== null && (
               <Button
                 variant="ghost"
                 disabled={loadingMore || opening}

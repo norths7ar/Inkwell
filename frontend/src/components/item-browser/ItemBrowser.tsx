@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ComponentPropsWithRef, type ReactNode } from "react";
 import "./item-browser.css";
 
 type ItemBrowserProps = { heading: ReactNode; section: string | null; children: ReactNode };
@@ -38,7 +38,7 @@ export function ItemBrowser({ heading, section, children }: ItemBrowserProps) {
   );
 }
 
-type BrowserItemProps = Omit<ComponentPropsWithoutRef<"div">, "children" | "title"> & {
+type BrowserItemProps = Omit<ComponentPropsWithRef<"div">, "children" | "title"> & {
   selected: boolean;
   title: ReactNode;
   meta?: ReactNode;
