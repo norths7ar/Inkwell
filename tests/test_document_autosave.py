@@ -12,7 +12,7 @@ from backend.storage.db import Database
 from backend.storage.models import PendingAction, RevisionSource, TargetType
 from backend.storage.repos import changes
 from tests.test_api import identifier, obj
-from tests.test_m2_content import content_workspace, history
+from tests.test_m2_content import content_workspace, history, review_versions
 
 
 async def save(
@@ -184,10 +184,14 @@ def test_restore_and_ai_apply_keep_unversioned_current_drafts(
                         title="AI",
                         before_content="before ai",
                         after_content="after ai",
-                        payload_json='{"sort_order": 5}',
+                        payload_json="{}",
                     )
-                applied = await client.post(f"/api/pending-changes/{pending.id}/apply")
+                applied = await client.post(
+                    f"/api/pending-changes/{pending.id}/apply",
+                    json=await review_versions(client, pending.id),
+                )
                 assert applied.is_success
+                (await client.patch(resource, json={"sort_order": 5})).raise_for_status()
                 await save(
                     client,
                     resource,

@@ -154,7 +154,11 @@ export function PendingPanel({
       }
       const updated = await request(`/pending-changes/${change.id}/${action}`, pendingSchema, {
         method: "POST",
-        body: change.revision_token ? { expected_revision: change.revision_token } : undefined,
+        body: {
+          expected_revision: change.revision_token,
+          expected_document_revision:
+            action === "apply" ? change.preview?.document_revision : undefined,
+        },
       });
       setResolved(action === "reopen" ? null : updated);
       onChanged(updated);

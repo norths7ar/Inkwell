@@ -1,10 +1,16 @@
 """Proposal self-review through the real Agent Loop, global SSE and REST apply."""
 
 import asyncio
+import json
 
 import httpx
+import pytest
 
+from backend.agent.tools import PROPOSE_ENTRY_EDIT_TOOL, ToolContext
 from backend.llm._json import as_list, as_object, get_str, parse_json_object
+from backend.storage.db import Database
+from backend.storage.models import Visibility
+from backend.storage.repos.sessions import create_run
 from tests.test_api import (
     completion,
     configure,
@@ -16,11 +22,13 @@ from tests.test_api import (
     tool_call,
     workspace,
 )
+from tests.test_m2_content import content_workspace, review_versions
 
 
 def test_agent_revises_one_proposal_then_author_applies() -> None:
     async def scenario() -> None:
         chapter_id = ""
+        chapter_token = ""
         change_id = ""
         calls = 0
 
@@ -33,6 +41,7 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
                     {
                         "action": "update",
                         "target_id": chapter_id,
+                        "expected_revision": chapter_token,
                         "edits": [{"search": "旧句", "replace": "初稿"}],
                     },
                 )
@@ -41,28 +50,39 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
             last = as_object(messages[-1])
             assert last is not None and last.get("role") == "tool"
             result = parse_json_object(get_str(last, "content") or "")
-            assert result.get("ok") is True
             if calls == 2:
                 change_id = get_str(result, "pending_change_id") or ""
                 assert change_id
+                return tool_call(
+                    "propose_chapter_edit",
+                    {
+                        "action": "update",
+                        "target_id": chapter_id,
+                        "expected_revision": chapter_token,
+                        "content": "平行稿",
+                    },
+                )
+            if calls == 3:
+                assert not result.get("ok") and change_id in str(result)
                 return tool_call("read_pending_change", {"change_id": change_id})
+            assert result.get("ok") is True
             data = as_object(result.get("data"))
             assert data is not None
-            if calls == 3:
+            if calls == 4:
                 token = get_str(data, "revision_token")
                 assert token
                 return tool_call(
-                    "revise_pending_change",
+                    "propose_chapter_edit",
                     {
                         "change_id": change_id,
                         "expected_revision": token,
                         "edits": [{"search": "初稿", "replace": "定稿"}],
                     },
                 )
-            assert calls == 4
+            assert calls == 5
             assert data["id"] == change_id
             assert data["after_content"] == "保留行  \n定稿\n末行\n"
-            return completion("已修订原提案")
+            return completion("已修订原建议")
 
         async with workspace(upstream) as (app, client, _):
             book, model, session = await configure(client)
@@ -72,6 +92,9 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
                     json={"title": "片段改稿", "content": "保留行  \n旧句\n末行\n"},
                 )
             )
+            chapter_token = (await client.get(f"/api/chapters/{chapter_id}")).json()[
+                "revision_token"
+            ]
             async with sse(app) as stream:
                 run = identifier(
                     await client.post(
@@ -103,7 +126,12 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
             assert obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == (
                 "保留行  \n旧句\n末行\n"
             )
-            applied = obj(await client.post(f"/api/pending-changes/{change_id}/apply"))
+            applied = obj(
+                await client.post(
+                    f"/api/pending-changes/{change_id}/apply",
+                    json=await review_versions(client, change_id),
+                )
+            )
             assert applied["status"] == "applied"
             assert obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == (
                 "保留行  \n定稿\n末行\n"
@@ -120,3 +148,195 @@ def test_agent_revises_one_proposal_then_author_applies() -> None:
             )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.anyio
+async def test_author_reconsiders_deletion_after_revising_the_entry() -> None:
+    async with content_workspace() as (client, settings):
+        book, _, session = await configure(client)
+        base = f"/api/books/{book}"
+        entry = obj(
+            await client.post(f"{base}/entries", json={"title": "备选桥段", "content": "旧设想"})
+        )
+        document = f"/api/entries/{entry['id']}"
+        inbox = f"{base}/pending-changes"
+        delete = {
+            "target_type": "entry",
+            "target_id": entry["id"],
+            "action": "delete",
+            "source": "Codex",
+        }
+        assert (await client.post(inbox, json=delete)).status_code == 422
+        proposal = obj(
+            await client.post(inbox, json={**delete, "expected_revision": entry["revision_token"]})
+        )
+        url = f"/api/pending-changes/{proposal['id']}"
+        assert (
+            await client.post(
+                f"{url}/apply", json={"expected_revision": proposal["revision_token"]}
+            )
+        ).status_code == 409
+        reviewed = {
+            "expected_revision": proposal["revision_token"],
+            "expected_document_revision": entry["revision_token"],
+        }
+        (await client.patch(document, json={"content": "旧设想\n新伏笔"})).raise_for_status()
+        assert (await client.post(f"{url}/apply", json=reviewed)).status_code == 409
+        assert (await client.patch(url, json={**reviewed, "action": "delete"})).status_code == 409
+        preview = (await client.get(url)).raise_for_status().json()["preview"]
+        assert preview["status"] == "conflict"
+
+        # The built-in agent confirms the latest text on the same external suggestion.
+        db = Database(settings.db_path)
+        with db.transaction() as conn:
+            run = create_run(conn, book_id=book, session_id=session)
+        ctx = ToolContext(db, book, session, run.id, Visibility.LOCAL)
+        result = PROPOSE_ENTRY_EDIT_TOOL.execute(
+            ctx,
+            json.dumps(
+                {
+                    "change_id": proposal["id"],
+                    "action": "delete",
+                    "expected_revision": proposal["revision_token"],
+                    "expected_document_revision": preview["document_revision"],
+                }
+            ),
+        )
+        confirmed = result.updated_change
+        assert confirmed is not None and confirmed.id == proposal["id"], result.content
+        assert confirmed.before_content == "旧设想\n新伏笔"
+        assert confirmed.preview and confirmed.preview.status == "clean"
+
+        # The author wants to keep the new material. A stale delete button must not apply even the new edit.
+        reviewed = {
+            "expected_revision": confirmed.revision_token,
+            "expected_document_revision": confirmed.preview.document_revision,
+        }
+        revised = obj(
+            await client.patch(url, json={**reviewed, "action": "update", "content": "新伏笔"})
+        )
+        assert revised["id"] == confirmed.id and revised["action"] == "update"
+        assert (await client.post(f"{url}/apply", json=reviewed)).status_code == 409
+        assert obj(await client.get(document))["content"] == "旧设想\n新伏笔"
+        (
+            await client.post(
+                f"{url}/apply", json={**reviewed, "expected_revision": revised["revision_token"]}
+            )
+        ).raise_for_status()
+        assert obj(await client.get(document))["content"] == "新伏笔"
+
+
+@pytest.mark.anyio
+async def test_author_continues_writing_while_reviewing_a_chapter() -> None:
+    async with workspace() as (_, client, _):
+        book = identifier(await client.post("/api/books", json={"title": "书"}))
+        base = f"/api/books/{book}"
+        chapter = obj(
+            await client.post(f"{base}/chapters", json={"title": "相识", "content": "初见\n\n告别"})
+        )
+        current = f"/api/chapters/{chapter['id']}"
+        proposal = obj(
+            await client.post(
+                f"{base}/pending-changes",
+                json={
+                    "target_type": "chapter",
+                    "target_id": chapter["id"],
+                    "action": "update",
+                    "source": "Codex",
+                    "expected_revision": chapter["revision_token"],
+                    "content": "偶遇\n江面起雾。\n\n告别",
+                },
+            )
+        )
+        url = f"/api/pending-changes/{proposal['id']}"
+
+        async def review(ending: str) -> dict[str, str]:
+            preview = (await client.get(url)).raise_for_status().json()["preview"]
+            assert preview["current_content"] == f"偶遇\n\n{ending}"
+            assert preview["merged_content"] == f"偶遇\n江面起雾。\n\n{ending}"
+            return {
+                "expected_revision": str(proposal["revision_token"]),
+                "expected_document_revision": preview["document_revision"],
+            }
+
+        (await client.patch(current, json={"content": "偶遇\n\n道别"})).raise_for_status()
+        reviewed = await review("道别")
+        (await client.patch(current, json={"content": "偶遇\n\n下次见"})).raise_for_status()
+        assert (await client.post(f"{url}/apply", json=reviewed)).status_code == 409
+        (await client.post(f"{url}/apply", json=await review("下次见"))).raise_for_status()
+        assert obj(await client.get(current))["content"] == "偶遇\n江面起雾。\n\n下次见"
+
+
+@pytest.mark.anyio
+async def test_one_pending_entry_across_clients_rejection_and_rebase() -> None:
+    async with workspace() as (_, client, _):
+        book = identifier(await client.post("/api/books", json={"title": "书"}))
+        base = f"/api/books/{book}"
+        entry = obj(
+            await client.post(f"{base}/entries", json={"title": "长卿", "content": "身高178"})
+        )
+        current = f"/api/entries/{entry['id']}"
+        inbox = f"{base}/pending-changes"
+
+        async def propose(source: str, content: str = "身高173") -> httpx.Response:
+            return await client.post(
+                inbox,
+                json={
+                    "target_type": "entry",
+                    "target_id": entry["id"],
+                    "action": "update",
+                    "source": source,
+                    "expected_revision": entry["revision_token"],
+                    "content": content,
+                },
+            )
+
+        first_id = identifier(await propose("Codex"))
+        first = f"/api/pending-changes/{first_id}"
+        duplicate = await propose("Antigravity")
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["change_id"] == first_id
+        entry = obj(await client.patch(current, json={"content": "身高175"}))
+        assert (
+            await client.post(f"{first}/apply", json=await review_versions(client, first_id))
+        ).status_code == 409
+        (await client.post(f"{first}/reject")).raise_for_status()
+        second = f"/api/pending-changes/{identifier(await propose('Antigravity'))}"
+        assert (await client.post(f"{first}/reopen")).status_code == 409
+        (await client.patch(current, json={"content": "身高176"})).raise_for_status()
+        detail = (await client.get(second)).raise_for_status().json()
+        assert detail["preview"]["status"] == "conflict"
+        draft = {
+            "expected_revision": detail["revision_token"],
+            "expected_document_revision": detail["preview"]["document_revision"],
+            "content": "身高176，身形纤细\n",
+        }
+        (await client.patch(second, json=draft)).raise_for_status()
+        revised = (await client.get(second)).raise_for_status().json()
+        assert revised["id"] == detail["id"] and revised["before_content"] == "身高176"
+        (
+            await client.post(
+                f"{second}/apply",
+                json={
+                    "expected_revision": revised["revision_token"],
+                    "expected_document_revision": revised["preview"]["document_revision"],
+                },
+            )
+        ).raise_for_status()
+        entry = obj(await client.get(current))
+        assert entry["content"] == draft["content"]
+
+        # Inserting at the same position is ambiguous until the author includes the suggestion.
+        text = draft["content"] + "戴眼镜"
+        third = f"/api/pending-changes/{identifier(await propose('Codex', text))}"
+        (
+            await client.patch(current, json={"content": draft["content"] + "低马尾\n"})
+        ).raise_for_status()
+        assert (await client.get(third)).json()["preview"]["status"] == "conflict"
+        history = f"{base}/revisions"
+        before = (await client.get(history)).raise_for_status().json()
+        (await client.patch(current, json={"content": text})).raise_for_status()
+        included = (await client.get(third)).raise_for_status().json()
+        assert included["status"] == "applied"
+        assert len((await client.get(history)).raise_for_status().json()) == len(before) + 1
+        assert (await client.get(inbox, params={"status": "pending"})).json() == []

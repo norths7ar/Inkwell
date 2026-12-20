@@ -27,6 +27,7 @@ from backend.storage.models import (
     EntryFolder,
     EntryKind,
     EntryVisibility,
+    PendingAction,
     PendingChange,
     PendingStatus,
     Revision,
@@ -132,6 +133,13 @@ class PendingResolveInput(Input):
     expected_revision: str | None = None
 
 
+class PendingApplyInput(Input):
+    expected_revision: str = Field(min_length=1)
+    expected_document_revision: str | None = None
+    content: str | None = None
+    confirm_conflict: bool = False
+
+
 class RestoreInput(Input):
     revision_id: str = Field(min_length=1)
 
@@ -184,6 +192,21 @@ def decode_cover(cover: CoverInput | None) -> tuple[str, bytes] | None:
     if not raw:
         raise HTTPException(400, "Cover file is empty")
     return ext, raw
+
+
+def publish_pending(runtime: ApiRuntime, item: PendingChange) -> None:
+    applied_deletion = item.status == PendingStatus.APPLIED and item.action == PendingAction.DELETE
+    runtime.events.publish(
+        "content_changed",
+        {
+            "book_id": item.book_id,
+            "session_id": item.session_id,
+            "run_id": item.run_id,
+            "resource": "trash" if applied_deletion else "pending_change",
+            "resource_id": item.id,
+            "target_id": item.target_id,
+        },
+    )
 
 
 def create_router(runtime: ApiRuntime) -> APIRouter:
@@ -446,6 +469,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 sort_order=supplied(body, "sort_order", body.sort_order),
             )
             changes.record_chapter_edit(runtime.conn, existing, item)
+            changes.resolve_document_suggestion(runtime.conn, item)
         if item != existing:
             changed(item.book_id, "chapter", item.id)
         return views.ChapterDetail.read(item)
@@ -524,6 +548,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 sort_order=supplied(body, "sort_order", body.sort_order),
             )
             revision(item)
+            changes.resolve_document_suggestion(runtime.conn, item)
         changed(item.book_id, "entry", item.id)
         return views.EntryDetail.read(item)
 
@@ -610,7 +635,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 reopened = changes.reopen_pending_change(
                     runtime.conn, body.target_id, expected_revision=body.expected_revision
                 )
-            publish_pending(reopened)
+            publish_pending(runtime, reopened)
             return reopened
         if body.target_type == TargetType.CHAPTER:
             existing = required(
@@ -672,26 +697,19 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
 
     @router.get("/books/{book_id}/pending-changes")
-    async def pending(book_id: str, status: PendingStatus | None = None) -> list[PendingChange]:
+    async def pending(
+        book_id: str, status: PendingStatus | None = None, view: views.View = "summary"
+    ) -> list[PendingChange] | list[views.ProposalSummary]:
         required(content.get_book(runtime.conn, book_id))
-        return changes.list_pending_changes(runtime.conn, book_id, status=status)
+        items = changes.list_pending_changes(runtime.conn, book_id, status=status)
+        if view == "full":
+            return [changes.with_preview(runtime.conn, item) for item in items]
+        return [views.ProposalSummary.model_validate(item, from_attributes=True) for item in items]
 
     @router.get("/pending-changes/{change_id}")
     async def pending_change(change_id: str) -> PendingChange:
-        return required(changes.get_pending_change(runtime.conn, change_id))
-
-    def publish_pending(item: PendingChange) -> None:
-        runtime.events.publish(
-            "content_changed",
-            {
-                "book_id": item.book_id,
-                "session_id": item.session_id,
-                "run_id": item.run_id,
-                "resource": "pending_change",
-                "resource_id": item.id,
-                "target_id": item.target_id,
-            },
-        )
+        item = required(changes.get_pending_change(runtime.conn, change_id))
+        return changes.with_preview(runtime.conn, item)
 
     def batch_changes(book_id: str, body: BatchChangesInput, *, apply: bool) -> BatchChangesResult:
         required(content.get_book(runtime.conn, book_id))
@@ -708,7 +726,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if len(ids) != len(set(ids)):
             raise HTTPException(422, "Duplicate pending change IDs")
         updated: list[PendingChange] = []
-        with ensure_transaction(runtime.conn, immediate=apply):
+        with ensure_transaction(runtime.conn, immediate=True):
             for change_id in ids:
                 try:
                     pending = required(changes.get_pending_change(runtime.conn, change_id))
@@ -729,7 +747,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                         },
                     ) from exc
         for item in updated:
-            publish_pending(item)
+            publish_pending(runtime, item)
         return BatchChangesResult(changes=updated, count=len(updated))
 
     @router.post("/books/{book_id}/pending-changes/apply")
@@ -744,18 +762,25 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     def review_errors() -> Iterator[None]:
         try:
             yield
+        except changes.PendingExists:
+            raise
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @router.post("/pending-changes/{change_id}/apply")
-    async def apply(change_id: str, body: PendingResolveInput | None = None) -> PendingChange:
+    async def apply(change_id: str, body: PendingApplyInput) -> PendingChange:
         with review_errors():
             item = changes.apply_pending_change(
-                runtime.conn, change_id, expected_revision=body.expected_revision if body else None
+                runtime.conn,
+                change_id,
+                expected_revision=body.expected_revision,
+                expected_document_revision=body.expected_document_revision,
+                content=body.content,
+                confirm_conflict=body.confirm_conflict,
             )
-        publish_pending(item)
+        publish_pending(runtime, item)
         return item
 
     @router.post("/pending-changes/{change_id}/reject")
@@ -764,7 +789,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             item = changes.reject_pending_change(
                 runtime.conn, change_id, expected_revision=body.expected_revision if body else None
             )
-        publish_pending(item)
+        publish_pending(runtime, item)
         return item
 
     @router.post("/pending-changes/{change_id}/reopen")
@@ -773,7 +798,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             item = changes.reopen_pending_change(
                 runtime.conn, change_id, expected_revision=body.expected_revision if body else None
             )
-        publish_pending(item)
+        publish_pending(runtime, item)
         return item
 
     @router.get("/books/{book_id}/revisions")
@@ -799,10 +824,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         original = required(changes.get_revision(runtime.conn, body.revision_id))
         required(content.get_book(runtime.conn, original.book_id))
         with review_errors():
-            item, saved = changes.restore_revision(
+            item, saved, from_trash = changes.restore_revision(
                 runtime.conn, body.revision_id, target_type=target_type, target_id=target_id
             )
-        changed(item.book_id, target_type.value, item.id)
+        changed(item.book_id, "trash" if from_trash else target_type.value, item.id)
         return RestoreResult(target=item, revision=saved)
 
     @router.post("/chapters/{chapter_id}/restore")

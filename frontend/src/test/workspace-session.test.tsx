@@ -304,7 +304,7 @@ describe("工作区会话", () => {
             });
           return rejectedResponse.promise;
         }
-        if (url.endsWith("/pending-changes?status=pending"))
+        if (url.endsWith("/pending-changes?status=pending&view=full"))
           return Response.json(
             reopened && url.includes(book.id) ? [{ ...change, status: "pending" }] : [],
           );
@@ -329,7 +329,7 @@ describe("工作区会话", () => {
       await waitFor(() =>
         expect(
           fetchMock.mock.calls.some(
-            ([input]) => String(input) === "/api/books/book-1/pending-changes?status=pending",
+            ([input]) => String(input) === "/api/books/book-1/pending-changes?status=pending&view=full",
           ),
         ).toBe(true),
       );
@@ -376,7 +376,7 @@ describe("工作区会话", () => {
         await waitFor(() =>
           expect(
             fetchMock.mock.calls.some(
-              ([input]) => String(input) === "/api/books/book-2/pending-changes?status=pending",
+              ([input]) => String(input) === "/api/books/book-2/pending-changes?status=pending&view=full",
             ),
           ).toBe(true),
         );

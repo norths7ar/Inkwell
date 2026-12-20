@@ -10,6 +10,8 @@ from backend.storage.models import (
     Entry,
     EntryKind,
     EntryVisibility,
+    PendingAction,
+    PendingStatus,
     RevisionSource,
     TargetType,
 )
@@ -69,6 +71,14 @@ class ReviewSummary(BaseModel):
     target_id: str | None
     title: str
     created_at: str
+
+
+class ProposalSummary(ReviewSummary):
+    action: PendingAction
+    source: str | None
+    status: PendingStatus
+    session_id: str | None
+    revision_token: str
 
 
 class RevisionSummary(ReviewSummary):

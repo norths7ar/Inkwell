@@ -1,9 +1,8 @@
 """Application-owned resources and run coordination."""
 
 import asyncio
-import json
 import sqlite3
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 
 from fastapi import HTTPException
 from pydantic import JsonValue, TypeAdapter
@@ -35,6 +34,9 @@ from backend.storage.ids import new_id
 from backend.storage.migrations import ensure_transaction
 from backend.storage.models import MessageRole, ModelRecord, Provider, Run, RunStatus, Session
 from backend.storage.repos import config, sessions
+
+_EVENT = TypeAdapter(agent_events.AgentEvent)
+_EVENT_PAYLOAD = TypeAdapter(dict[str, JsonValue])
 
 
 @dataclass
@@ -355,7 +357,7 @@ class ApiRuntime:
             agent_events.SteerConsumedEvent: "steer_consumed",
             agent_events.RunFinishedEvent: "run_done",
         }
-        payload = TypeAdapter(dict[str, JsonValue]).validate_json(json.dumps(asdict(event)))
+        payload = _EVENT_PAYLOAD.validate_python(_EVENT.dump_python(event, mode="json"))
         payload.update(book_id=run.book_id, session_id=run.session_id, run_id=run.id)
         if isinstance(event, (agent_events.RunFinishedEvent, agent_events.WaitingUserEvent)):
             current = sessions.get_run(self.conn, run.id)

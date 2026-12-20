@@ -23,11 +23,16 @@ async def content_workspace() -> AsyncIterator[tuple[httpx.AsyncClient, AppConfi
     with TemporaryDirectory(dir=root, prefix="20261126-m2-content-") as directory:
         settings = load_config(data_dir=directory)
 
-        def reject_network(request: httpx.Request) -> httpx.Response:
-            raise AssertionError(f"Unexpected model request: {request.url}")
-
-        async with workspace(reject_network, data_dir=settings.data_dir) as (_, client, _):
+        async with workspace(data_dir=settings.data_dir) as (_, client, _):
             yield client, settings
+
+
+async def review_versions(client: httpx.AsyncClient, change_id: str) -> dict[str, str]:
+    detail = (await client.get(f"/api/pending-changes/{change_id}")).raise_for_status().json()
+    return {
+        "expected_revision": detail["revision_token"],
+        "expected_document_revision": detail["preview"]["document_revision"],
+    }
 
 
 async def history(client: httpx.AsyncClient, book_id: str, target_id: str) -> list[Revision]:
@@ -48,6 +53,12 @@ def test_atomic_review_batches_and_conflicts() -> None:
                     json={"title": "Chapter", "content": "original"},
                 )
             )
+            second_id = identifier(
+                await client.post(
+                    f"/api/books/{book_id}/chapters",
+                    json={"title": "Second", "content": "another original"},
+                )
+            )
             other_book = identifier(await client.post("/api/books", json={"title": "Other"}))
             db = Database(settings.db_path)
             with db.transaction() as conn:
@@ -64,9 +75,9 @@ def test_atomic_review_batches_and_conflicts() -> None:
                     conn,
                     book_id=book_id,
                     target_type=TargetType.CHAPTER,
-                    target_id=chapter_id,
+                    target_id=second_id,
                     action=PendingAction.UPDATE,
-                    before_content="different baseline",
+                    before_content="another original",
                     after_content="second version",
                 )
                 foreign = changes.create_pending_change(
@@ -77,6 +88,8 @@ def test_atomic_review_batches_and_conflicts() -> None:
                     after_content="foreign",
                 )
             original_history = await history(client, book_id, chapter_id)
+            second_url = f"/api/chapters/{second_id}"
+            (await client.patch(second_url, json={"content": "author edit"})).raise_for_status()
             failed = await client.post(
                 f"/api/books/{book_id}/pending-changes/apply",
                 json={"change_ids": [first.id, second.id]},
@@ -96,11 +109,9 @@ def test_atomic_review_batches_and_conflicts() -> None:
             )
             assert rejected.status_code == 409
             assert obj(await client.get(f"/api/pending-changes/{first.id}"))["status"] == "pending"
-            with db.transaction() as conn:
-                conn.execute(
-                    "UPDATE pending_changes SET before_content=? WHERE id=?",
-                    ("first version", second.id),
-                )
+            (
+                await client.patch(second_url, json={"content": "another original"})
+            ).raise_for_status()
             result = obj(
                 await client.post(
                     f"/api/books/{book_id}/pending-changes/apply",
@@ -109,9 +120,10 @@ def test_atomic_review_batches_and_conflicts() -> None:
             )
             assert result["count"] == 2
             assert (
-                obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == "second version"
+                obj(await client.get(f"/api/chapters/{chapter_id}"))["content"] == "first version"
             )
-            assert len(await history(client, book_id, chapter_id)) == len(original_history) + 2
+            assert obj(await client.get(second_url))["content"] == "second version"
+            assert len(await history(client, book_id, chapter_id)) == len(original_history) + 1
             assert (
                 await client.post(
                     f"/api/books/{book_id}/pending-changes/apply", json={"change_ids": [first.id]}

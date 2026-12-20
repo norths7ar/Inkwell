@@ -15,6 +15,7 @@ from backend.agent.tools import (
 )
 from backend.storage.models import EntryKind, EntryVisibility, Visibility
 from backend.storage.repos import content
+from backend.storage.repos.changes import document_revision_token
 from tests.test_api import completion, configure, identifier, terminal, workspace
 from tests.test_edit_tools import tool_workspace
 
@@ -57,15 +58,34 @@ def test_ai_tools_only_return_entries_in_scope(scope: Visibility) -> None:
         private = entries[EntryVisibility.PRIVATE]
         assert READ_ENTRIES_TOOL.execute(ctx, json.dumps({"entry_id": private.id})).is_error
         assert PROPOSE_ENTRY_EDIT_TOOL.execute(
-            ctx, json.dumps({"action": "update", "target_id": private.id, "content": "modified"})
+            ctx,
+            json.dumps(
+                {
+                    "action": "update",
+                    "target_id": private.id,
+                    "expected_revision": document_revision_token(private),
+                    "content": "modified",
+                }
+            ),
         ).is_error
         assert PROPOSE_ENTRY_EDIT_TOOL.execute(
-            ctx, json.dumps({"action": "create", "title": "private", "visibility": "private"})
+            ctx,
+            json.dumps(
+                {"action": "create", "title": "private", "content": "新稿", "visibility": "private"}
+            ),
         ).is_error
 
         local = entries[EntryVisibility.LOCAL]
         proposed = PROPOSE_ENTRY_EDIT_TOOL.execute(
-            ctx, json.dumps({"action": "update", "target_id": local.id, "content": "proposal"})
+            ctx,
+            json.dumps(
+                {
+                    "action": "update",
+                    "target_id": local.id,
+                    "expected_revision": document_revision_token(local),
+                    "content": "proposal",
+                }
+            ),
         )
         assert proposed.created_change is not None
         proposal = proposed.created_change
@@ -105,7 +125,12 @@ def test_private_entry_blocks_new_references_but_preserves_sent_snapshots() -> N
             entries_url = f"/api/books/{book}/entries"
             entry_id = identifier(
                 await client.post(
-                    entries_url, json={"title": "private-title", "content": "private-body"}
+                    entries_url,
+                    json={
+                        "title": "private-title",
+                        "content": "private-body",
+                        "visibility": "global",
+                    },
                 )
             )
             entry_url = f"/api/entries/{entry_id}"
@@ -122,6 +147,10 @@ def test_private_entry_blocks_new_references_but_preserves_sent_snapshots() -> N
             )
             await terminal(client, run, "completed")
             assert "private-excerpt" in requests[-1]
+            assert "private-body" not in requests[-1]
+            assert (
+                await client.patch(f"/api/sessions/{session}", json={"visibility_scope": "local"})
+            ).status_code == 409
 
             (await client.patch(entry_url, json={"visibility": "private"})).raise_for_status()
             by_id = (await client.get(entry_url)).raise_for_status().json()

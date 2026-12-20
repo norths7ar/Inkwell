@@ -66,6 +66,19 @@ export const entryFolderSchema = z.object({
   updated_at: z.string().default(""),
 });
 export const pendingSchema = z.object({
+  preview: z
+    .object({
+      status: z.enum(["clean", "merged", "conflict", "included"]),
+      current_content: z.string(),
+      current_title: z.string(),
+      merged_content: z.string().nullable(),
+      merged_title: z.string().nullable(),
+      conflict_fields: z.array(z.enum(["title", "content"])),
+      document_revision: z.string(),
+      message: z.string(),
+    })
+    .nullish(),
+  source: z.string().nullish(),
   id: z.string(),
   book_id: z.string(),
   session_id: z.string().nullable(),

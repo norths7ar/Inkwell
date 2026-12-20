@@ -65,9 +65,13 @@ def tool_call(name: str, arguments: dict[str, JsonValue]) -> httpx.Response:
     return httpx.Response(200, text=f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n")
 
 
+def no_upstream(request: httpx.Request) -> httpx.Response:
+    raise AssertionError(f"Unexpected upstream request: {request.url}")
+
+
 @asynccontextmanager
 async def workspace(
-    handler: Callable[[httpx.Request], httpx.Response],
+    handler: Callable[[httpx.Request], httpx.Response] = no_upstream,
     *,
     data_dir: Path | None = None,
     static_dir: Path | None = None,
@@ -416,7 +420,7 @@ def test_cancel_waits_for_tool_commit_before_releasing_session() -> None:
                 assert len(paired) == 1
                 assert paired[0]["run_id"] == run_id
                 assert "call-1" in str(paired[0]["blocks_json"])
-                pending = await client.get(f"/api/books/{book_id}/pending-changes")
+                pending = await client.get(f"/api/books/{book_id}/pending-changes?view=full")
                 assert "pending draft" in pending.text
                 next_id = identifier(
                     await client.post(

@@ -11,30 +11,30 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.agent import pending
-from backend.agent.edits import TextEdit, apply_edits
+from backend.agent.proposals import ChapterEdit, EntryEdit, propose
 from backend.llm._json import JsonObject, coerce_json_value
 from backend.llm.types import ToolSpec
 from backend.storage.db import Database
+from backend.storage.migrations import ensure_transaction
 from backend.storage.models import (
     EntryKind,
     EntryVisibility,
-    PendingAction,
     PendingChange,
     PendingStatus,
     SessionMode,
     TargetType,
     Visibility,
-    validate_entry_meta,
 )
 from backend.storage.repos.changes import (
-    create_pending_change,
+    PendingExists,
+    document_revision_token,
     get_pending_change,
     list_pending_changes,
+    with_preview,
 )
 from backend.storage.repos.content import (
     get_chapter,
     get_entry,
-    get_volume,
     list_chapters,
     list_entries,
     list_volumes,
@@ -204,44 +204,6 @@ class _SearchContentArgs(BaseModel):
     limit: int = Field(default=10, ge=1, le=50, description="最多返回条数，范围 1 到 50。")
 
 
-class _ProposeEntryEditArgs(BaseModel):
-    action: PendingAction = Field(description="操作类型：create、update 或 delete。")
-    target_id: str | None = Field(default=None, description="update 或 delete 时必填的条目 ID。")
-    kind: EntryKind = Field(
-        default=EntryKind.NOTE, description="条目类型：character、world、outline 或 note。"
-    )
-    title: str = Field(default="", description="条目标题。")
-    category: str = Field(default="", description="可选分组或标签。")
-    content: str = Field(default="", description="条目 Markdown 正文。")
-    edits: list[TextEdit] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=50,
-        description="update 时按顺序局部替换，与 content 互斥。",
-    )
-    visibility: Visibility = Field(
-        default=Visibility.LOCAL, description="可见性：local 或 global。"
-    )
-    meta_json: str = Field(default="{}", description="JSON 格式扩展元数据（aliases、tags 等）。")
-    sort_order: int = Field(default=0, description="可选排序值。")
-
-
-class _ProposeChapterEditArgs(BaseModel):
-    action: PendingAction = Field(description="操作类型：create、update 或 delete。")
-    target_id: str | None = Field(default=None, description="update 或 delete 时必填的章节 ID。")
-    volume_id: str | None = Field(default=None, description="可选所属分卷 ID。")
-    title: str = Field(default="", description="章节标题。")
-    content: str = Field(default="", description="章节正文。")
-    edits: list[TextEdit] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=50,
-        description="update 时按顺序局部替换，与 content 互斥。",
-    )
-    summary: str | None = Field(default=None, description="可选章节摘要。")
-    sort_order: int | None = Field(default=None, description="可选排序值。")
-
-
 class _AskUserArgs(BaseModel):
     question: str = Field(min_length=1, description="向作者提出的明确问题。")
     options: list[str] = Field(default_factory=list, description="可选建议选项列表。")
@@ -253,15 +215,6 @@ class _ListPendingArgs(BaseModel):
 
 class _ReadPendingArgs(BaseModel):
     change_id: str = Field(min_length=1)
-
-
-class _RevisePendingArgs(_ReadPendingArgs):
-    expected_revision: str = Field(
-        min_length=64, max_length=64, description="最近读取提案返回的 revision_token。"
-    )
-    content: str | None = Field(default=None, max_length=1_000_000)
-    edits: list[TextEdit] | None = Field(default=None, min_length=1, max_length=50)
-    title: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -304,8 +257,10 @@ def _handle_read_chapter(ctx: ToolContext, args: _ReadChapterArgs) -> ToolExecut
             "volume_id": ch.volume_id,
             "title": ch.title,
             "summary": ch.summary,
+            "sort_order": ch.sort_order,
             "word_count": ch.word_count,
             "content": ch.content,
+            "revision_token": document_revision_token(ch),
             "updated_at": ch.updated_at,
         }
     )
@@ -345,7 +300,9 @@ def _handle_read_entries(ctx: ToolContext, args: _ReadEntriesArgs) -> ToolExecut
                     "category": entry.category,
                     "visibility": entry.visibility.value,
                     "meta_json": entry.meta_json,
+                    "sort_order": entry.sort_order,
                     "content": entry.content,
+                    "revision_token": document_revision_token(entry),
                 }
             )
 
@@ -363,7 +320,9 @@ def _handle_read_entries(ctx: ToolContext, args: _ReadEntriesArgs) -> ToolExecut
                     "category": e.category,
                     "visibility": e.visibility.value,
                     "meta_json": e.meta_json,
+                    "sort_order": e.sort_order,
                     "content": e.content,
+                    "revision_token": document_revision_token(e),
                 }
                 for e in entries
                 if ctx.visibility_scope.allows(e.visibility)
@@ -396,149 +355,58 @@ def _handle_search_content(ctx: ToolContext, args: _SearchContentArgs) -> ToolEx
     )
 
 
-def _proposed_content(args: _ProposeEntryEditArgs | _ProposeChapterEditArgs, before: str) -> str:
-    if args.edits is not None:
-        if "content" in args.model_fields_set or args.action != PendingAction.UPDATE:
-            raise ValueError("edits requires action=update and cannot be combined with content")
-        return apply_edits(before, args.edits)
-    if args.action == PendingAction.UPDATE and "content" not in args.model_fields_set:
-        return before
-    return args.content
-
-
-def _handle_propose_entry_edit(
-    ctx: ToolContext,
-    args: _ProposeEntryEditArgs,
-) -> ToolExecutionResult:
-    if (
-        args.action == PendingAction.CREATE
-        and ctx.visibility_scope == Visibility.LOCAL
-        and args.visibility == Visibility.GLOBAL
-    ):
-        return _err("forbidden", "Cannot create global entry inside local visibility scope")
-
-    with ctx.db.transaction() as conn:
-        before_content = ""
-        resolved_title = args.title
-        resolved_kind = args.kind
-        resolved_category = args.category
-        resolved_visibility = EntryVisibility(args.visibility)
-        resolved_meta = args.meta_json
-        resolved_sort = args.sort_order
-        if args.action != PendingAction.CREATE:
-            if not args.target_id:
-                return _err("validation_error", "target_id is required for update or delete")
-            existing = get_entry(conn, args.target_id)
-            if existing is None or existing.book_id != ctx.book_id:
-                return _err("not_found", f"Entry not found in current book: {args.target_id}")
-            if not ctx.visibility_scope.allows(existing.visibility):
-                return _err("forbidden", "Entry is outside session visibility scope")
-            before_content = existing.content
-            if "title" not in args.model_fields_set:
-                resolved_title = existing.title
-            resolved_kind = existing.kind
-            if "category" not in args.model_fields_set:
-                resolved_category = existing.category
-            if "visibility" not in args.model_fields_set:
-                resolved_visibility = existing.visibility
-            if "meta_json" not in args.model_fields_set:
-                resolved_meta = existing.meta_json
-            if "sort_order" not in args.model_fields_set:
-                resolved_sort = existing.sort_order
-
-        if not ctx.visibility_scope.allows(resolved_visibility):
-            return _err("forbidden", "Cannot propose global entry inside local visibility scope")
-        normalized_meta = validate_entry_meta(resolved_kind, resolved_meta)
-        after_content = _proposed_content(args, before_content)
-
-        payload = json.dumps(
-            {
-                "kind": resolved_kind.value,
-                "category": resolved_category,
-                "visibility": resolved_visibility.value,
-                "meta_json": normalized_meta,
-                "sort_order": resolved_sort,
-            },
-            ensure_ascii=False,
-        )
-        change = create_pending_change(
-            conn,
-            book_id=ctx.book_id,
-            session_id=ctx.session_id,
-            run_id=ctx.run_id,
-            target_type=TargetType.ENTRY,
-            target_id=args.target_id,
-            action=args.action,
-            title=resolved_title,
-            before_content=before_content,
-            after_content=after_content,
-            payload_json=payload,
-        )
+def _handle_propose_edit(ctx: ToolContext, args: EntryEdit | ChapterEdit) -> ToolExecutionResult:
+    with closing(ctx.db.connect()) as conn:
+        try:
+            with ensure_transaction(conn, immediate=True):
+                session = get_session(conn, ctx.session_id)
+                if (
+                    session is None
+                    or session.book_id != ctx.book_id
+                    or session.mode == SessionMode.REVIEW
+                    or (
+                        session.mode == SessionMode.DISCUSS
+                        and args.document_type == TargetType.CHAPTER
+                    )
+                ):
+                    return _err("forbidden", "Current mode cannot edit this proposal type")
+                if args.change_id is not None:
+                    updated = pending.revise(conn, ctx.book_id, args, scope=ctx.visibility_scope)
+                    return ToolExecutionResult(
+                        content=_ok(_pending_data(updated, ctx.visibility_scope)).content,
+                        updated_change=updated,
+                    )
+                change = propose(
+                    conn,
+                    ctx.book_id,
+                    args,
+                    scope=ctx.visibility_scope,
+                    session_id=ctx.session_id,
+                    run_id=ctx.run_id,
+                )
+        except PendingExists as exc:
+            existing = get_pending_change(conn, exc.change_id)
+            if existing is not None and pending.visible(
+                conn, existing, ctx.book_id, ctx.visibility_scope
+            ):
+                return _err(
+                    "conflict",
+                    f"该文档已有建议供审阅，先用 read_pending_change 读取 change_id={exc.change_id}，再用同一编辑工具传 change_id 修订。",
+                )
+            return _err("conflict", "该文档已有建议供审阅，无法提交另一份。")
+        except PermissionError as exc:
+            return _err("forbidden", str(exc))
+        except LookupError as exc:
+            return _err("not_found", str(exc))
+        except ValueError as exc:
+            return _err("conflict" if args.change_id is not None else "validation_error", str(exc))
     return ToolExecutionResult(
         content=json.dumps(
             {
                 "ok": True,
                 "pending_change_id": change.id,
                 "status": change.status.value,
-                "target_type": "entry",
-                "action": change.action.value,
-            },
-            ensure_ascii=False,
-        ),
-        created_change=change,
-    )
-
-
-def _handle_propose_chapter_edit(
-    ctx: ToolContext,
-    args: _ProposeChapterEditArgs,
-) -> ToolExecutionResult:
-    with ctx.db.transaction() as conn:
-        if args.volume_id is not None:
-            vol = get_volume(conn, args.volume_id)
-            if vol is None or vol.book_id != ctx.book_id:
-                return _err("not_found", f"Volume not found in current book: {args.volume_id}")
-
-        before_content = ""
-        resolved_title = args.title
-        if args.action != PendingAction.CREATE:
-            if not args.target_id:
-                return _err("validation_error", "target_id is required for update or delete")
-            existing = get_chapter(conn, args.target_id)
-            if existing is None or existing.book_id != ctx.book_id:
-                return _err("not_found", f"Chapter not found in current book: {args.target_id}")
-            before_content = existing.content
-            if "title" not in args.model_fields_set:
-                resolved_title = existing.title
-
-        payload_dict: dict[str, str | int | None] = {}
-        if args.volume_id is not None:
-            payload_dict["volume_id"] = args.volume_id
-        if args.summary is not None:
-            payload_dict["summary"] = args.summary
-        if args.sort_order is not None:
-            payload_dict["sort_order"] = args.sort_order
-
-        change = create_pending_change(
-            conn,
-            book_id=ctx.book_id,
-            session_id=ctx.session_id,
-            run_id=ctx.run_id,
-            target_type=TargetType.CHAPTER,
-            target_id=args.target_id,
-            action=args.action,
-            title=resolved_title,
-            before_content=before_content,
-            after_content=_proposed_content(args, before_content),
-            payload_json=json.dumps(payload_dict, ensure_ascii=False),
-        )
-    return ToolExecutionResult(
-        content=json.dumps(
-            {
-                "ok": True,
-                "pending_change_id": change.id,
-                "status": change.status.value,
-                "target_type": "chapter",
+                "target_type": change.target_type.value,
                 "action": change.action.value,
             },
             ensure_ascii=False,
@@ -557,8 +425,12 @@ def _handle_ask_user(_ctx: ToolContext, args: _AskUserArgs) -> ToolExecutionResu
     )
 
 
-def _pending_data(change: PendingChange) -> dict[str, object]:
-    return {**asdict(change), "revision_token": pending.revision_token(change)}
+def _pending_data(change: PendingChange, scope: Visibility) -> dict[str, object]:
+    return {
+        **asdict(change),
+        "payload_json": change.public_payload(),
+        "has_previous_draft": pending.previous_draft(change, scope) is not None,
+    }
 
 
 def _handle_list_pending(ctx: ToolContext, args: _ListPendingArgs) -> ToolExecutionResult:
@@ -572,7 +444,7 @@ def _handle_list_pending(ctx: ToolContext, args: _ListPendingArgs) -> ToolExecut
                 "target_id": item.target_id,
                 "action": item.action,
                 "title": item.title,
-                "revision_token": pending.revision_token(item),
+                "revision_token": item.revision_token,
             }
             for item in changes
             if (args.scope == "book" or item.session_id == ctx.session_id)
@@ -588,47 +460,7 @@ def _handle_read_pending(ctx: ToolContext, args: _ReadPendingArgs) -> ToolExecut
             return _err("not_found", "Proposal not found in current visible book content")
         if change.status != PendingStatus.PENDING:
             return _err("conflict", "Proposal is no longer pending")
-    return _ok(_pending_data(change))
-
-
-def _handle_revise_pending(ctx: ToolContext, args: _RevisePendingArgs) -> ToolExecutionResult:
-    if args.content is not None and args.edits is not None:
-        return _err("validation_error", "content and edits are mutually exclusive")
-    if args.content is None and args.edits is None and args.title is None:
-        return _err("validation_error", "Provide content, edits or title")
-    with ctx.db.transaction() as conn:
-        change = get_pending_change(conn, args.change_id)
-        if change is None or not pending.visible(conn, change, ctx.book_id, ctx.visibility_scope):
-            return _err("not_found", "Proposal not found in current visible book content")
-        session = get_session(conn, ctx.session_id)
-        if (
-            session is None
-            or session.mode == SessionMode.REVIEW
-            or (session.mode == SessionMode.DISCUSS and change.target_type == TargetType.CHAPTER)
-        ):
-            return _err("forbidden", "Current mode cannot revise this proposal type")
-        if (
-            change.status != PendingStatus.PENDING
-            or pending.revision_token(change) != args.expected_revision
-        ):
-            return _err(
-                "conflict", "Proposal changed or was resolved; read it again before revising"
-            )
-        if change.action == PendingAction.DELETE:
-            return _err("validation_error", "Deletion proposals have no draft content to revise")
-        content = (
-            apply_edits(change.after_content, args.edits)
-            if args.edits is not None
-            else (args.content if args.content is not None else change.after_content)
-        )
-        updated = pending.revise(
-            conn,
-            change,
-            args.expected_revision,
-            content,
-            args.title if args.title is not None else change.title,
-        )
-    return ToolExecutionResult(content=_ok(_pending_data(updated)).content, updated_change=updated)
+        return _ok(_pending_data(with_preview(conn, change), ctx.visibility_scope))
 
 
 # ---------------------------------------------------------------------------
@@ -675,20 +507,28 @@ SEARCH_CONTENT_TOOL = _bind_tool(
     handler=_handle_search_content,
 )
 
+_EDIT_CONTRACT = (
+    " 新建时一次指定类型和归属。后续仅修改标题或正文。用 target_id 新提修改或删除，expected_revision 取正式稿的 revision_token。"
+    " 已有建议先 read_pending_change，再用 change_id 和建议 revision_token 修订同一条，普通修订省略 action。"
+    " edits 在当前拟稿上局部替换；未传字段保留，用 revert_fields 撤销单个字段。"
+    " 重建基线或转换类型另传 expected_document_revision=preview.document_revision。正文冲突时提交保留作者修改的完整 content；标题冲突时提交最终标题或撤销改名。"
+    " 仅在作者明确要求删除整个文档时使用 action=delete，不传拟稿字段；恢复转为删除前的拟稿用 action=update、restore_draft=true 和两个版本。"
+)
+
 PROPOSE_ENTRY_EDIT_TOOL = _bind_tool(
     name="propose_entry_edit",
-    description="提交人物、世界观、提纲或笔记的新建/修改/删除待审草案，不直接覆盖正式资料。update 可用 edits 局部替换或 content 全量正文，未传元数据保留原值。",
-    args_model=_ProposeEntryEditArgs,
+    description="创建或修订人物、世界观、提纲或笔记的编辑建议。" + _EDIT_CONTRACT,
+    args_model=EntryEdit,
     read_only=False,
-    handler=_handle_propose_entry_edit,
+    handler=_handle_propose_edit,
 )
 
 PROPOSE_CHAPTER_EDIT_TOOL = _bind_tool(
     name="propose_chapter_edit",
-    description="提交章节的新建/修改/删除待审草案，待作者确认后应用到正文，不阻塞后续对话。update 可用 edits 局部替换或 content 全量正文，两者互斥。",
-    args_model=_ProposeChapterEditArgs,
+    description="创建或修订章节的编辑建议。" + _EDIT_CONTRACT,
+    args_model=ChapterEdit,
     read_only=False,
-    handler=_handle_propose_chapter_edit,
+    handler=_handle_propose_edit,
 )
 
 ASK_USER_TOOL = _bind_tool(
@@ -701,27 +541,19 @@ ASK_USER_TOOL = _bind_tool(
 
 LIST_PENDING_CHANGES_TOOL = _bind_tool(
     name="list_pending_changes",
-    description="列出当前会话或全书可见的待审提案概要，不读取正式正文。",
+    description="列出当前会话或全书可见且尚未审阅处理的建议概要，不读取正式正文。",
     args_model=_ListPendingArgs,
     read_only=True,
     handler=_handle_list_pending,
 )
 READ_PENDING_CHANGE_TOOL = _bind_tool(
     name="read_pending_change",
-    description="读取可见待审提案的原文、草案与 revision_token，修订前必须先读取。",
+    description="修订前读取建议的原文、拟稿、revision_token 及 preview 中的当前稿、合并结果或冲突。",
     args_model=_ReadPendingArgs,
     read_only=True,
     handler=_handle_read_pending,
 )
-REVISE_PENDING_CHANGE_TOOL = _bind_tool(
-    name="revise_pending_change",
-    description="修订已有 pending 提案而非另建提案。edits 针对草案 after_content；content 全量替换，两者互斥。必须携带最新 revision_token 作为 expected_revision；保留原始正文基线和元数据。",
-    args_model=_RevisePendingArgs,
-    read_only=False,
-    handler=_handle_revise_pending,
-)
-
-_PENDING_TOOLS = (LIST_PENDING_CHANGES_TOOL, READ_PENDING_CHANGE_TOOL, REVISE_PENDING_CHANGE_TOOL)
+_PENDING_TOOLS = (LIST_PENDING_CHANGES_TOOL, READ_PENDING_CHANGE_TOOL)
 
 _READ_ONLY_TOOLS: tuple[BoundTool, ...] = (
     LIST_CHAPTERS_TOOL,

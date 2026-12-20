@@ -4,12 +4,11 @@ import asyncio
 
 import pytest
 
-from backend.agent import pending
 from backend.storage.db import Database
 from backend.storage.models import PendingAction, TargetType
 from backend.storage.repos import changes
 from tests.test_api import identifier, obj
-from tests.test_m2_content import content_workspace, history
+from tests.test_m2_content import content_workspace, history, review_versions
 
 
 @pytest.mark.parametrize(
@@ -39,13 +38,12 @@ def test_body_proposal_preserves_later_title_and_organization(
                     title="旧标题",
                     before_content="旧正文",
                     after_content="建议正文",
-                    payload_json='{"sort_order":1}',
                 )
             assert proposal.field_changes == []
             await client.patch(resource, json={"title": "作者的新标题", "sort_order": 8})
             result = await client.post(
                 f"/api/pending-changes/{proposal.id}/apply",
-                json={"expected_revision": proposal.revision_token},
+                json=await review_versions(client, proposal.id),
             )
             assert result.status_code == 200, result.text
             current = obj(await client.get(resource))
@@ -58,14 +56,14 @@ def test_body_proposal_preserves_later_title_and_organization(
     asyncio.run(scenario())
 
 
-def test_metadata_proposal_exposes_exact_fields_and_rejects_conflicting_edits() -> None:
+def test_review_conflicting_title_and_text_retains_independent_edits() -> None:
     async def scenario() -> None:
         async with content_workspace() as (client, settings):
             book = identifier(await client.post("/api/books", json={"title": "书"}))
             target = identifier(
                 await client.post(
                     f"/api/books/{book}/entries",
-                    json={"title": "人物", "content": "原文", "category": "旧组"},
+                    json={"title": "人物", "content": "原文\n原尾", "category": "旧组"},
                 )
             )
             db = Database(settings.db_path)
@@ -77,29 +75,44 @@ def test_metadata_proposal_exposes_exact_fields_and_rejects_conflicting_edits() 
                     target_id=target,
                     action=PendingAction.UPDATE,
                     title="改名",
-                    before_content="原文",
-                    after_content="原文",
-                    payload_json='{"category":"新组"}',
+                    before_content="原文\n原尾",
+                    after_content="建议\n原尾",
                 )
             detail = obj(await client.get(f"/api/pending-changes/{proposal.id}"))
             assert detail["field_changes"] == [
                 {"field": "title", "before": "人物", "after": "改名"},
-                {"field": "category", "before": "旧组", "after": "新组"},
             ]
             await client.patch(
-                f"/api/entries/{target}", json={"category": "作者分组", "content": "作者续写"}
+                f"/api/entries/{target}",
+                json={"title": "作者标题", "category": "作者分组", "content": "作者改稿\n作者续写"},
             )
-            conflict = await client.post(f"/api/pending-changes/{proposal.id}/apply")
-            assert conflict.status_code == 409 and "分类已变化" in conflict.text
-            assert obj(await client.get(f"/api/entries/{target}"))["title"] == "人物"
-            await client.patch(f"/api/entries/{target}", json={"category": "旧组"})
-            result = await client.post(f"/api/pending-changes/{proposal.id}/apply")
+            conflict = await client.post(
+                f"/api/pending-changes/{proposal.id}/apply",
+                json=await review_versions(client, proposal.id),
+            )
+            assert conflict.status_code == 409
+            url = f"/api/pending-changes/{proposal.id}"
+            preview = (await client.get(url)).json()["preview"]
+            assert preview["conflict_fields"] == ["title", "content"]
+            assert preview["merged_content"] == "建议\n作者续写"
+            versions = await review_versions(client, proposal.id)
+            await client.patch(f"/api/entries/{target}", json={"content": "作者改稿\n再续写"})
+            body = {"content": "润色\n作者续写", "confirm_conflict": True}
+            assert (await client.post(f"{url}/apply", json={**versions, **body})).status_code == 409
+            result = await client.post(
+                f"{url}/apply",
+                json={
+                    **await review_versions(client, proposal.id),
+                    "confirm_conflict": True,
+                    "content": "润色\n再续写",
+                },
+            )
             assert result.status_code == 200, result.text
             current = obj(await client.get(f"/api/entries/{target}"))
             assert (current["title"], current["content"], current["category"]) == (
                 "改名",
-                "作者续写",
-                "新组",
+                "润色\n再续写",
+                "作者分组",
             )
 
     asyncio.run(scenario())
@@ -126,9 +139,25 @@ def test_rejected_proposal_can_return_without_rebasing_or_applying_stale_preview
                     before_content="原文",
                     after_content="初稿",
                 )
-                revised = pending.revise(conn, proposal, proposal.revision_token, "定稿", "新题")
-            assert revised.field_changes[0].before == "原题"
-            assert revised.field_changes[0].after == "新题"
+            revised = (
+                (
+                    await client.patch(
+                        f"/api/pending-changes/{proposal.id}",
+                        json={
+                            "expected_revision": proposal.revision_token,
+                            "content": "定稿",
+                            "title": "新题",
+                        },
+                    )
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert revised["field_changes"][0] == {
+                "field": "title",
+                "before": "原题",
+                "after": "新题",
+            }
             for action in ("apply", "reject"):
                 stale = await client.post(
                     f"/api/pending-changes/{proposal.id}/{action}",
@@ -138,7 +167,7 @@ def test_rejected_proposal_can_return_without_rebasing_or_applying_stale_preview
             rejected = obj(
                 await client.post(
                     f"/api/pending-changes/{proposal.id}/reject",
-                    json={"expected_revision": revised.revision_token},
+                    json={"expected_revision": revised["revision_token"]},
                 )
             )
             await client.patch(f"/api/chapters/{target}", json={"content": "作者改稿"})
@@ -149,12 +178,14 @@ def test_rejected_proposal_can_return_without_rebasing_or_applying_stale_preview
                 )
             )
             assert reopened["status"] == "pending" and reopened["resolved_at"] is None
-            assert (
-                reopened["before_content"] == "原文"
-                and reopened["payload_json"] == proposal.payload_json
-            )
+            preview = reopened["preview"]
+            assert reopened["before_content"] == "原文"
+            assert isinstance(preview, dict) and preview["status"] == "conflict"
             assert obj(await client.get(f"/api/chapters/{target}"))["content"] == "作者改稿"
-            failed = await client.post(f"/api/pending-changes/{proposal.id}/apply")
+            failed = await client.post(
+                f"/api/pending-changes/{proposal.id}/apply",
+                json=await review_versions(client, proposal.id),
+            )
             assert failed.status_code == 409 and "正文已变化" in failed.text
             assert (
                 await client.post(f"/api/pending-changes/{proposal.id}/reopen")

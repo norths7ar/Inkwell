@@ -16,7 +16,7 @@ from local_service import health_payload, serve
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from backend.api import content, sessions, settings, transfers
+from backend.api import content, proposals, sessions, settings, transfers
 from backend.api.errors import validation_details
 from backend.api.events import EventBus
 from backend.api.runtime import ApiRuntime
@@ -24,7 +24,7 @@ from backend.config import AppConfig, load_config
 from backend.errors import exception_error
 from backend.llm.client import LLMClient
 from backend.llm.errors import LLMError
-from backend.storage.repos.changes import purge_expired_rejections
+from backend.storage.repos.changes import PendingExists, purge_expired_rejections
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +101,17 @@ def create_app(
         return JSONResponse({"detail": "Resource not found"}, status_code=404)
 
     async def conflict(_request: Request, _exc: Exception) -> JSONResponse:
+        if isinstance(_exc, PendingExists):
+            return JSONResponse(
+                {
+                    "detail": {
+                        "code": "pending_exists",
+                        "change_id": _exc.change_id,
+                        "message": str(_exc),
+                    }
+                },
+                status_code=409,
+            )
         return JSONResponse({"detail": "Operation conflicts with current data"}, status_code=409)
 
     async def upstream(_request: Request, exc: Exception) -> JSONResponse:
@@ -137,7 +148,7 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    for module in (transfers, content, settings, sessions):
+    for module in (transfers, content, proposals, settings, sessions):
         app.include_router(module.create_router(runtime), prefix="/api")
     dist = (
         static_dir

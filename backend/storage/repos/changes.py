@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from backend.storage.ids import new_id, utc_now
+from backend.storage.merge import review_lines
 from backend.storage.migrations import ensure_transaction
 from backend.storage.models import (
     NEW_CHAPTER_TITLE,
@@ -23,6 +24,7 @@ from backend.storage.models import (
     PendingChange,
     PendingChangeSummary,
     PendingFieldChange,
+    PendingPreview,
     PendingStatus,
     Revision,
     RevisionSource,
@@ -60,10 +62,11 @@ type FieldValue = str | int | None
 
 
 class _PendingPayload(BaseModel):
+    source: str | None = None
     baseline: dict[str, FieldValue] | None = None
 
 
-def _document_fields(item: Chapter | Entry) -> dict[str, FieldValue]:
+def document_fields(item: Chapter | Entry) -> dict[str, FieldValue]:
     fields: dict[str, FieldValue] = {"title": item.title}
     if isinstance(item, Chapter):
         fields.update(volume_id=item.volume_id, summary=item.summary, sort_order=item.sort_order)
@@ -79,11 +82,13 @@ def _document_fields(item: Chapter | Entry) -> dict[str, FieldValue]:
 
 
 def document_revision_token(item: Chapter | Entry) -> str:
-    data = json.dumps([item.id, _document_fields(item), item.content], ensure_ascii=False)
+    data = json.dumps([item.id, document_fields(item), item.content], ensure_ascii=False)
     return hashlib.sha256(data.encode()).hexdigest()
 
 
 def _proposal_fields(change: PendingChange) -> dict[str, FieldValue]:
+    if change.action != PendingAction.CREATE:
+        return {"title": change.title} if change.title else {}
     payload = (
         _ChapterChangePayload.model_validate_json(change.payload_json)
         if change.target_type == TargetType.CHAPTER
@@ -92,7 +97,6 @@ def _proposal_fields(change: PendingChange) -> dict[str, FieldValue]:
     fields = TypeAdapter(dict[str, FieldValue]).validate_python(
         payload.model_dump(mode="json", exclude_unset=True)
     )
-    # Null metadata means omitted, except volume_id which explicitly removes a chapter's volume.
     fields = {
         key: value for key, value in fields.items() if value is not None or key == "volume_id"
     }
@@ -199,7 +203,7 @@ def _is_empty_placeholder(conn: sqlite3.Connection, item: Chapter | Entry) -> bo
         (item.book_id, target_type.value, item.id),
     )
     # Organization alone (ordering or volume membership) carries no writing.
-    defaults = _document_fields(item)
+    defaults = document_fields(item)
     for row in rows:
         if row["title"] != default_title or row["content"].strip():
             return False
@@ -286,6 +290,7 @@ def save_document(
                 if target_type == TargetType.CHAPTER
                 else update_entry(conn, target_id, title=title, content=content)
             )
+            resolve_document_suggestion(conn, item)
         elif not manual:
             return item, False
 
@@ -342,16 +347,11 @@ def _preserve_current_document(conn: sqlite3.Connection, item: Chapter | Entry) 
 
 class _ChapterChangePayload(BaseModel):
     volume_id: str | None = None
-    summary: str | None = None
-    sort_order: int | None = None
 
 
 class _EntryChangePayload(BaseModel):
     kind: EntryKind | None = None
     category: str | None = None
-    visibility: EntryVisibility | None = None
-    meta_json: str | None = None
-    sort_order: int | None = None
 
 
 def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
@@ -359,7 +359,9 @@ def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
     raw_run_id = row["run_id"]
     raw_target_id = row["target_id"]
     raw_resolved_at = row["resolved_at"]
+    payload = _PendingPayload.model_validate_json(str(row["payload_json"]))
     change = PendingChange(
+        source=payload.source,
         id=str(row["id"]),
         book_id=str(row["book_id"]),
         session_id=str(raw_session_id) if raw_session_id is not None else None,
@@ -376,8 +378,7 @@ def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
         resolved_at=str(raw_resolved_at) if raw_resolved_at is not None else None,
         field_changes=[],
         baseline_available=(
-            str(row["action"]) == PendingAction.CREATE
-            or _PendingPayload.model_validate_json(str(row["payload_json"])).baseline is not None
+            str(row["action"]) == PendingAction.CREATE or payload.baseline is not None
         ),
         revision_token=hashlib.sha256(
             json.dumps(
@@ -486,6 +487,34 @@ def list_revisions(
     return [_revision_from_row(row) for row in rows]
 
 
+class PendingExists(ValueError):
+    def __init__(self, change_id: str) -> None:
+        self.change_id = change_id
+        super().__init__("这份文档已有待处理的建议，请继续修订或先处理已有建议。")
+
+
+def _pending_for_document(
+    conn: sqlite3.Connection, book_id: str, target_type: TargetType, target_id: str | None
+) -> str | None:
+    if target_id is None:
+        return None
+    row = conn.execute(
+        """SELECT id FROM pending_changes
+           WHERE book_id=? AND target_type=? AND target_id=? AND status='pending'
+           ORDER BY created_at, id LIMIT 1""",
+        (book_id, target_type.value, target_id),
+    ).fetchone()
+    return str(row["id"]) if row is not None else None
+
+
+def _check_available(
+    conn: sqlite3.Connection, book_id: str, target_type: TargetType, target_id: str | None
+) -> None:
+    change_id = _pending_for_document(conn, book_id, target_type, target_id)
+    if change_id is not None:
+        raise PendingExists(change_id)
+
+
 def create_pending_change(
     conn: sqlite3.Connection,
     *,
@@ -503,7 +532,8 @@ def create_pending_change(
 ) -> PendingChange:
     now = utc_now()
     resolved_id = change_id or new_id()
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
+        _check_available(conn, book_id, target_type, target_id)
         if action != PendingAction.CREATE:
             target = (
                 get_chapter(conn, target_id or "")
@@ -513,7 +543,7 @@ def create_pending_change(
             if target is None or target.book_id != book_id:
                 raise LookupError("建议对应的文档不存在。")
             payload = TypeAdapter(dict[str, JsonValue]).validate_json(payload_json)
-            payload["baseline"] = {key: value for key, value in _document_fields(target).items()}
+            payload["baseline"] = {key: value for key, value in document_fields(target).items()}
             payload_json = json.dumps(payload, ensure_ascii=False)
         conn.execute(
             """
@@ -549,6 +579,21 @@ def create_pending_change(
 def get_pending_change(conn: sqlite3.Connection, change_id: str) -> PendingChange | None:
     row = conn.execute("SELECT * FROM pending_changes WHERE id = ?", (change_id,)).fetchone()
     return _pending_change_from_row(row) if row is not None else None
+
+
+def _proposal_target(conn: sqlite3.Connection, change: PendingChange) -> Chapter | Entry | None:
+    if change.target_id is None:
+        return None
+    get_document = get_chapter if change.target_type == TargetType.CHAPTER else get_entry
+    target = get_document(conn, change.target_id)
+    return target if target is not None and target.book_id == change.book_id else None
+
+
+def _require_live_proposal_target(conn: sqlite3.Connection, change: PendingChange) -> None:
+    if change.action == PendingAction.CREATE and change.target_id is None:
+        return
+    if _proposal_target(conn, change) is None:
+        raise ValueError("建议对应的文档已删除或不存在，请先查看回收站。")
 
 
 def list_pending_changes(
@@ -599,13 +644,14 @@ def list_session_pending_summaries(
 def reject_pending_change(
     conn: sqlite3.Connection, change_id: str, *, expected_revision: str | None = None
 ) -> PendingChange:
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
         existing = get_pending_change(conn, change_id)
         if existing is None:
             raise LookupError("这项建议不存在。")
         _check_expected_revision(existing, expected_revision)
         if existing.status != PendingStatus.PENDING:
             raise ValueError("这项建议已处理，请刷新列表。")
+        _require_live_proposal_target(conn, existing)
         conn.execute(
             "UPDATE pending_changes SET status = ?, resolved_at = ? WHERE id = ?",
             (PendingStatus.REJECTED.value, utc_now(), change_id),
@@ -667,48 +713,131 @@ def reopen_pending_change(
             raise LookupError("这项建议不存在。")
         _check_expected_revision(existing, expected_revision)
         if existing.status != PendingStatus.REJECTED:
-            raise ValueError("只有已拒绝的建议可以重新放回待审。")
+            raise ValueError("只有已拒绝的建议可以重新放回审阅。")
+        _require_live_proposal_target(conn, existing)
+        _check_available(conn, existing.book_id, existing.target_type, existing.target_id)
         conn.execute(
             "UPDATE pending_changes SET status = ?, resolved_at = NULL WHERE id = ?",
             (PendingStatus.PENDING.value, change_id),
         )
-    updated = get_pending_change(conn, change_id)
-    if updated is None:
+        updated = get_pending_change(conn, change_id)
+        if updated is None:
+            raise LookupError("这项建议不存在。")
+        return resolve_included(conn, updated)
+
+
+def _preview(change: PendingChange, target: Chapter | Entry) -> PendingPreview:
+    baseline = _PendingPayload.model_validate_json(change.payload_json).baseline
+    current = document_fields(target)
+    token = document_revision_token(target)
+
+    def conflict(message: str) -> PendingPreview:
+        return PendingPreview("conflict", target.content, target.title, None, None, token, message)
+
+    if baseline is None:
+        return conflict("无法核对这份建议的原稿，请重新提出建议。")
+    deleting = change.action == PendingAction.DELETE
+    proposed = {item.field: item.after for item in change.field_changes}
+    conflicts = [
+        key
+        for key in (baseline if deleting else proposed)
+        if current[key] != baseline[key] and (deleting or current[key] != proposed[key])
+    ]
+    title = change.title if "title" in proposed else target.title
+    if deleting:
+        merged = ""
+        body_conflict = target.content != change.before_content
+    else:
+        merged, body_conflict = review_lines(
+            change.before_content, target.content, change.after_content
+        )
+    if body_conflict:
+        conflicts.append("content")
+    if conflicts:
+        labels = "、".join(_FIELD_LABELS[key] for key in _FIELD_LABELS if key in conflicts)
+        if deleting:
+            return conflict(
+                f"《{target.title}》的{labels}已变化，删除已暂停。请核对当前稿后重新提出删除建议，或直接拒绝。"
+            )
+        return PendingPreview(
+            "conflict",
+            target.content,
+            target.title,
+            merged,
+            title,
+            token,
+            f"《{target.title}》的{labels}已变化，请核对后确认。",
+            conflicts,
+        )
+    if (
+        not deleting
+        and merged == target.content
+        and all(current[key] == value for key, value in proposed.items())
+    ):
+        return PendingPreview(
+            "included", target.content, target.title, merged, title, token, "当前稿已包含全部修改。"
+        )
+    if target.content != change.before_content or current != baseline:
+        return PendingPreview(
+            "merged",
+            target.content,
+            target.title,
+            merged,
+            title,
+            token,
+            "已在预览中保留当前稿的修改。",
+        )
+    return PendingPreview("clean", target.content, target.title, merged, title, token, "")
+
+
+def with_preview(conn: sqlite3.Connection, change: PendingChange) -> PendingChange:
+    if change.status != PendingStatus.PENDING or change.action == PendingAction.CREATE:
+        return change
+    target = _proposal_target(conn, change)
+    if target is None:
+        return change
+    preview = _preview(change, target)
+    if change.action == PendingAction.DELETE and preview.status != "conflict":
+        preview = replace(
+            preview,
+            message=(
+                "这是未使用的空白文档，确认后将永久删除。"
+                if _is_empty_placeholder(conn, target)
+                else "确认后将移入回收站"
+            ),
+        )
+    return replace(change, preview=preview)
+
+
+def resolve_included(conn: sqlite3.Connection, change: PendingChange) -> PendingChange:
+    """Finish a redundant suggestion inside the transaction that made it redundant."""
+    checked = with_preview(conn, change)
+    if checked.preview is None or checked.preview.status != "included":
+        return checked
+    conn.execute(
+        "UPDATE pending_changes SET status=?, resolved_at=? WHERE id=? AND status=?",
+        (PendingStatus.APPLIED.value, utc_now(), change.id, PendingStatus.PENDING.value),
+    )
+    resolved = get_pending_change(conn, change.id)
+    if resolved is None:
         raise LookupError("这项建议不存在。")
-    return updated
+    return resolved
 
 
-def check_pending_change(conn: sqlite3.Connection, change: PendingChange) -> set[str]:
-    """Validate precisely the fields an update changes, or the whole deleted document."""
+def resolve_document_suggestion(conn: sqlite3.Connection, item: Chapter | Entry) -> None:
+    kind = TargetType.CHAPTER if isinstance(item, Chapter) else TargetType.ENTRY
+    key = _pending_for_document(conn, item.book_id, kind, item.id)
+    if key and (change := get_pending_change(conn, key)) is not None:
+        resolve_included(conn, change)
+
+
+def _affected_fields(conn: sqlite3.Connection, change: PendingChange) -> set[str]:
     if change.action == PendingAction.CREATE:
         affected = set(_proposal_fields(change))
     else:
-        target = (
-            get_chapter(conn, change.target_id or "")
-            if change.target_type == TargetType.CHAPTER
-            else get_entry(conn, change.target_id or "")
-        )
-        if target is None or target.book_id != change.book_id:
-            raise ValueError("建议对应的文档已删除或不存在，请先查看回收站。")
-        baseline = _PendingPayload.model_validate_json(change.payload_json).baseline
-        if baseline is None:
-            raise ValueError("这项旧建议缺少完整的修改基线，请让 AI 重新提出建议；原建议仍保留。")
-        affected = (
-            set(baseline)
-            if change.action == PendingAction.DELETE
-            else {item.field for item in change.field_changes}
-        )
-        current = _document_fields(target)
-        conflicts = [key for key in affected if current.get(key) != baseline[key]]
-        if change.action == PendingAction.DELETE or change.before_content != change.after_content:
+        affected = {item.field for item in change.field_changes}
+        if change.before_content != change.after_content:
             affected.add("content")
-            if target.content != change.before_content:
-                conflicts.append("content")
-        if conflicts:
-            labels = "、".join(_FIELD_LABELS[key] for key in _FIELD_LABELS if key in conflicts)
-            raise ValueError(
-                f"《{target.title}》的{labels}已变化，不能覆盖当前修改。请查看当前文档后重新提出建议。"
-            )
     if change.target_type == TargetType.CHAPTER and "volume_id" in affected:
         volume_id = _ChapterChangePayload.model_validate_json(change.payload_json).volume_id
         if volume_id is not None:
@@ -744,16 +873,14 @@ def _apply_chapter_change(
     change: PendingChange,
     affected: set[str],
 ) -> Chapter:
-    payload = _ChapterChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
+        payload = _ChapterChangePayload.model_validate_json(change.payload_json)
         return create_chapter(
             conn,
             book_id=change.book_id,
             volume_id=payload.volume_id,
             title=change.title or NEW_CHAPTER_TITLE,
             content=change.after_content,
-            summary=payload.summary or "",
-            sort_order=payload.sort_order if payload.sort_order is not None else 0,
         )
 
     if change.target_id is None:
@@ -766,15 +893,8 @@ def _apply_chapter_change(
         updated = update_chapter(
             conn,
             existing.id,
-            volume_id=payload.volume_id if "volume_id" in affected else UNSET,
             title=change.title if "title" in affected else UNSET,
             content=change.after_content if "content" in affected else UNSET,
-            summary=payload.summary
-            if "summary" in affected and payload.summary is not None
-            else UNSET,
-            sort_order=payload.sort_order
-            if "sort_order" in affected and payload.sort_order is not None
-            else UNSET,
         )
         record_chapter_edit(conn, existing, updated, pending_change_id=change.id)
         return updated
@@ -786,8 +906,8 @@ def _apply_entry_change(
     change: PendingChange,
     affected: set[str],
 ) -> Entry:
-    payload = _EntryChangePayload.model_validate_json(change.payload_json or "{}")
     if change.action == PendingAction.CREATE:
+        payload = _EntryChangePayload.model_validate_json(change.payload_json)
         kind = payload.kind or EntryKind.NOTE
         return create_entry(
             conn,
@@ -796,9 +916,6 @@ def _apply_entry_change(
             title=change.title or NEW_ENTRY_TITLES[kind],
             category=payload.category or "",
             content=change.after_content,
-            visibility=payload.visibility or EntryVisibility.LOCAL,
-            meta_json=payload.meta_json or "{}",
-            sort_order=payload.sort_order if payload.sort_order is not None else 0,
         )
 
     if change.target_id is None:
@@ -812,29 +929,22 @@ def _apply_entry_change(
         return update_entry(
             conn,
             existing.id,
-            kind=payload.kind if "kind" in affected and payload.kind is not None else UNSET,
             title=change.title if "title" in affected else UNSET,
-            category=payload.category
-            if "category" in affected and payload.category is not None
-            else UNSET,
             content=change.after_content if "content" in affected else UNSET,
-            visibility=payload.visibility
-            if "visibility" in affected and payload.visibility is not None
-            else UNSET,
-            meta_json=payload.meta_json
-            if "meta_json" in affected and payload.meta_json is not None
-            else UNSET,
-            sort_order=payload.sort_order
-            if "sort_order" in affected and payload.sort_order is not None
-            else UNSET,
         )
     return existing
 
 
 def apply_pending_change(
-    conn: sqlite3.Connection, change_id: str, *, expected_revision: str | None = None
+    conn: sqlite3.Connection,
+    change_id: str,
+    *,
+    expected_revision: str | None = None,
+    expected_document_revision: str | None = None,
+    content: str | None = None,
+    confirm_conflict: bool = False,
 ) -> PendingChange:
-    """Atomically apply a pending change, sync FTS5, record a revision, and mark applied."""
+    """Apply atomically. Only the batch API can omit the proposal review token."""
     with ensure_transaction(conn, immediate=True):
         existing = get_pending_change(conn, change_id)
         if existing is None:
@@ -842,27 +952,88 @@ def apply_pending_change(
         _check_expected_revision(existing, expected_revision)
         if existing.status != PendingStatus.PENDING:
             raise ValueError("这项建议已处理，请刷新列表。")
-        affected = check_pending_change(conn, existing)
+        if (content is not None or confirm_conflict) and expected_revision is None:
+            raise ValueError("请核对当前建议后再采纳。")
+        if content is not None and existing.action == PendingAction.DELETE:
+            raise ValueError("删除建议不能改写正文。")
+        preview = with_preview(conn, existing).preview
+        if existing.action == PendingAction.CREATE:
+            _require_live_proposal_target(conn, existing)
+        else:
+            if preview is None:
+                raise ValueError("建议对应的文档已删除或不存在，请先查看回收站。")
+            if expected_revision is not None and expected_document_revision is None:
+                raise ValueError("请先审阅当前稿的最新预览再确认。")
+            if preview.status == "conflict" and (
+                not confirm_conflict or preview.merged_content is None
+            ):
+                raise ValueError(preview.message)
+            if existing.action == PendingAction.DELETE and (
+                expected_revision is None or expected_document_revision is None
+            ):
+                raise ValueError("请单独审阅最新稿件并确认删除。")
+            if (
+                expected_document_revision is not None
+                and preview.document_revision != expected_document_revision
+            ):
+                raise ValueError("当前稿在审阅期间已更新，请刷新建议后再确认。")
+            if (
+                preview.status == "merged"
+                and preview.current_content != existing.before_content
+                and existing.before_content != existing.after_content
+                and (expected_document_revision is None or expected_revision is None)
+            ):
+                raise ValueError("当前稿已变化，请先查看合并后的建议再确认。")
+            if preview.merged_content is not None:
+                existing = replace(
+                    existing,
+                    before_content=preview.current_content,
+                    after_content=preview.merged_content,
+                )
 
-        item = (
-            _apply_chapter_change(conn, existing, affected)
-            if existing.target_type == TargetType.CHAPTER
-            else _apply_entry_change(conn, existing, affected)
-        )
-        if existing.action == PendingAction.DELETE:
-            delete_document(conn, item, pending_change_id=existing.id)
-        elif existing.action == PendingAction.CREATE or isinstance(item, Entry):
-            record_content_revision(
-                conn, item, source=RevisionSource.PENDING_APPLY, pending_change_id=existing.id
+        if content is not None:
+            existing = replace(existing, after_content=content)
+        if (
+            preview
+            and existing.action == PendingAction.UPDATE
+            and preview.status != "included"
+            and existing.after_content == preview.current_content
+            and preview.merged_title == preview.current_title
+        ):
+            raise ValueError("拟稿与当前稿相同，请拒绝建议或继续修改。")
+        target_id = existing.target_id
+        delete_target: Chapter | Entry | None = None
+        if preview is None or preview.status != "included":
+            affected = _affected_fields(conn, existing)
+            item = (
+                _apply_chapter_change(conn, existing, affected)
+                if existing.target_type == TargetType.CHAPTER
+                else _apply_entry_change(conn, existing, affected)
             )
+            if existing.action == PendingAction.DELETE:
+                delete_target = item
+            elif existing.action == PendingAction.CREATE or isinstance(item, Entry):
+                record_content_revision(
+                    conn, item, source=RevisionSource.PENDING_APPLY, pending_change_id=existing.id
+                )
+            target_id = item.id
         conn.execute(
             """
             UPDATE pending_changes
-            SET status = ?, target_id = ?, resolved_at = ?
+            SET status = ?, target_id = ?, resolved_at = ?, payload_json = ?, after_content = ?
             WHERE id = ?
             """,
-            (PendingStatus.APPLIED.value, item.id, utc_now(), change_id),
+            (
+                PendingStatus.APPLIED.value,
+                target_id,
+                utc_now(),
+                existing.public_payload(),
+                existing.after_content,
+                change_id,
+            ),
         )
+        if delete_target is not None:
+            delete_document(conn, delete_target, pending_change_id=existing.id)
 
     updated = get_pending_change(conn, change_id)
     if updated is None:
@@ -876,7 +1047,7 @@ def restore_revision(
     *,
     target_type: TargetType,
     target_id: str,
-) -> tuple[Chapter | Entry, Revision]:
+) -> tuple[Chapter | Entry, Revision, bool]:
     """Restore title and body while retaining today's organization and previous content."""
     with ensure_transaction(conn, immediate=True):
         revision = get_revision(conn, revision_id)
@@ -903,4 +1074,6 @@ def restore_revision(
                 conn, target_id, title=revision.title, content=revision.content, deleted_at=None
             )
         )
-        return restored, record_content_revision(conn, restored, source=RevisionSource.RESTORE)
+        resolve_document_suggestion(conn, restored)
+        saved = record_content_revision(conn, restored, source=RevisionSource.RESTORE)
+        return restored, saved, existing.deleted_at is not None

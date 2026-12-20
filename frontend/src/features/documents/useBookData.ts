@@ -82,7 +82,7 @@ export function useBookData(
           request(`/books/${currentBookId}/entries?view=full`, z.array(entrySchema), { signal }),
           request(`/books/${currentBookId}/folders`, z.array(entryFolderSchema), { signal }),
           request(
-            `/books/${currentBookId}/pending-changes?status=pending`,
+            `/books/${currentBookId}/pending-changes?status=pending&view=full`,
             z.array(pendingSchema),
             { signal },
           ),

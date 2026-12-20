@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer
 
 from backend.errors import ErrorInfo
 
@@ -225,6 +226,18 @@ class PendingFieldChange:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingPreview:
+    status: Literal["clean", "merged", "conflict", "included"]
+    current_content: str
+    current_title: str
+    merged_content: str | None
+    merged_title: str | None
+    document_revision: str
+    message: str
+    conflict_fields: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
 class PendingChange:
     id: str
     book_id: str
@@ -243,6 +256,29 @@ class PendingChange:
     field_changes: list[PendingFieldChange]
     baseline_available: bool
     revision_token: str
+    source: str | None = None
+    preview: PendingPreview | None = None
+
+    @computed_field
+    @property
+    def has_previous_draft(self) -> bool:
+        return self.action == PendingAction.DELETE and "_previous_draft" in json.loads(
+            self.payload_json
+        )
+
+    @field_serializer("payload_json")
+    def _serialize_payload(self, value: str) -> str:
+        return self.public_payload()
+
+    def public_payload(self) -> str:
+        """Keep the reversible draft local to the repository, including on SSE."""
+        if self.action != PendingAction.DELETE:
+            return self.payload_json
+        payload = json.loads(self.payload_json)
+        if "_previous_draft" not in payload:
+            return self.payload_json
+        del payload["_previous_draft"]
+        return json.dumps(payload, ensure_ascii=False)
 
 
 @dataclass(frozen=True, slots=True)
