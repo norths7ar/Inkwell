@@ -592,13 +592,17 @@ function BookChat({
   async function send() {
     if (inFlight.current.has(draftKey) || acting || busy || historyBusy) return;
     const snapshot = getChatDraft(draftKey);
-    if (!snapshot.text.trim() || (!running && !waiting && !availableModel)) return;
+    if (!snapshot.text.trim() || (!running && !canSendWithModel)) return;
     if (snapshot.references.some((item) => !canReference(item))) return;
 
     const generation = actionGeneration.current;
     let session = selected;
     let destination = draftKey;
     const kind = running ? "steer" : waiting ? "answer" : "start";
+    const upgradeToGlobal =
+      kind === "start" &&
+      effectiveVisibility === "global" &&
+      session?.visibility_scope !== "global";
     const runId = running || waiting;
     const steer =
       running && selected
@@ -620,7 +624,7 @@ function BookChat({
         stage = "创建对话";
         session = await request("/books/" + bookId + "/sessions", sessionSchema, {
           method: "POST",
-          body: { title: draftTitle, mode: draftMode, visibility_scope: draftVisibility },
+          body: { title: draftTitle, mode: draftMode, visibility_scope: "local" },
         });
         destination = chatDraftKey("s", session.id);
         const stayedOnDraft = mounted.current && actionGeneration.current === generation;
@@ -633,25 +637,17 @@ function BookChat({
         changeSending(destination, true);
         if (mounted.current) {
           addSession(session);
+          if (upgradeToGlobal) {
+            const id = session.id;
+            setPendingGlobal((old) => ({ ...old, [id]: true }));
+          }
+          const remaining = getChatDraft(draftKey);
+          if (!remaining.text && !remaining.references.length) setDraftVisibility("local");
           if (stayedOnDraft) {
             draftingRef.current = false;
             setDrafting(false);
             setSessionId(session.id);
           }
-        }
-      } else if (
-        kind === "start" &&
-        session.visibility_scope !== "global" &&
-        pendingGlobal[session.id]
-      ) {
-        stage = "开启全局资料";
-        const updated = await request("/sessions/" + session.id, sessionSchema, {
-          method: "PATCH",
-          body: { visibility_scope: "global" },
-        });
-        if (mounted.current) {
-          setSessions((old) => old.map((item) => (item.id === updated.id ? updated : item)));
-          setPendingGlobal((old) => ({ ...old, [updated.id]: false }));
         }
       }
       stage = kind === "steer" ? "插话" : kind === "answer" ? "继续对话" : "发送";
@@ -681,6 +677,7 @@ function BookChat({
           method: "POST",
           body: {
             ...body,
+            ...(upgradeToGlobal ? { upgrade_to_global: true } : {}),
             ...(kind === "answer" && modelId === "default"
               ? {}
               : { model_id: modelId === "default" ? null : modelId }),
@@ -688,7 +685,16 @@ function BookChat({
           },
         });
         finishChatDraft(destination, snapshot);
-        if (mounted.current) markPosted(run);
+        if (mounted.current) {
+          if (upgradeToGlobal) {
+            const id = run.session_id;
+            setSessions((old) =>
+              old.map((item) => (item.id === id ? { ...item, visibility_scope: "global" } : item)),
+            );
+            setPendingGlobal((old) => ({ ...old, [id]: false }));
+          }
+          markPosted(run);
+        }
       }
     } catch (reason) {
       if (steer) {
@@ -775,6 +781,7 @@ function BookChat({
 
   const effectiveModel = modelId === "default" ? defaultModelId : modelId;
   const availableModel = models.some((model) => model.id === effectiveModel && model.enabled);
+  const canSendWithModel = availableModel || (Boolean(waiting) && modelId === "default");
   const pickerQuery = pickerFilter.trim().toLowerCase();
   const pickerSessions = pickerQuery
     ? sortedSessions.filter((item) =>
@@ -1310,7 +1317,7 @@ function BookChat({
               waiting={Boolean(waiting)}
               locked={optionsLocked}
               busy={submitting || busy || acting || historyBusy}
-              availableModel={availableModel}
+              canSendWithModel={canSendWithModel}
               showModelWarning={catalogueReady && !catalogueError}
               inputRef={composerInputRef}
               onSend={() => void send()}

@@ -144,7 +144,7 @@ const modes = [
   {
     mode: "write",
     title: "写作模式",
-    description: "适合正文起草与润色：可阅读全书资料，修改正文或设定均进入待审区由你确认。",
+    description: "适合正文起草与润色：按对话范围读取资料，提交正文或设定的修改建议，由你审阅。",
   },
   {
     mode: "review",

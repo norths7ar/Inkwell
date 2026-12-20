@@ -51,7 +51,7 @@ export function ComposerArea({
   waiting,
   locked,
   busy,
-  availableModel,
+  canSendWithModel,
   showModelWarning,
   inputRef,
   onSend,
@@ -78,7 +78,7 @@ export function ComposerArea({
   waiting: boolean;
   locked: boolean;
   busy: boolean;
-  availableModel: boolean;
+  canSendWithModel: boolean;
   showModelWarning: boolean;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSend: () => void;
@@ -161,7 +161,12 @@ export function ComposerArea({
 
   const actionLabel = waiting ? "继续对话" : running ? "插话" : "发送";
   const submitDisabled =
-    busy || blockedReference || !text.trim() || (!running && !waiting && !availableModel);
+    busy || blockedReference || !text.trim() || (!running && !canSendWithModel);
+  const enabledModels = models.filter((model) => model.enabled);
+  const unavailableSelection =
+    showModelWarning &&
+    modelId !== "default" &&
+    !enabledModels.some((model) => model.id === modelId);
   const showMention = Boolean(mention && filteredCandidates.length);
 
   return (
@@ -372,12 +377,11 @@ export function ComposerArea({
               icon={<Sparkles size={12} />}
               options={[
                 { value: "default", label: "默认模型" },
-                ...models
-                  .filter((model) => model.enabled)
-                  .map((model) => ({
-                    value: model.id,
-                    label: model.optionLabel,
-                  })),
+                ...(unavailableSelection ? [{ value: modelId, label: "所选模型已不可用" }] : []),
+                ...enabledModels.map((model) => ({
+                  value: model.id,
+                  label: model.optionLabel,
+                })),
               ]}
               onChange={onModelChange}
             />
@@ -393,9 +397,15 @@ export function ComposerArea({
           </div>
         </div>
       </div>
-      {showModelWarning && !availableModel && !waiting && !running && (
+      {showModelWarning && !canSendWithModel && !running && (
         <div className="chat-model-warning">
-          <span>尚未配置可用模型</span>
+          <span>
+            {enabledModels.length === 0
+              ? "尚未配置可用模型"
+              : unavailableSelection
+                ? "所选模型已不可用，请重新选择。"
+                : "默认模型不可用，请选择其他模型或检查设置。"}
+          </span>
           {onSettings && (
             <Button variant="ghost" size="compact" onClick={onSettings}>
               <Settings size={13} /> 打开设置

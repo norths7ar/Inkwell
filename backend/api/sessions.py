@@ -44,6 +44,10 @@ class RunInput(MessageInput):
     reasoning_effort: str | None = Field(default=None, max_length=64)
 
 
+class StartRunInput(RunInput):
+    upgrade_to_global: bool = False
+
+
 class HistoryInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message_id: str
@@ -243,7 +247,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
 
     @router.post("/sessions/{session_id}/runs", status_code=202)
-    async def start(session_id: str, body: RunInput) -> Run:
+    async def start(session_id: str, body: StartRunInput) -> Run:
         return public_run(
             runtime.start(
                 session_id,
@@ -252,6 +256,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 reasoning_effort=body.reasoning_effort,
                 references=body.references,
                 message_id=str(body.message_id) if body.message_id is not None else None,
+                upgrade_to_global=body.upgrade_to_global,
             )
         )
 

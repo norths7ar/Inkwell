@@ -32,7 +32,15 @@ from backend.llm.types import (
 from backend.storage.db import Database
 from backend.storage.ids import new_id
 from backend.storage.migrations import ensure_transaction
-from backend.storage.models import MessageRole, ModelRecord, Provider, Run, RunStatus, Session
+from backend.storage.models import (
+    MessageRole,
+    ModelRecord,
+    Provider,
+    Run,
+    RunStatus,
+    Session,
+    Visibility,
+)
 from backend.storage.repos import config, sessions
 
 _EVENT = TypeAdapter(agent_events.AgentEvent)
@@ -245,10 +253,12 @@ class ApiRuntime:
         reasoning_effort: str | None = None,
         references: list[EntityReference] | None = None,
         message_id: str | None = None,
+        upgrade_to_global: bool = False,
     ) -> Run:
         session = sessions.get_session(self.conn, session_id)
         if session is None:
             raise LookupError("Session not found")
+        upgrade_scope = upgrade_to_global and session.visibility_scope == Visibility.LOCAL
         if message_id is not None:
             existing = sessions.get_message(self.conn, message_id)
             if existing is not None:
@@ -259,6 +269,8 @@ class ApiRuntime:
                 ):
                     raise HTTPException(409, "Message ID already in use")
                 _validate_replay(existing.blocks_json, text, references)
+                if upgrade_scope:
+                    raise HTTPException(409, "Message was already accepted without a scope upgrade")
                 previous = sessions.get_run(self.conn, existing.run_id)
                 if previous is None:
                     raise HTTPException(409, "Message ID already in use")
@@ -278,13 +290,20 @@ class ApiRuntime:
                 raise HTTPException(409, "Run belongs to another session")
             if reasoning_effort is None:
                 reasoning_effort = waiting.reasoning_effort
+        if upgrade_scope:
+            session = replace(session, visibility_scope=Visibility.GLOBAL)
         blocks_json = self._submission_blocks(session, text, references)
         fallback_title: str | None = None
         if answer_to is None and not session.title.strip():
             fallback_title = self._fallback_session_title(text)
         with ensure_transaction(self.conn):
-            if fallback_title is not None:
-                sessions.update_session(self.conn, session_id, title=fallback_title)
+            if fallback_title is not None or upgrade_scope:
+                sessions.update_session(
+                    self.conn,
+                    session_id,
+                    title=fallback_title if fallback_title is not None else session.title,
+                    visibility_scope=session.visibility_scope,
+                )
             if answer_to is not None:
                 sessions.finish_run(self.conn, answer_to, status=RunStatus.COMPLETED)
             run = sessions.create_run(
@@ -309,6 +328,11 @@ class ApiRuntime:
         )
         self.active[run.id] = active
         active.task = asyncio.create_task(self._execute(active, model, endpoint))
+        if upgrade_scope:
+            self.events.publish(
+                "content_changed",
+                {"book_id": run.book_id, "session_id": session_id, "resource": "session"},
+            )
         return run
 
     def steer(
