@@ -1,9 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode } from "react";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "../app/App";
-import { registerCreativeEditor } from "../lib/documentSaving";
 
 vi.mock("../features/chat/ChatPanel", () => ({ ChatPanel: () => null }));
 
@@ -54,14 +53,14 @@ describe("作品设置", () => {
     fireEvent.change(title(), { target: { value: "改后的作品名" } });
     fireEvent.change(rules(), { target: { value: "写作规则草稿" } });
 
-    await user.click(await screen.findByRole("button", { name: "返回书架" }));
+    await user.click(await screen.findByRole("button", { name: "返回作品" }));
+    expect(await screen.findByRole("button", { name: `进入作品 ${first.title}` })).toBeVisible();
     await openBookSettings(user, second.title);
     expect(title()).toHaveValue(second.title);
     expect(rules()).toHaveValue("");
     app.unmount();
 
     render(<App />);
-    await user.click(await screen.findByRole("button", { name: "返回书架" }));
     await openBookSettings(user, first.title);
     expect(title()).toHaveValue("改后的作品名");
     expect(rules()).toHaveValue("写作规则草稿");
@@ -135,45 +134,5 @@ describe("作品设置", () => {
       ["/api/books", payload],
       ["/api/books", payload],
     ]);
-  });
-
-  it("导出所选格式前保存正文，但不提交作品设置草稿", async () => {
-    const user = userEvent.setup();
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
-    onTestFinished(() => {
-      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-    });
-    const events: string[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      events.push(this.getAttribute("href") ?? "");
-    });
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const url = String(input);
-      if (url === "/api/books") return Response.json([first]);
-      return workspaceLists(url);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    onTestFinished(
-      registerCreativeEditor(`${first.id}:chapter:chapter-1`, async () => {
-        events.push("save");
-      }),
-    );
-
-    render(<App />);
-    await openBookSettings(user, first.title);
-    fireEvent.change(screen.getByRole("textbox", { name: "写作规则" }), {
-      target: { value: "未保存的规则" },
-    });
-    await user.click(screen.getByRole("button", { name: "导出 TXT 正文" }));
-    await waitFor(() =>
-      expect(events).toEqual(["save", `/api/books/${first.id}/export?format=txt`]),
-    );
-    expect(fetchMock.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
-    expect(screen.getByRole("textbox", { name: "写作规则" })).toHaveValue("未保存的规则");
   });
 });

@@ -10,6 +10,7 @@ import { EventsProvider, useEvents } from "../lib/events";
 import { Workspace, type AppRoute } from "../features/documents/Workspace";
 import { HomeScene } from "../features/home";
 import { BookShowcase } from "../features/home/BookShowcase";
+import { bookCoverUrl } from "../features/book-settings/bookSettingsForm";
 import { BookSettings } from "../features/book-settings/BookSettings";
 import { downloadBook } from "../features/book-settings/exportBook";
 import { BookSettingsPage } from "../features/book-settings/BookSettingsPage";
@@ -90,7 +91,10 @@ function InkwellApp() {
     if (
       event.type === "resync_required" ||
       (event.type === "content_changed" &&
-        (event.resource === "book" || event.resource === "chapter"))
+        (event.resource === "book" ||
+          event.resource === "chapter" ||
+          event.resource === "trash" ||
+          event.resource === "pending_change"))
     )
       refreshBooks();
   });
@@ -151,6 +155,8 @@ function InkwellApp() {
     transitionBook,
     cancel: cancelTransition,
   } = useSceneTransition({
+    activeBookId,
+    showHome: route === "shelf",
     home,
     homeScene,
     workspace,
@@ -174,16 +180,29 @@ function InkwellApp() {
   const showHome = route === "shelf";
   const phase = motion ?? (showHome ? "home" : "workspace");
 
+  const settingsBook = books.find((book) => book.id === settingsBookId);
+  const settingsPage =
+    globalSettingsPage ??
+    (settingsBook ? (
+      <BookSettingsPage
+        key={settingsBookId}
+        book={settingsBook}
+        draftStore={bookDraftStore}
+        onSaved={(saved, closePage) => {
+          setBooks((current) => current.map((item) => (item.id === saved.id ? saved : item)));
+          if (closePage)
+            turnPage(() => setSettingsBookId((current) => (current === saved.id ? null : current)));
+          refreshBooks();
+        }}
+      />
+    ) : undefined);
+
   function editBook(book: Book) {
     if (!allowSettingsLeave()) return;
-    setSettingsOpen(false);
-    if (route === "shelf") {
-      void transitionBook(book.id).then((entered) => {
-        if (entered) setSettingsBookId(book.id);
-      });
-    } else {
-      turnPage(() => setSettingsBookId(book.id));
-    }
+    turnPage(() => {
+      setSettingsOpen(false);
+      setSettingsBookId(book.id);
+    });
   }
 
   function confirmDeleteBook(book: Book) {
@@ -225,8 +244,8 @@ function InkwellApp() {
         <div
           ref={home}
           className="home-scene"
-          inert={phase !== "home" || settingsOpen}
-          aria-hidden={phase !== "home" || settingsOpen}
+          inert={phase !== "home" || !!settingsPage}
+          aria-hidden={phase !== "home" || !!settingsPage}
         >
           <HomeScene
             renderHeader={({ selectedBook, returnToDesk, onOpenSettings }) => (
@@ -247,7 +266,7 @@ function InkwellApp() {
               chapterCount: book.chapter_count,
               wordCount: book.word_count,
               updatedAt: book.updated_at,
-              coverUrl: book.cover_path ? `/api/books/${book.id}/cover` : undefined,
+              coverUrl: bookCoverUrl(book),
             }))}
             onEnterWorkspace={(id) => {
               const book = books.find((item) => item.id === id);
@@ -286,7 +305,7 @@ function InkwellApp() {
                             }
                           >
                             <Download size={14} />
-                            导出作品
+                            导出作品包
                           </MenuItem>
                           <MenuItem onSelect={() => confirmDeleteBook(book)} danger>
                             <Trash2 size={14} /> 删除作品
@@ -316,28 +335,8 @@ function InkwellApp() {
             shortcut={shortcut}
             onShortcutHandled={() => setShortcut(undefined)}
             beforeNavigate={allowSettingsLeave}
-            settingsPage={
-              !showHome && globalSettingsPage ? (
-                globalSettingsPage
-              ) : settingsBookId && activeBook?.id === settingsBookId ? (
-                <BookSettingsPage
-                  key={settingsBookId}
-                  book={activeBook}
-                  draftStore={bookDraftStore}
-                  onSaved={(saved, closePage) => {
-                    setBooks((current) =>
-                      current.map((item) => (item.id === saved.id ? saved : item)),
-                    );
-                    if (closePage)
-                      turnPage(() =>
-                        setSettingsBookId((current) => (current === saved.id ? null : current)),
-                      );
-                    refreshBooks();
-                  }}
-                />
-              ) : undefined
-            }
-            interactive={phase === "workspace" && !settingsOpen}
+            settingsPage={showHome ? undefined : settingsPage}
+            interactive={phase === "workspace" && !settingsPage}
             books={books}
             activeBook={activeBook}
             targetBook={targetBook}
@@ -361,23 +360,34 @@ function InkwellApp() {
                 if (next !== route) setShortcut(undefined);
                 setRoute(next);
               };
-              if (settingsOpen || settingsBookId || (route === "pending") !== (next === "pending"))
-                turnPage(change);
+              if (settingsOpen || settingsBookId) turnPage(change);
+              else if ((route === "pending") !== (next === "pending")) turnPage(change, "review");
+              else if ((route === "trash") !== (next === "trash")) turnPage(change, "trash");
               else change();
             }}
             onEditBook={editBook}
             onSettings={() => turnPage(() => setSettingsOpen(true))}
           />
         </div>
-        {showHome && globalSettingsPage && (
+        {showHome && settingsPage && (
           <div className="home-settings-layout">
             <DeskHeader
               home
               onHome={() => {
-                if (allowSettingsLeave()) turnPage(() => setSettingsOpen(false));
+                if (!allowSettingsLeave()) return;
+                turnPage(() => {
+                  homeScene.current?.returnToDesk();
+                  setSettingsOpen(false);
+                  setSettingsBookId(null);
+                });
               }}
+              back={
+                settingsBook
+                  ? { label: "返回作品", run: () => turnPage(() => setSettingsBookId(null)) }
+                  : undefined
+              }
             />
-            {globalSettingsPage}
+            {settingsPage}
           </div>
         )}
         <WindowControls />

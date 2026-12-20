@@ -13,10 +13,11 @@
   mix-blend-mode: multiply;
 }
 .workspace-shell {
-  --turn: 400ms cubic-bezier(0.22, 0.76, 0.19, 1);
+  --turn: 420ms cubic-bezier(0.22, 0.76, 0.19, 1);
   --rail: clamp(72px, 3.8vw, 92px);
   --index: max(16%, 280px);
   --ref: 18%;
+  --index-shift: clamp(326px, 18vw, 485px);
   --paper: 37%;
   --paper-x: 36%;
   --chat: 24%;
@@ -27,7 +28,7 @@
   max-width: 2700px;
   margin: auto;
   width: 100%;
-  overflow: hidden;
+  overflow: clip;
   color: #24465b;
 }
 .workspace-scene > .desk-header {
@@ -57,7 +58,7 @@
 .workspace-rail[inert],
 .directory-sidebar[inert] {
   opacity: 0;
-  transform: translateX(-150%);
+  transform: translateX(calc(-1 * var(--index-shift)));
 }
 .activity-region {
   display: flex;
@@ -158,15 +159,20 @@
   right: 1.4%;
   top: 4%;
   bottom: 4%;
+  transform-origin: bottom center;
   transition:
-    opacity 0.22s,
-    translate var(--turn),
-    visibility 0.25s;
+    top var(--turn),
+    bottom var(--turn),
+    right var(--turn),
+    width var(--turn),
+    opacity var(--turn),
+    transform var(--turn),
+    visibility 420ms;
 }
 .workspace-chat[inert] {
   visibility: hidden;
   opacity: 0;
-  translate: 0 80%;
+  transform: translateY(95%) scale(0.28) rotate(-8deg);
 }
 .workspace-chat > .chat-panel {
   flex: 1;
@@ -208,13 +214,12 @@
     transform: translateY(4px);
   }
 }
-.workspace-shell:is([data-mode="review"], [data-mode="main"]) .workspace-document {
-  left: calc(var(--index) + 1%);
-  width: calc(97% - var(--index));
-  top: 1%;
-}
-.workspace-shell[data-mode="review"][data-chat="true"] .workspace-document {
-  width: calc(96% - var(--index) - var(--chat));
+.workspace-shell[data-mode="main"] .workspace-document {
+  left: var(--index);
+  width: calc(100% - var(--index));
+  top: 2%;
+  bottom: 2%;
+  transition: none;
 }
 .workspace-shell[data-mode="settings"] .workspace-document {
   inset: 1% 2% 2%;

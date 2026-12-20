@@ -252,6 +252,16 @@ export function surfaceTransition({
       "linear",
     );
   }
+  for (const element of workspace.querySelectorAll(
+    ".reference-sheet:not([inert]), .desk-pile:not([inert]), .folded-chat",
+  )) {
+    const from = element.matches(".reference-sheet") ? "-20px 12px" : "0 12px";
+    animate(element, [
+      { opacity: 0, translate: from, offset: 0 },
+      { opacity: 0, translate: from, offset: 0.55, easing: "ease" },
+      { opacity: 1, translate: "0 0", offset: 1 },
+    ]);
+  }
   for (const animation of animations) animation.play();
   return {
     finished: Promise.all(animations.map((animation) => animation.finished)),

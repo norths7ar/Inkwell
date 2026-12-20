@@ -172,10 +172,6 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .global-settings-page {
-    animation: settings-lay 240ms cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
   .global-settings-tabs > button {
     transition:
       background-color 160ms ease,

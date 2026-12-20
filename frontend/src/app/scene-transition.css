@@ -38,33 +38,105 @@
 .app-scenes:not([data-phase="workspace"]) .workspace-shell {
   transition: none !important;
 }
-/* Only the active surface turns. Keep the window controls live. */
+/* Leave the desk grain and window controls stationary. */
 :root {
   view-transition-name: none;
 }
-.app-scenes[data-phase="home"] .home-scene:not([inert]),
-.app-scenes[data-phase="workspace"] .workspace-shell {
-  view-transition-name: desk-surface;
-}
-.app-scenes[data-phase="workspace"]
-  .workspace-shell:is([data-mode="settings"], [data-mode="review"]),
-.home-settings-layout {
-  view-transition-name: desk-page;
-}
-::view-transition-old(desk-surface),
-::view-transition-old(desk-page) {
-  animation: desk-page-enter 150ms ease-in reverse both;
-}
-::view-transition-new(desk-surface),
-::view-transition-new(desk-page) {
-  animation: desk-page-enter 220ms 60ms ease-out both;
-}
-@keyframes desk-page-enter {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.99);
-  }
-}
 ::view-transition {
   pointer-events: none;
+}
+:root:active-view-transition
+  .workspace-shell
+  :is(
+    .workspace-rail,
+    .directory-sidebar,
+    .workspace-document,
+    .workspace-chat,
+    .reference-sheet,
+    .desk-pile
+  ) {
+  transition: none;
+}
+/* Local entry animations belong to navigation within a page. */
+:root:active-view-transition :is(.global-settings-content, .review-proof .diff article) {
+  animation-duration: 0s;
+}
+
+.app-scenes[data-phase="home"] .home-scene:not([inert]),
+.app-scenes[data-phase="preparing"] > .home-scene,
+.workspace-shell:is([data-mode="editing"], [data-mode="discussion"]) {
+  view-transition-name: desk-surface;
+}
+::view-transition-old(desk-surface) {
+  animation: desk-away 170ms ease-in both;
+}
+::view-transition-new(desk-surface) {
+  animation: desk-away 240ms 80ms ease-in reverse both;
+}
+@keyframes desk-away {
+  to {
+    opacity: 0;
+    transform: scale(0.972) translateY(-10px);
+  }
+}
+
+/* Only the list contents change when moving between the desk and trash. */
+:root:active-view-transition-type(trash) .workspace-rail:not([inert]) {
+  view-transition-name: desk-rail;
+}
+:root:active-view-transition-type(trash) .directory-sidebar:not([inert]) {
+  view-transition-name: desk-index;
+}
+::view-transition-group(desk-rail),
+::view-transition-group(desk-index) {
+  animation-duration: 180ms;
+}
+.workspace-shell[data-mode="main"] {
+  view-transition-name: trash-page;
+}
+.global-settings-page {
+  view-transition-name: settings-folio;
+}
+.book-settings-page-cover {
+  view-transition-name: cover-preview;
+}
+.book-settings-page-fields {
+  view-transition-name: book-details;
+}
+.book-settings-page-exports {
+  view-transition-name: book-exports;
+}
+::view-transition-group(cover-preview) {
+  --slide: -56px;
+  --lift: 0px;
+  --tilt: -3deg;
+}
+::view-transition-group(book-details) {
+  --slide: 44px;
+  --lift: 0px;
+}
+::view-transition-group(book-exports),
+::view-transition-group(trash-page) {
+  --lift: 18px;
+}
+::view-transition-new(settings-folio),
+::view-transition-new(trash-page),
+::view-transition-new(book-exports),
+::view-transition-new(book-details),
+::view-transition-new(cover-preview) {
+  animation: open-folio 290ms 50ms cubic-bezier(0.22, 0.77, 0.25, 1) both;
+}
+::view-transition-old(settings-folio),
+::view-transition-old(trash-page),
+::view-transition-old(book-exports),
+::view-transition-old(book-details),
+::view-transition-old(cover-preview) {
+  animation: open-folio 185ms ease-in reverse both;
+}
+@keyframes open-folio {
+  from {
+    opacity: 0;
+    transform: translate(var(--slide, 0px), var(--lift, 42px)) rotate(var(--tilt, 0deg))
+      scale(0.987);
+  }
 }

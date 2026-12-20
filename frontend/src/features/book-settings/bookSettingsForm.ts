@@ -22,6 +22,12 @@ function readCoverData(file: File) {
   });
 }
 
+export function bookCoverUrl(book: Book | null) {
+  return book?.cover_path
+    ? `/api/books/${book.id}/cover?v=${encodeURIComponent(book.updated_at)}`
+    : undefined;
+}
+
 export function useBookSettingsDraft(
   book: Book | null,
   draftStore: BookSettingsDraftStore,
@@ -39,9 +45,7 @@ export function useBookSettingsDraft(
   const changedCover = draft.cover !== undefined && (draft.cover !== null || !!book?.cover_path);
   const dirty = changedTitle || changedRules || changedCover;
   const invalidTitle = (!book || changedTitle) && !title.trim();
-  const savedCoverUrl = book?.cover_path
-    ? `/api/books/${book.id}/cover?v=${encodeURIComponent(book.updated_at)}`
-    : undefined;
+  const savedCoverUrl = bookCoverUrl(book);
   const hasCover = draft.cover === undefined ? !!savedCoverUrl : draft.cover !== null;
   const setPreviewImage = useCallback(
     (image: HTMLImageElement | null) => {

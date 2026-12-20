@@ -1,0 +1,32 @@
+/* The manuscript settles first. The folded chat slip already has its own entrance. */
+@media (prefers-reduced-motion: no-preference) {
+  .switching-book .workspace-shell[data-content-ready="false"] {
+    --arrival-state: paused;
+  }
+  .switching-book .workspace-document {
+    animation: book-sheet-arrive 187ms ease 144ms backwards var(--arrival-state, running);
+  }
+  .switching-book :is(.workspace-rail, .directory-sidebar, .reference-sheet) {
+    --arrival-x: -20px;
+  }
+  .switching-book .workspace-chat {
+    --arrival-x: 20px;
+  }
+  .switching-book
+    :is(.workspace-rail, .directory-sidebar, .reference-sheet, .desk-pile, .workspace-chat) {
+    animation: book-side-arrive 198ms ease 198ms backwards var(--arrival-state, running);
+  }
+}
+
+@keyframes book-sheet-arrive {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+}
+@keyframes book-side-arrive {
+  from {
+    opacity: 0;
+    translate: var(--arrival-x, 0px) 12px;
+  }
+}

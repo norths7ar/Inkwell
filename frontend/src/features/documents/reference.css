@@ -11,14 +11,15 @@
   height: 71%;
   display: flex;
   flex-direction: column;
+  transform-origin: bottom center;
   transition:
     top 0.25s,
     opacity 0.25s,
     transform var(--turn),
-    visibility 0.3s;
+    visibility 420ms;
 }
 .reference-sheet[inert] {
-  transform: translateY(76%) scale(0.38) rotate(-8deg);
+  transform: translateY(95%) scale(0.28) rotate(-8deg);
   opacity: 0;
   visibility: hidden;
 }
@@ -141,6 +142,18 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+  transition:
+    opacity 200ms,
+    transform var(--turn);
+}
+.desk-pile[inert] {
+  opacity: 0;
+  transform: translateY(150%);
+}
+/* The pile owns the drop even when a preview replaces the slot under the pointer. */
+.desk-pile[data-dragging="true"] > *,
+.empty-slip {
+  pointer-events: none;
 }
 .desk-pile small {
   position: absolute;
