@@ -247,6 +247,10 @@ def revise(
         ):
             raise ValueError("Provide a new draft or restore the previous one")
         draft, previous = _revise_draft(conn, change, args, action, scope)
+        if change.action == PendingAction.CREATE:
+            draft.fields.update(
+                args.model_dump(mode="json", include=args.revisable_attributes, exclude_unset=True)
+            )
         payload: dict[str, JsonValue] = {**draft.fields}
         if draft.baseline is not None:
             payload["baseline"] = dict(draft.baseline)

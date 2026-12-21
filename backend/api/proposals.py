@@ -50,6 +50,15 @@ class ChapterProposal(ExternalProposal, ChapterEdit):
 class ExternalRevision(EditRequest):
     expected_revision: RevisionToken
     action: Literal[PendingAction.UPDATE, PendingAction.DELETE] | None = None
+    category: str = Field(default_factory=str, description="仅新建资料拟稿可改，空串移至未分类。")
+    visibility: EntryVisibility = Field(
+        default_factory=lambda: EntryVisibility.LOCAL, description="仅新建资料拟稿可改。"
+    )
+
+
+class NewEntryRevision(EntryEdit):
+    revisable_attributes = {"category", "visibility"}
+    visibility: EntryVisibility = EntryVisibility.LOCAL
 
 
 def create_router(runtime: ApiRuntime) -> APIRouter:
@@ -79,7 +88,12 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def revise(change_id: str, body: ExternalRevision) -> PendingChange:
         with ensure_transaction(runtime.conn, immediate=True) as conn:
             change = required(changes.get_pending_change(conn, change_id))
-            model = EntryEdit if change.target_type == TargetType.ENTRY else ChapterEdit
+            if change.target_type == TargetType.CHAPTER:
+                model = ChapterEdit
+            elif change.action == PendingAction.CREATE:
+                model = NewEntryRevision
+            else:
+                model = EntryEdit
             edit = model.model_validate(
                 {**body.model_dump(exclude_unset=True), "change_id": change_id}
             )

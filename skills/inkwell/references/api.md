@@ -70,7 +70,15 @@
 
 已有建议或收到 409 且 `detail.code=pending_exists` 时，用已有 ID 或 `detail.change_id` 读取详情，核对作品、目标和作者意图。对仍在审阅的建议使用 `PATCH /pending-changes/{change}`，`expected_revision` 改取**建议**的 `revision_token`。
 
-普通修订省略 `action`，在建议的 `title` 和 `after_content` 上继续修改，未指定的改动会保留。新建建议的类型、位置和初始可见范围在首次提交时确定，后续修订保留原值。以下示例继续润色新建的人物：
+普通修订省略 `action`，在建议的 `title` 和 `after_content` 上继续修改。未指定的字段保留原值。
+
+**尚未采纳的新建资料**可单改 `category`（空串移至未分类）或 `visibility`，也可与改稿一起提交。资料类型和新章节的分卷在首次提交时确定。下例只调整新建拟稿的归属和范围，采纳时生效：
+
+```json
+{"expected_revision":"<建议 revision_token>","category":"北江","visibility":"global"}
+```
+
+继续润色时使用上次修订返回的新版本：
 
 ```json
 {"expected_revision":"<建议 revision_token>","edits":[{"search":"初雪那天","replace":"初雪落下的那一晚"}]}

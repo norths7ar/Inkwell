@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -63,6 +63,8 @@ class EditRequest(EditFields):
 
 
 class DocumentEdit(EditRequest):
+    revisable_attributes: ClassVar[set[str]] = set()
+
     action: PendingAction | None = Field(
         default=None, description="新建议指定 create、update 或 delete；普通修订省略。"
     )
@@ -83,17 +85,18 @@ class DocumentEdit(EditRequest):
 
     @property
     def supplied_fields(self) -> set[str]:
-        supplied = set(EditFields.model_fields) & self.model_fields_set
+        supplied = (
+            set(EditFields.model_fields) | self.revisable_attributes
+        ) & self.model_fields_set
         if self.edits is None:
             supplied.discard("edits")
         return supplied
 
     @model_validator(mode="after")
     def validate_destination(self) -> Self:
-        if self.action != PendingAction.CREATE and self.model_fields_set & (
-            ENTRY_CREATION_FIELDS | {"volume_id"}
-        ):
-            raise ValueError("Type, placement and visibility can only be set on initial creation")
+        attributes = self.model_fields_set & (ENTRY_CREATION_FIELDS | {"volume_id"})
+        if self.action != PendingAction.CREATE and attributes - self.revisable_attributes:
+            raise ValueError("Cannot change these attributes on this proposal")
         if self.change_id is not None:
             self._validate_revision()
         else:
