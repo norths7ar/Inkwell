@@ -1,5 +1,5 @@
 import { BookOpen, Globe, ListTree, NotebookPen, Users } from "lucide-react";
-import type { EntryKind } from "./schema";
+import type { EntryKind, EntryVisibility } from "./schema";
 import type { AppRoute } from "./workspaceSession";
 
 function category<K extends "chapter" | EntryKind, R extends AppRoute>(
@@ -28,6 +28,11 @@ export const documents = {
   note: category("note", "notes", "笔记", NotebookPen),
 };
 export const entryKinds = Object.values(documents).filter((item) => item.kind !== "chapter");
+export const entryVisibilityLabels: Record<EntryVisibility, string> = {
+  local: "公开",
+  global: "仅全局",
+  private: "仅自己",
+};
 export type DocumentRoute = (typeof documents)[keyof typeof documents]["route"];
 export type EntryRoute = (typeof entryKinds)[number]["route"];
 export function isEntryRoute(route: AppRoute): route is EntryRoute {

@@ -6,6 +6,7 @@ import sqlite3
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
 from backend.agent.proposals import (
+    ENTRY_CREATION_FIELDS,
     ChapterEdit,
     EntryEdit,
     get_target,
@@ -56,7 +57,12 @@ def _fields_visible(fields: dict[str, FieldValue], scope: Visibility) -> bool:
 
 
 def visible(
-    conn: sqlite3.Connection, change: PendingChange, book_id: str, scope: Visibility
+    conn: sqlite3.Connection,
+    change: PendingChange,
+    book_id: str,
+    scope: Visibility,
+    *,
+    allow_private_creation: bool = False,
 ) -> bool:
     if change.book_id != book_id:
         return False
@@ -65,6 +71,12 @@ def visible(
         if target is None or (isinstance(target, Entry) and not scope.allows(target.visibility)):
             return False
     if change.target_type == TargetType.CHAPTER:
+        return True
+    if (
+        allow_private_creation
+        and change.action == PendingAction.CREATE
+        and change.target_id is None
+    ):
         return True
     payload = _VisibilityPayload.model_validate_json(change.payload_json)
     return (payload.visibility is None or scope.allows(payload.visibility)) and (
@@ -82,16 +94,19 @@ def previous_draft(change: PendingChange, scope: Visibility) -> Draft | None:
 
 
 def _current_draft(change: PendingChange, payload: dict[str, JsonValue]) -> Draft:
-    attributes = {"kind", "category"} if change.target_type == TargetType.ENTRY else {"volume_id"}
-    if change.action != PendingAction.CREATE:
-        attributes.clear()
+    fields: dict[str, FieldValue] = {}
+    if change.action == PendingAction.CREATE:
+        attributes = (
+            ENTRY_CREATION_FIELDS if change.target_type == TargetType.ENTRY else {"volume_id"}
+        )
+        fields = _FIELDS.validate_python({k: payload[k] for k in attributes if k in payload})
     baseline = payload.get("baseline")
     return Draft(
         title=change.title,
         before_content=change.before_content,
         after_content=change.after_content,
         baseline=_FIELDS.validate_python(baseline) if baseline is not None else None,
-        fields=_FIELDS.validate_python({k: payload[k] for k in attributes if k in payload}),
+        fields=fields,
     )
 
 
@@ -200,13 +215,16 @@ def revise(
     args: EntryEdit | ChapterEdit,
     *,
     scope: Visibility,
+    allow_private_creation: bool = False,
 ) -> PendingChange:
     with ensure_transaction(conn, immediate=True):
         change = get_pending_change(conn, args.change_id or "")
         if (
             change is None
             or args.document_type != change.target_type
-            or not visible(conn, change, book_id, scope)
+            or not visible(
+                conn, change, book_id, scope, allow_private_creation=allow_private_creation
+            )
         ):
             raise LookupError("Proposal not found in current visible book content")
         if change.status != PendingStatus.PENDING:

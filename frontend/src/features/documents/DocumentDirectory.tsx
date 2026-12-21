@@ -24,6 +24,7 @@ import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 
 import {
   entryForRoute,
+  entryVisibilityLabels,
   isEntryRoute,
   type DocumentRoute,
   type EntryRoute,
@@ -235,7 +236,7 @@ export function DocumentDirectory({
   }
 
   function renderEntryRow(item: Entry) {
-    const scope = { local: "公开", global: "仅全局", private: "仅自己" }[item.visibility];
+    const scope = entryVisibilityLabels[item.visibility];
     const dropKey = `entry:${item.id}`;
     const isSelected = selected?.kind === "entry" && selected.id === item.id;
     const relTime = formatRelativeTime(item.updated_at || item.created_at);

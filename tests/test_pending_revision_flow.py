@@ -227,6 +227,89 @@ async def test_author_reconsiders_deletion_after_revising_the_entry() -> None:
 
 
 @pytest.mark.anyio
+async def test_private_entry_stays_private_through_revision_and_acceptance() -> None:
+    async with workspace() as (_, client, _):
+        book = identifier(await client.post("/api/books", json={"title": "书"}))
+        draft = obj(
+            await client.post(
+                f"/api/books/{book}/pending-changes",
+                json={
+                    "source": "Codex",
+                    "target_type": "entry",
+                    "action": "create",
+                    "kind": "character",
+                    "category": "北江",
+                    "visibility": "private",
+                    "title": "摆渡人",
+                    "content": "他认得来客。",
+                },
+            )
+        )
+        url = f"/api/pending-changes/{draft['id']}"
+        revised = obj(
+            await client.patch(
+                url,
+                json={"expected_revision": draft["revision_token"], "content": "他认得那把伞。"},
+            )
+        )
+        applied = obj(
+            await client.post(f"{url}/apply", json={"expected_revision": revised["revision_token"]})
+        )
+        saved = obj(await client.get(f"/api/entries/{applied['target_id']}"))
+        assert (saved["visibility"], saved["category"], saved["content"]) == (
+            "private",
+            "北江",
+            "他认得那把伞。",
+        )
+
+
+@pytest.mark.anyio
+async def test_organize_after_author_changes_rules_and_entry_visibility() -> None:
+    async with workspace() as (_, client, _):
+        book = obj(await client.post("/api/books", json={"title": "书"}))
+        base = f"/api/books/{book['id']}"
+        entry = obj(await client.post(f"{base}/entries", json={"title": "旧事", "content": "雨夜"}))
+        target = f"/api/entries/{entry['id']}"
+        for url, original, author, requested, agreed in (
+            (
+                base,
+                book,
+                {"rules_markdown": "限知视角"},
+                {"rules_markdown": "短句"},
+                {"rules_markdown": "限知视角，短句"},
+            ),
+            (
+                target,
+                entry,
+                {"visibility": "private"},
+                {"category": "前史", "visibility": "global"},
+                {"category": "前史"},
+            ),
+        ):
+            (await client.patch(url, json=author)).raise_for_status()
+            stale = await client.patch(
+                url, json={**requested, "expected_revision": original["revision_token"]}
+            )
+            assert stale.status_code == 409
+            current = obj(await client.get(url))
+            assert author.items() <= current.items()
+            if url == target:
+                assert current["category"] == ""
+            (
+                await client.patch(
+                    url, json={**agreed, "expected_revision": current["revision_token"]}
+                )
+            ).raise_for_status()
+        assert obj(await client.get(base))["rules_markdown"] == "限知视角，短句"
+        saved = obj(await client.get(target))
+        assert (saved["visibility"], saved["category"], saved["content"]) == (
+            "private",
+            "前史",
+            "雨夜",
+        )
+
+
+@pytest.mark.anyio
 async def test_recover_draft_and_author_edits_after_two_deletion_decisions() -> None:
     async with workspace() as (_, client, _):
         book = identifier(await client.post("/api/books", json={"title": "书"}))

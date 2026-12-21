@@ -356,6 +356,7 @@ class _ChapterChangePayload(BaseModel):
 class _EntryChangePayload(BaseModel):
     kind: EntryKind | None = None
     category: str | None = None
+    visibility: EntryVisibility = EntryVisibility.LOCAL
 
 
 def _pending_change_from_row(row: sqlite3.Row) -> PendingChange:
@@ -903,6 +904,7 @@ def _apply_entry_change(
             kind=kind,
             title=change.title or NEW_ENTRY_TITLES[kind],
             category=payload.category or "",
+            visibility=payload.visibility,
             content=change.after_content,
         )
 

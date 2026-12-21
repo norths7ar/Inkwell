@@ -16,8 +16,8 @@ from fastapi.responses import FileResponse
 
 from backend import archive
 from backend.api.runtime import ApiRuntime
+from backend.api.views import BookDetail
 from backend.storage.migrations import current_version, ensure_transaction
-from backend.storage.models import Book
 from backend.storage.repos import content
 
 
@@ -118,7 +118,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
 
     @router.post("/books/import", status_code=201)
-    async def import_book(request: Request) -> Book:
+    async def import_book(request: Request) -> BookDetail:
         media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if media_type not in ("application/zip", "application/x-zip-compressed"):
             raise HTTPException(415, "Expected application/zip")
@@ -134,7 +134,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         runtime.events.publish(
             "content_changed", {"book_id": book.id, "resource": "book", "resource_id": book.id}
         )
-        return book
+        return BookDetail.read(book)
 
     @router.get("/backups")
     async def backups() -> list[BackupRecord]:

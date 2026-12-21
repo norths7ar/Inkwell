@@ -11,9 +11,9 @@ import {
   Plus,
   ArrowUpRight,
 } from "lucide-react";
-import { entryKinds } from "../../lib/documentKinds";
+import { entryKinds, entryVisibilityLabels } from "../../lib/documentKinds";
 import { useReviewDraft } from "../../lib/reviewDraft";
-import type { PendingChange, Volume } from "../../lib/schema";
+import { entryVisibilitySchema, type PendingChange, type Volume } from "../../lib/schema";
 import { compare, ReviewText } from "./ReviewText";
 import "./pending-review.css";
 
@@ -35,7 +35,7 @@ type Props = {
 };
 type PreviewProps = { change: PendingChange; volumes: Volume[] };
 
-function locationOf(change: PendingChange, volumes: Volume[]) {
+function creationLabel(change: PendingChange, volumes: Volume[]) {
   const value = (field: string) => change.field_changes?.find((f) => f.field === field)?.after;
   if (change.target_type === "chapter") {
     const id = value("volume_id");
@@ -44,7 +44,8 @@ function locationOf(change: PendingChange, volumes: Volume[]) {
     );
   }
   const kind = entryKinds.find((k) => k.kind === value("kind"))?.label ?? "资料";
-  return kind + "　·　" + (value("category") || "未分类");
+  const visibility = entryVisibilitySchema.parse(value("visibility") ?? "local");
+  return [kind, value("category") || "未分类", entryVisibilityLabels[visibility]].join("　·　");
 }
 
 function currentTitle(change: PendingChange) {
@@ -308,9 +309,7 @@ function Sheets({
   const message = draft?.stale
     ? "建议或当前稿已更新。已保留你的润改，请先复制需要保留的文字，再读取新版。"
     : unavailable;
-  const place =
-    controls?.location ??
-    (remove ? (change.target_type === "entry" ? "资料" : "章节") : locationOf(change, volumes));
+  const place = controls?.location ?? (change.target_type === "entry" ? "资料" : "章节");
   function apply() {
     if (conflict && !confirm) {
       ask(true);
@@ -346,7 +345,7 @@ function Sheets({
           {draft?.stale
             ? "此前的润改"
             : create
-              ? "新增" + place
+              ? "新增" + creationLabel(change, volumes)
               : remove
                 ? "删除" + place
                 : unavailable

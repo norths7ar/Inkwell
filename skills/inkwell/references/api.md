@@ -22,14 +22,34 @@
 
 两种搜索的 `q` 按 UTF-8 做 URL 编码，`limit` 默认 20、最多 200。若 `has_more` 为真，用 `next_offset` 作为下一页的 `offset`。
 
+## 直接整理
+
+以下操作直接生效。只提交作者授权的字段。更新已有对象时，从详情或目录取该对象的 `revision_token`，在请求体中填为 `expected_revision`。缺少版本请停止写入并检查实例版本。收到 409 时重新读取，核对差异后再决定如何调整；成功后核对返回值，连续修改同一对象用新版令牌。写作规则是整段替换，作者刚改过时先确认合并后的全文。
+
+| 路径 | 可整理的字段 |
+| --- | --- |
+| `PATCH /books/{book}` | `rules_markdown`，作者确认的本书规则全文 |
+| `PATCH /entries/{id}` | `kind`、`category`（文件夹名，空串移至未分类）、`visibility`、`sort_order` |
+| `PATCH /chapters/{id}` | `volume_id`（未分卷为 `null`）、`sort_order` |
+| `PATCH /folders/{id}`、`PATCH /volumes/{id}` | `title`、`sort_order`；文件夹改名会同步修改其中资料的分类 |
+| `POST /chapters/{id}/move` | 指定 `volume_id` 和 `before_id`，后者为目标卷中排在本章之后的章节 ID。省略时仅改变分卷，保留原排序值。成功后重读目录 |
+
+例如将已有资料移入「北江」并限制为仅全局，向 `PATCH /entries/{id}` 提交：
+
+```json
+{"expected_revision":"<资料 revision_token>","category":"北江","visibility":"global"}
+```
+
+指定新分类会自动创建对应文件夹。单独建文件夹用 `POST /books/{book}/folders`，填写 `kind` 和 `title`；建分卷用 `POST /books/{book}/volumes`，填写 `title`。新建对象无需旧版本。
+
 ## 提交第一份建议
 
 `POST /books/{book}/pending-changes` 每次提交一个 JSON 对象，`source` 填写实际客户端名称。成功返回 201 和建议记录。下例的 ID 和版本占位符须替换为本次读取的值。
 
-**新建**：提供标题和完整正文。新资料填写 `kind`，可用 `category` 指定初始分类。新章节用 `target_type: "chapter"`，可指定本书的 `volume_id`，省略资料字段。新建建议没有目标 ID，后续凭建议 ID 修订。
+**新建**：提供标题和完整正文。新资料填写 `kind`，可用 `category` 指定初始分类，用 `visibility` 指定初始范围（省略为 `local`）。新章节用 `target_type: "chapter"`，可指定本书的 `volume_id`，省略资料字段。新建建议没有目标 ID，后续凭建议 ID 修订。
 
 ```json
-{"source":"Codex","target_type":"entry","action":"create","kind":"character","category":"北江","title":"摆渡人","content":"他只在初雪那天渡人。"}
+{"source":"Codex","target_type":"entry","action":"create","kind":"character","category":"北江","visibility":"global","title":"摆渡人","content":"他只在初雪那天渡人。"}
 ```
 
 **修改**：先按 `target_type` 和 `target_id` 核对审阅列表。没有现存建议时，`expected_revision` 取所读正式稿的 `revision_token`。只传要改的标题或正文，也可以同时修改两者。
@@ -50,7 +70,7 @@
 
 已有建议或收到 409 且 `detail.code=pending_exists` 时，用已有 ID 或 `detail.change_id` 读取详情，核对作品、目标和作者意图。对仍在审阅的建议使用 `PATCH /pending-changes/{change}`，`expected_revision` 改取**建议**的 `revision_token`。
 
-普通修订省略 `action`，在建议的 `title` 和 `after_content` 上继续修改，未指定的改动会保留。新建建议的类型和位置也在首次提交时确定。以下示例继续润色新建的人物：
+普通修订省略 `action`，在建议的 `title` 和 `after_content` 上继续修改，未指定的改动会保留。新建建议的类型、位置和初始可见范围在首次提交时确定，后续修订保留原值。以下示例继续润色新建的人物：
 
 ```json
 {"expected_revision":"<建议 revision_token>","edits":[{"search":"初雪那天","replace":"初雪落下的那一晚"}]}

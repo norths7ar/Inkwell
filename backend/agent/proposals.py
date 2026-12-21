@@ -26,6 +26,8 @@ from backend.storage.repos.content import get_chapter, get_entry, get_volume
 
 type RevisionToken = Annotated[str, StringConstraints(min_length=64, max_length=64)]
 
+ENTRY_CREATION_FIELDS = {"kind", "category", "visibility"}
+
 
 class EditFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -88,12 +90,10 @@ class DocumentEdit(EditRequest):
 
     @model_validator(mode="after")
     def validate_destination(self) -> Self:
-        if self.action != PendingAction.CREATE and self.model_fields_set & {
-            "kind",
-            "category",
-            "volume_id",
-        }:
-            raise ValueError("Document type and placement can only be set on initial creation")
+        if self.action != PendingAction.CREATE and self.model_fields_set & (
+            ENTRY_CREATION_FIELDS | {"volume_id"}
+        ):
+            raise ValueError("Type, placement and visibility can only be set on initial creation")
         if self.change_id is not None:
             self._validate_revision()
         else:
@@ -188,7 +188,7 @@ def propose(
     attrs: dict[str, FieldValue] = {}
     if action == PendingAction.CREATE:
         if isinstance(args, EntryEdit):
-            attrs = {"kind": args.kind.value, "category": args.category}
+            attrs = args.model_dump(mode="json", include=ENTRY_CREATION_FIELDS)
         elif args.volume_id is not None:
             volume = get_volume(conn, args.volume_id)
             if volume is None or volume.book_id != book_id:

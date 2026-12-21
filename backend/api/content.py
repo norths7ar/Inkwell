@@ -71,7 +71,23 @@ class ChapterInput(Input):
     sort_order: int = 0
 
 
-class ChapterMoveInput(Input):
+class ConditionalUpdate(Input):
+    expected_revision: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        description="外部整理时传入所读对象的 revision_token。",
+    )
+
+    def check_revision(self, item: Book | Volume | EntryFolder | Chapter | Entry) -> None:
+        if (
+            "expected_revision" in self.model_fields_set
+            and self.expected_revision != views.revision_token(item)
+        ):
+            raise HTTPException(409, "内容已更新，请重新读取并核对后再修改。")
+
+
+class ChapterMoveInput(ConditionalUpdate):
     volume_id: str | None
     before_id: str | None = None
 
@@ -102,6 +118,26 @@ class EntryFolderInput(Input):
     title: str = Field(default="未命名文件夹", min_length=1)
     description: str = ""
     sort_order: int = 0
+
+
+class BookPatch(BookInput, ConditionalUpdate):
+    pass
+
+
+class ChapterPatch(ChapterInput, ConditionalUpdate):
+    pass
+
+
+class EntryPatch(EntryInput, ConditionalUpdate):
+    pass
+
+
+class VolumePatch(VolumeInput, ConditionalUpdate):
+    pass
+
+
+class FolderPatch(EntryFolderInput, ConditionalUpdate):
+    pass
 
 
 type TrashKind = Literal["chapter", "entry", "suggestion"]
@@ -283,8 +319,8 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         )
 
     @router.get("/books")
-    async def books() -> list[Book]:
-        return content.list_books(runtime.conn)
+    async def books() -> list[views.BookDetail]:
+        return [views.BookDetail.read(item) for item in content.list_books(runtime.conn)]
 
     @router.get("/books/{book_id}/activity")
     async def book_activity(book_id: str) -> content.BookActivity:
@@ -292,7 +328,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return content.book_activity(runtime.conn, book_id)
 
     @router.post("/books", status_code=201)
-    async def add_book(body: BookInput) -> Book:
+    async def add_book(body: BookInput) -> views.BookDetail:
         book_id = new_id()
         with (
             staged_cover(book_id, decode_cover(body.cover)) as cover_path,
@@ -309,20 +345,21 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 cover_path=cover_path,
             )
         changed(item.id, "book", item.id)
-        return item
+        return views.BookDetail.read(item)
 
     @router.get("/books/{book_id}")
-    async def book(book_id: str) -> Book:
-        return required(content.get_book(runtime.conn, book_id))
+    async def book(book_id: str) -> views.BookDetail:
+        return views.BookDetail.read(required(content.get_book(runtime.conn, book_id)))
 
     @router.patch("/books/{book_id}")
-    async def edit_book(book_id: str, body: BookInput) -> Book:
-        existing = required(content.get_book(runtime.conn, book_id))
+    async def edit_book(book_id: str, body: BookPatch) -> views.BookDetail:
         with (
             staged_cover(book_id, decode_cover(body.cover)) as cover_path,
             runtime.conn,
-            ensure_transaction(runtime.conn),
+            ensure_transaction(runtime.conn, immediate=True),
         ):
+            existing = required(content.get_book(runtime.conn, book_id))
+            body.check_revision(existing)
             item = content.update_book(
                 runtime.conn,
                 book_id,
@@ -335,7 +372,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         if item.cover_path != existing.cover_path:
             remove_cover_file(existing.cover_path)
         changed(book_id, "book", book_id)
-        return item
+        return views.BookDetail.read(item)
 
     @router.delete("/books/{book_id}", status_code=204)
     async def remove_book(book_id: str) -> Response:
@@ -358,12 +395,14 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return FileResponse(target, media_type=media_type, headers={"Cache-Control": "no-cache"})
 
     @router.get("/books/{book_id}/volumes")
-    async def volumes(book_id: str) -> list[Volume]:
+    async def volumes(book_id: str) -> list[views.VolumeDetail]:
         required(content.get_book(runtime.conn, book_id))
-        return content.list_volumes(runtime.conn, book_id)
+        return [
+            views.VolumeDetail.read(item) for item in content.list_volumes(runtime.conn, book_id)
+        ]
 
     @router.post("/books/{book_id}/volumes", status_code=201)
-    async def add_volume(book_id: str, body: VolumeInput) -> Volume:
+    async def add_volume(book_id: str, body: VolumeInput) -> views.VolumeDetail:
         required(content.get_book(runtime.conn, book_id))
         item = content.create_volume(
             runtime.conn,
@@ -373,23 +412,25 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             sort_order=body.sort_order,
         )
         changed(book_id, "volume", item.id)
-        return item
+        return views.VolumeDetail.read(item)
 
     @router.get("/volumes/{volume_id}")
-    async def volume(volume_id: str) -> Volume:
-        return required(content.get_volume(runtime.conn, volume_id))
+    async def volume(volume_id: str) -> views.VolumeDetail:
+        return views.VolumeDetail.read(required(content.get_volume(runtime.conn, volume_id)))
 
     @router.patch("/volumes/{volume_id}")
-    async def edit_volume(volume_id: str, body: VolumeInput) -> Volume:
-        item = content.update_volume(
-            runtime.conn,
-            volume_id,
-            title=supplied(body, "title", body.title),
-            description=supplied(body, "description", body.description),
-            sort_order=supplied(body, "sort_order", body.sort_order),
-        )
+    async def edit_volume(volume_id: str, body: VolumePatch) -> views.VolumeDetail:
+        with ensure_transaction(runtime.conn, immediate=True):
+            body.check_revision(required(content.get_volume(runtime.conn, volume_id)))
+            item = content.update_volume(
+                runtime.conn,
+                volume_id,
+                title=supplied(body, "title", body.title),
+                description=supplied(body, "description", body.description),
+                sort_order=supplied(body, "sort_order", body.sort_order),
+            )
         changed(item.book_id, "volume", item.id)
-        return item
+        return views.VolumeDetail.read(item)
 
     @router.delete("/volumes/{volume_id}", status_code=204)
     async def remove_volume(volume_id: str) -> Response:
@@ -437,6 +478,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def move_chapter(chapter_id: str, body: ChapterMoveInput) -> Response:
         with ensure_transaction(runtime.conn, immediate=True):
             chapter = required(content.get_chapter(runtime.conn, chapter_id))
+            body.check_revision(chapter)
             check_volume(chapter.book_id, body.volume_id)
             try:
                 moved = content.move_chapter(runtime.conn, chapter, body.volume_id, body.before_id)
@@ -453,9 +495,10 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return save_document(TargetType.CHAPTER, chapter_id, body)
 
     @router.patch("/chapters/{chapter_id}")
-    async def edit_chapter(chapter_id: str, body: ChapterInput) -> views.ChapterDetail:
+    async def edit_chapter(chapter_id: str, body: ChapterPatch) -> views.ChapterDetail:
         with ensure_transaction(runtime.conn, immediate=True):
             existing = required(content.get_chapter(runtime.conn, chapter_id))
+            body.check_revision(existing)
             if "volume_id" in body.model_fields_set:
                 check_volume(existing.book_id, body.volume_id)
             item = content.update_chapter(
@@ -533,8 +576,9 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return save_document(TargetType.ENTRY, entry_id, body)
 
     @router.patch("/entries/{entry_id}")
-    async def edit_entry(entry_id: str, body: EntryInput) -> views.EntryDetail:
-        with ensure_transaction(runtime.conn):
+    async def edit_entry(entry_id: str, body: EntryPatch) -> views.EntryDetail:
+        with ensure_transaction(runtime.conn, immediate=True):
+            body.check_revision(required(content.get_entry(runtime.conn, entry_id)))
             item = content.update_entry(
                 runtime.conn,
                 entry_id,
@@ -556,12 +600,17 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         return remove_document(TargetType.ENTRY, entry_id, empty_only)
 
     @router.get("/books/{book_id}/folders")
-    async def entry_folders(book_id: str, kind: EntryKind | None = None) -> list[EntryFolder]:
+    async def entry_folders(
+        book_id: str, kind: EntryKind | None = None
+    ) -> list[views.FolderDetail]:
         required(content.get_book(runtime.conn, book_id))
-        return content.list_entry_folders(runtime.conn, book_id, kind=kind)
+        return [
+            views.FolderDetail.read(item)
+            for item in content.list_entry_folders(runtime.conn, book_id, kind=kind)
+        ]
 
     @router.post("/books/{book_id}/folders", status_code=201)
-    async def add_entry_folder(book_id: str, body: EntryFolderInput) -> EntryFolder:
+    async def add_entry_folder(book_id: str, body: EntryFolderInput) -> views.FolderDetail:
         required(content.get_book(runtime.conn, book_id))
         if not body.title.strip():
             raise HTTPException(422, "Folder title cannot be blank")
@@ -577,25 +626,26 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Folder with this name already exists") from exc
         changed(book_id, "folder", item.id)
-        return item
+        return views.FolderDetail.read(item)
 
     @router.patch("/folders/{folder_id}")
-    async def edit_entry_folder(folder_id: str, body: EntryFolderInput) -> EntryFolder:
-        required(content.get_entry_folder(runtime.conn, folder_id))
+    async def edit_entry_folder(folder_id: str, body: FolderPatch) -> views.FolderDetail:
         if "title" in body.model_fields_set and not body.title.strip():
             raise HTTPException(422, "Folder title cannot be blank")
         try:
-            item = content.update_entry_folder(
-                runtime.conn,
-                folder_id,
-                title=supplied(body, "title", body.title),
-                description=supplied(body, "description", body.description),
-                sort_order=supplied(body, "sort_order", body.sort_order),
-            )
+            with ensure_transaction(runtime.conn, immediate=True):
+                body.check_revision(required(content.get_entry_folder(runtime.conn, folder_id)))
+                item = content.update_entry_folder(
+                    runtime.conn,
+                    folder_id,
+                    title=supplied(body, "title", body.title),
+                    description=supplied(body, "description", body.description),
+                    sort_order=supplied(body, "sort_order", body.sort_order),
+                )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Folder with this name already exists") from exc
         changed(item.book_id, "folder", item.id)
-        return item
+        return views.FolderDetail.read(item)
 
     @router.delete("/folders/{folder_id}", status_code=204)
     async def remove_entry_folder(folder_id: str) -> Response:

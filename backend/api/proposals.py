@@ -16,7 +16,13 @@ from backend.agent.proposals import (
 from backend.api.content import Input, publish_pending, required
 from backend.api.runtime import ApiRuntime
 from backend.storage.migrations import ensure_transaction
-from backend.storage.models import PendingAction, PendingChange, TargetType, Visibility
+from backend.storage.models import (
+    EntryVisibility,
+    PendingAction,
+    PendingChange,
+    TargetType,
+    Visibility,
+)
 from backend.storage.repos import changes, content
 
 
@@ -32,6 +38,9 @@ class ExternalProposal(Input):
 
 class EntryProposal(ExternalProposal, EntryEdit):
     target_type: Literal[TargetType.ENTRY]
+    visibility: EntryVisibility = Field(
+        default=EntryVisibility.LOCAL, description="仅新建资料时指定初始可见范围。"
+    )
 
 
 class ChapterProposal(ExternalProposal, ChapterEdit):
@@ -70,14 +79,14 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def revise(change_id: str, body: ExternalRevision) -> PendingChange:
         with ensure_transaction(runtime.conn, immediate=True) as conn:
             change = required(changes.get_pending_change(conn, change_id))
-            if not pending.visible(conn, change, change.book_id, Visibility.GLOBAL):
-                raise HTTPException(404, "Proposal target unavailable")
             model = EntryEdit if change.target_type == TargetType.ENTRY else ChapterEdit
             edit = model.model_validate(
                 {**body.model_dump(exclude_unset=True), "change_id": change_id}
             )
             try:
-                item = pending.revise(conn, change.book_id, edit, scope=Visibility.GLOBAL)
+                item = pending.revise(
+                    conn, change.book_id, edit, scope=Visibility.GLOBAL, allow_private_creation=True
+                )
             except PermissionError as exc:
                 raise HTTPException(403, str(exc)) from exc
             except ValidationError:
