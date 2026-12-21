@@ -172,20 +172,16 @@ def _entry_folder_from_row(row: sqlite3.Row) -> EntryFolder:
 
 
 def _ensure_entry_folder(
-    conn: sqlite3.Connection, *, book_id: str, kind: EntryKind, title: str, now: str
+    conn: sqlite3.Connection, *, book_id: str, kind: EntryKind, title: str
 ) -> None:
-    clean = title.strip()
-    if not clean:
-        return
-    conn.execute(
-        """
-        INSERT OR IGNORE INTO entry_folders (
-            id, book_id, kind, title, description, sort_order, created_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, '', 0, ?, ?)
-        """,
-        (new_id(), book_id, kind.value, clean, now, now),
-    )
+    if (
+        title
+        and not conn.execute(
+            "SELECT 1 FROM entry_folders WHERE book_id = ? AND kind = ? AND title = ?",
+            (book_id, kind.value, title),
+        ).fetchone()
+    ):
+        create_entry_folder(conn, book_id=book_id, kind=kind, title=title)
 
 
 def create_book(
@@ -364,12 +360,17 @@ def create_volume(
     book_id: str,
     title: str,
     description: str = "",
-    sort_order: int = 0,
+    sort_order: int | Unset = UNSET,
     volume_id: str | None = None,
 ) -> Volume:
     now = utc_now()
     resolved_id = volume_id or new_id()
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
+        if isinstance(sort_order, Unset):
+            sort_order = conn.execute(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM volumes WHERE book_id = ?",
+                (book_id,),
+            ).fetchone()[0]
         conn.execute(
             """
             INSERT INTO volumes (id, book_id, title, description, sort_order, created_at, updated_at)
@@ -435,6 +436,12 @@ def delete_volume(conn: sqlite3.Connection, volume_id: str) -> bool:
     return cursor.rowcount > 0
 
 
+def _new_document_order(first: int | None, last: int | None, *, grouped: bool) -> int:
+    if first is None or last is None:
+        return 0
+    return last + 1 if grouped else first - 1
+
+
 def create_chapter(
     conn: sqlite3.Connection,
     *,
@@ -443,13 +450,22 @@ def create_chapter(
     content: str = "",
     summary: str = "",
     volume_id: str | None = None,
-    sort_order: int = 0,
+    sort_order: int | Unset = UNSET,
     chapter_id: str | None = None,
 ) -> Chapter:
     now = utc_now()
     resolved_id = chapter_id or new_id()
     words = count_words(content)
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
+        if isinstance(sort_order, Unset):
+            first, last = conn.execute(
+                """
+                SELECT MIN(sort_order), MAX(sort_order)
+                FROM chapters WHERE book_id = ? AND volume_id IS ? AND deleted_at IS NULL
+                """,
+                (book_id, volume_id),
+            ).fetchone()
+            sort_order = _new_document_order(first, last, grouped=volume_id is not None)
         conn.execute(
             """
             INSERT INTO chapters (
@@ -686,13 +702,24 @@ def create_entry(
     content: str = "",
     visibility: EntryVisibility | Visibility = EntryVisibility.LOCAL,
     meta_json: str = "{}",
-    sort_order: int = 0,
+    sort_order: int | Unset = UNSET,
     entry_id: str | None = None,
 ) -> Entry:
     normalized_meta = validate_entry_meta(kind, meta_json)
     now = utc_now()
     resolved_id = entry_id or new_id()
-    with ensure_transaction(conn):
+    category = category.strip()
+    with ensure_transaction(conn, immediate=True):
+        if isinstance(sort_order, Unset):
+            first, last = conn.execute(
+                """
+                SELECT MIN(sort_order), MAX(sort_order)
+                FROM entries
+                WHERE book_id = ? AND kind = ? AND category = ? AND deleted_at IS NULL
+                """,
+                (book_id, kind.value, category),
+            ).fetchone()
+            sort_order = _new_document_order(first, last, grouped=bool(category))
         conn.execute(
             """
             INSERT INTO entries (
@@ -706,7 +733,7 @@ def create_entry(
                 book_id,
                 kind.value,
                 title,
-                category.strip(),
+                category,
                 content,
                 visibility.value,
                 normalized_meta,
@@ -715,7 +742,7 @@ def create_entry(
                 now,
             ),
         )
-        _ensure_entry_folder(conn, book_id=book_id, kind=kind, title=category, now=now)
+        _ensure_entry_folder(conn, book_id=book_id, kind=kind, title=category)
         upsert_fts(
             conn,
             target_type=TargetType.ENTRY,
@@ -828,9 +855,7 @@ def update_entry(
             ),
         )
         if new_deleted_at is None:
-            _ensure_entry_folder(
-                conn, book_id=existing.book_id, kind=new_kind, title=new_category, now=now
-            )
+            _ensure_entry_folder(conn, book_id=existing.book_id, kind=new_kind, title=new_category)
             upsert_fts(
                 conn,
                 target_type=TargetType.ENTRY,
@@ -950,13 +975,21 @@ def create_entry_folder(
     kind: EntryKind,
     title: str,
     description: str = "",
-    sort_order: int = 0,
+    sort_order: int | Unset = UNSET,
     folder_id: str | None = None,
 ) -> EntryFolder:
     now = utc_now()
     resolved_id = folder_id or new_id()
     clean_title = title.strip()
-    with ensure_transaction(conn):
+    with ensure_transaction(conn, immediate=True):
+        if isinstance(sort_order, Unset):
+            sort_order = conn.execute(
+                """
+                SELECT COALESCE(MAX(sort_order) + 1, 0) FROM entry_folders
+                WHERE book_id = ? AND kind = ?
+                """,
+                (book_id, kind.value),
+            ).fetchone()[0]
         conn.execute(
             """
             INSERT INTO entry_folders (

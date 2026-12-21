@@ -708,23 +708,11 @@ export function Workspace({
           target.type === "chapter"
             ? target.volumeId && "volume:" + target.volumeId
             : target.category && "folder:" + target.kind + ":" + target.category;
-        const siblings =
-          target.type === "chapter"
-            ? data.chapters.filter((c) => c.volume_id === target.volumeId)
-            : data.entries.filter(
-                (e) => e.kind === target.kind && e.category.trim() === target.category,
-              );
-        const order = siblings.map((item) => item.sort_order);
-        const sort_order = !order.length
-          ? 0
-          : group
-            ? Math.max(...order) + 1
-            : Math.min(...order) - 1;
         let selection: Selection;
         if (target.type === "chapter") {
           const created = await request(`/books/${bookId}/chapters`, chapterSchema, {
             method: "POST",
-            body: { volume_id: target.volumeId, sort_order },
+            body: { volume_id: target.volumeId },
           });
           setData((cur) => ({
             ...cur,
@@ -736,7 +724,7 @@ export function Workspace({
         } else {
           const created = await request(`/books/${bookId}/entries`, entrySchema, {
             method: "POST",
-            body: { kind: target.kind, category: target.category, visibility: "local", sort_order },
+            body: { kind: target.kind, category: target.category, visibility: "local" },
           });
           setData((cur) => ({
             ...cur,
@@ -770,7 +758,6 @@ export function Workspace({
           body: {
             title: snapshot.title.trim(),
             description: snapshot.description.trim(),
-            ...(snapshot.id ? {} : { sort_order: data.volumes.length }),
           },
         });
       } else {
@@ -778,17 +765,11 @@ export function Workspace({
         const url = snapshot.id ? `/folders/${snapshot.id}` : `/books/${bookId}/folders`;
         await request(url, entryFolderSchema, {
           method: snapshot.id ? "PATCH" : "POST",
-          body: snapshot.id
-            ? {
-                title: snapshot.title.trim(),
-                description: snapshot.description.trim(),
-              }
-            : {
-                kind,
-                title: snapshot.title.trim(),
-                description: snapshot.description.trim(),
-                sort_order: data.folders.filter((f) => f.kind === kind).length,
-              },
+          body: {
+            kind: snapshot.id ? undefined : kind,
+            title: snapshot.title.trim(),
+            description: snapshot.description.trim(),
+          },
         });
       }
     });

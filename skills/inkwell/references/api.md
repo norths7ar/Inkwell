@@ -40,13 +40,13 @@
 {"expected_revision":"<资料 revision_token>","category":"北江","visibility":"global"}
 ```
 
-指定新分类会自动创建对应文件夹。单独建文件夹用 `POST /books/{book}/folders`，填写 `kind` 和 `title`；建分卷用 `POST /books/{book}/volumes`，填写 `title`。新建对象无需旧版本。
+指定新分类会自动创建对应文件夹。新文件夹按首次创建顺序追加到本书同类文件夹末尾，新分卷追加到末尾。若需要特定顺序，可先按该顺序创建文件夹，再分配资料。单独建文件夹用 `POST /books/{book}/folders`，填写 `kind` 和 `title`；建分卷用 `POST /books/{book}/volumes`，填写 `title`。新建对象无需旧版本。
 
 ## 提交第一份建议
 
 `POST /books/{book}/pending-changes` 每次提交一个 JSON 对象，`source` 填写实际客户端名称。成功返回 201 和建议记录。下例的 ID 和版本占位符须替换为本次读取的值。
 
-**新建**：提供标题和完整正文。新资料填写 `kind`，可用 `category` 指定初始分类，用 `visibility` 指定初始范围（省略为 `local`）。新章节用 `target_type: "chapter"`，可指定本书的 `volume_id`，省略资料字段。新建建议没有目标 ID，后续凭建议 ID 修订。
+**新建**：提供标题和完整正文。新资料填写 `kind`，可用 `category` 指定初始分类，用 `visibility` 指定初始范围（省略为 `local`）。新章节用 `target_type: "chapter"`，可指定本书的 `volume_id`，省略资料字段。采纳后，根目录的章节或资料置顶，分卷或文件夹内的追加到末尾。新建建议没有目标 ID，后续凭建议 ID 修订。
 
 ```json
 {"source":"Codex","target_type":"entry","action":"create","kind":"character","category":"北江","visibility":"global","title":"摆渡人","content":"他只在初雪那天渡人。"}

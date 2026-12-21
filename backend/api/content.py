@@ -57,18 +57,26 @@ class BookInput(Input):
     cover: CoverInput | None = None
 
 
-class VolumeInput(Input):
+class OrderedInput(Input):
+    sort_order: int = Field(
+        default_factory=int, description="省略时新建按目录规则定位，修改时保留原顺序。"
+    )
+
+    @property
+    def supplied_order(self) -> int | Unset:
+        return supplied(self, "sort_order", self.sort_order)
+
+
+class VolumeInput(OrderedInput):
     title: str = Field(default="未命名分卷", min_length=1)
     description: str = ""
-    sort_order: int = 0
 
 
-class ChapterInput(Input):
+class ChapterInput(OrderedInput):
     title: str = Field(default=NEW_CHAPTER_TITLE, min_length=1)
     content: str = ""
     summary: str = ""
     volume_id: str | None = None
-    sort_order: int = 0
 
 
 class ConditionalUpdate(Input):
@@ -92,14 +100,13 @@ class ChapterMoveInput(ConditionalUpdate):
     before_id: str | None = None
 
 
-class EntryInput(Input):
+class EntryInput(OrderedInput):
     kind: EntryKind = EntryKind.NOTE
     title: str = Field(default_factory=lambda data: NEW_ENTRY_TITLES[data["kind"]], min_length=1)
     category: str = ""
     content: str = ""
     visibility: EntryVisibility = EntryVisibility.LOCAL
     meta_json: str = "{}"
-    sort_order: int = 0
 
 
 class DocumentBaseline(Input):
@@ -113,11 +120,10 @@ class DocumentSaveInput(DocumentBaseline):
     mode: Literal["auto", "manual"]
 
 
-class EntryFolderInput(Input):
+class EntryFolderInput(OrderedInput):
     kind: EntryKind = EntryKind.NOTE
     title: str = Field(default="未命名文件夹", min_length=1)
     description: str = ""
-    sort_order: int = 0
 
 
 class BookPatch(BookInput, ConditionalUpdate):
@@ -409,7 +415,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             book_id=book_id,
             title=body.title,
             description=body.description,
-            sort_order=body.sort_order,
+            sort_order=body.supplied_order,
         )
         changed(book_id, "volume", item.id)
         return views.VolumeDetail.read(item)
@@ -427,7 +433,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 volume_id,
                 title=supplied(body, "title", body.title),
                 description=supplied(body, "description", body.description),
-                sort_order=supplied(body, "sort_order", body.sort_order),
+                sort_order=body.supplied_order,
             )
         changed(item.book_id, "volume", item.id)
         return views.VolumeDetail.read(item)
@@ -464,7 +470,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 content=body.content,
                 summary=body.summary,
                 volume_id=body.volume_id,
-                sort_order=body.sort_order,
+                sort_order=body.supplied_order,
             )
             revision(item)
         changed(book_id, "chapter", item.id)
@@ -508,7 +514,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 content=supplied(body, "content", body.content),
                 summary=supplied(body, "summary", body.summary),
                 volume_id=supplied(body, "volume_id", body.volume_id),
-                sort_order=supplied(body, "sort_order", body.sort_order),
+                sort_order=body.supplied_order,
             )
             changes.record_chapter_edit(runtime.conn, existing, item)
             changes.resolve_document_suggestion(runtime.conn, item)
@@ -559,7 +565,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 content=body.content,
                 visibility=body.visibility,
                 meta_json=body.meta_json,
-                sort_order=body.sort_order,
+                sort_order=body.supplied_order,
             )
             revision(item)
         changed(book_id, "entry", item.id)
@@ -588,7 +594,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 content=supplied(body, "content", body.content),
                 visibility=supplied(body, "visibility", body.visibility),
                 meta_json=supplied(body, "meta_json", body.meta_json),
-                sort_order=supplied(body, "sort_order", body.sort_order),
+                sort_order=body.supplied_order,
             )
             revision(item)
             changes.resolve_document_suggestion(runtime.conn, item)
@@ -621,7 +627,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 kind=body.kind,
                 title=body.title,
                 description=body.description,
-                sort_order=body.sort_order,
+                sort_order=body.supplied_order,
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Folder with this name already exists") from exc
@@ -640,7 +646,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                     folder_id,
                     title=supplied(body, "title", body.title),
                     description=supplied(body, "description", body.description),
-                    sort_order=supplied(body, "sort_order", body.sort_order),
+                    sort_order=body.supplied_order,
                 )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(409, "Folder with this name already exists") from exc
