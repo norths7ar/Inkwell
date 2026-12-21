@@ -766,7 +766,7 @@ def _preview(change: PendingChange, target: Chapter | Entry) -> PendingPreview:
         return PendingPreview(
             "included", target.content, target.title, merged, title, token, "当前稿已包含全部修改。"
         )
-    if target.content != change.before_content or current != baseline:
+    if target.content != change.before_content or target.title != baseline["title"]:
         return PendingPreview(
             "merged",
             target.content,
