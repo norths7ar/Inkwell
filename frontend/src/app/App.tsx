@@ -152,6 +152,7 @@ function InkwellApp() {
   );
   const {
     motion,
+    finishOnInput,
     transitionBook,
     cancel: cancelTransition,
   } = useSceneTransition({
@@ -197,6 +198,9 @@ function InkwellApp() {
       />
     ) : undefined);
 
+  const deskActive = phase === "workspace" || phase === "entering";
+  const shelfActive = (phase === "home" && !settingsPage) || phase === "leaving";
+
   function editBook(book: Book) {
     if (!allowSettingsLeave()) return;
     turnPage(() => {
@@ -240,13 +244,13 @@ function InkwellApp() {
           if (file) void importBook(file);
         }}
       />
-      <div className="app-scenes" data-phase={phase}>
-        <div
-          ref={home}
-          className="home-scene"
-          inert={phase !== "home" || !!settingsPage}
-          aria-hidden={phase !== "home" || !!settingsPage}
-        >
+      <div
+        className="app-scenes"
+        data-phase={phase}
+        onClickCapture={finishOnInput}
+        onKeyDownCapture={finishOnInput}
+      >
+        <div ref={home} className="home-scene" inert={!shelfActive} aria-hidden={!shelfActive}>
           <HomeScene
             renderHeader={({ selectedBook, returnToDesk, onOpenSettings }) => (
               <DeskHeader home onHome={returnToDesk} onSettings={onOpenSettings}>
@@ -326,8 +330,8 @@ function InkwellApp() {
         <div
           ref={workspace}
           className="workspace-scene"
-          inert={phase !== "workspace"}
-          aria-hidden={phase !== "workspace"}
+          inert={!deskActive}
+          aria-hidden={!deskActive}
         >
           <Workspace
             key={targetBook?.id}
@@ -336,7 +340,7 @@ function InkwellApp() {
             onShortcutHandled={() => setShortcut(undefined)}
             beforeNavigate={allowSettingsLeave}
             settingsPage={showHome ? undefined : settingsPage}
-            interactive={phase === "workspace" && !settingsPage}
+            interactive={deskActive && !settingsPage}
             books={books}
             activeBook={activeBook}
             targetBook={targetBook}

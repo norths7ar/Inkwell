@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+  type SyntheticEvent,
+} from "react";
 import { flushSync } from "react-dom";
 import type { HomeSceneHandle } from "../features/home/types";
 import { surfaceTransition, waitForWorkspace } from "./surfaceTransition";
@@ -91,6 +99,23 @@ export function useSceneTransition({
     [],
   );
 
+  // The browser has already hit-tested the control. Settle before its handler
+  // replaces content, so the next sheet doesn't replay the page entrance.
+  function finishOnInput(event: SyntheticEvent) {
+    if (
+      event.type === "click" &&
+      event.target instanceof Element &&
+      event.target.closest("button")
+    ) {
+      document.activeViewTransition?.skipTransition();
+    }
+    if (!animation.current) return;
+    flushSync(() => {
+      cancel();
+      if (motion === "leaving") onReturn();
+    });
+  }
+
   async function transitionBook(
     id: string,
     reverse = false,
@@ -149,6 +174,7 @@ export function useSceneTransition({
         flushSync(arrive);
       }
       const target = reverse ? home.current : workspace.current;
+      if (target.contains(document.activeElement)) return true;
       target
         .querySelector<HTMLButtonElement>(
           reverse ? '[aria-label="墨匣，返回创作桌面"]' : '[aria-label="返回书架"]',
@@ -168,5 +194,5 @@ export function useSceneTransition({
       }
     }
   }
-  return { motion, transitionBook, cancel };
+  return { motion, transitionBook, finishOnInput, cancel };
 }

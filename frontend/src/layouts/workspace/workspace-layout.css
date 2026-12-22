@@ -266,27 +266,50 @@
   min-height: 0;
 }
 /* On the way into review the writing surface recedes and the sides part. */
-:root:active-view-transition-type(review)
-  .workspace-shell:is([data-mode="editing"], [data-mode="discussion"]) {
-  .workspace-rail:not([inert]) {
-    view-transition-name: review-rail;
+:root:active-view-transition-type(outgoing) {
+  &:active-view-transition-type(review)
+    .workspace-shell:is([data-mode="editing"], [data-mode="discussion"]) {
+    .workspace-rail:not([inert]) {
+      view-transition-name: review-rail;
+    }
+    .directory-sidebar:not([inert]) {
+      view-transition-name: review-index;
+    }
+    .reference-sheet:not([inert]) {
+      view-transition-name: review-reference;
+    }
+    .workspace-chat:not([inert]) {
+      view-transition-name: review-discussion;
+    }
   }
-  .directory-sidebar:not([inert]) {
-    view-transition-name: review-index;
-  }
-  .reference-sheet:not([inert]) {
-    view-transition-name: review-reference;
-  }
-  .workspace-chat:not([inert]) {
-    view-transition-name: review-discussion;
+  .review-stage {
+    .queue {
+      view-transition-name: review-queue;
+    }
+    .decision {
+      view-transition-name: review-action;
+    }
+    .diff:not(.single) article:first-of-type {
+      view-transition-name: review-left;
+    }
+    .diff:not(.single) article:last-of-type {
+      view-transition-name: review-right;
+    }
+    .diff.single article,
+    .review-end {
+      view-transition-name: review-single;
+    }
   }
 }
 ::view-transition-group(review-rail),
 ::view-transition-group(review-index),
-::view-transition-group(review-reference) {
+::view-transition-group(review-reference),
+:root:active-view-transition-type(review)
+  :is(.workspace-rail, .directory-sidebar, .reference-sheet) {
   --side: -20px;
 }
-::view-transition-group(review-discussion) {
+::view-transition-group(review-discussion),
+:root:active-view-transition-type(review) .workspace-chat {
   --side: 20px;
 }
 :root:active-view-transition-type(review)::view-transition-old(desk-surface),
@@ -296,12 +319,17 @@
 ::view-transition-old(review-discussion) {
   animation: recede 200ms ease-out both;
 }
-:root:active-view-transition-type(review)::view-transition-new(desk-surface),
-::view-transition-new(review-rail),
-::view-transition-new(review-index),
-::view-transition-new(review-reference),
-::view-transition-new(review-discussion) {
-  animation: recede 290ms 65ms cubic-bezier(0.78, 0, 0.77, 0.2) reverse both;
+:root:active-view-transition-type(incoming):active-view-transition-type(review)
+  .workspace-shell:is([data-mode="editing"], [data-mode="discussion"])
+  :is(
+    .workspace-rail,
+    .directory-sidebar,
+    .reference-sheet,
+    .workspace-chat,
+    .workspace-document,
+    .desk-pile
+  ):not([inert]) {
+  animation: recede 290ms 65ms cubic-bezier(0.78, 0, 0.77, 0.2) reverse backwards;
 }
 @keyframes recede {
   75% {
@@ -314,45 +342,40 @@
   }
 }
 
+::view-transition-group(review-queue),
 .review-stage .queue {
-  view-transition-name: review-queue;
-}
-.review-stage .decision {
-  view-transition-name: review-action;
-}
-.review-stage .diff:not(.single) article:first-of-type {
-  view-transition-name: review-left;
-}
-.review-stage .diff:not(.single) article:last-of-type {
-  view-transition-name: review-right;
-}
-.review-stage .diff.single article,
-.review-stage .review-end {
-  view-transition-name: review-single;
-}
-::view-transition-group(review-queue) {
   --from: -48px 0;
 }
-::view-transition-group(review-action) {
+::view-transition-group(review-action),
+.review-stage .decision {
   --from: 0 -12px;
 }
-::view-transition-group(review-left) {
+::view-transition-group(review-left),
+.review-stage .diff:not(.single) article:first-of-type {
   --from: 28% 18px;
   --tilt: 1.5deg;
 }
-::view-transition-group(review-right) {
+::view-transition-group(review-right),
+.review-stage .diff:not(.single) article:last-of-type {
   --from: -28% 18px;
   --tilt: -1.5deg;
 }
-::view-transition-group(review-single) {
+::view-transition-group(review-single),
+.review-stage .diff.single article,
+.review-stage .review-end {
   --from: 0 18px;
 }
-::view-transition-new(review-queue),
-::view-transition-new(review-action),
-::view-transition-new(review-left),
-::view-transition-new(review-right),
-::view-transition-new(review-single) {
-  animation: review-arrive 300ms cubic-bezier(0.23, 0.8, 0.22, 1) 60ms both;
+:root:active-view-transition-type(incoming)
+  .review-stage
+  :is(.queue, .decision, .diff article, .review-end) {
+  animation: review-arrive 300ms cubic-bezier(0.23, 0.8, 0.22, 1) 60ms backwards;
+  /* Keep the local sheet animation on its original timeline when the page settles. */
+  &.old,
+  &.new {
+    animation-name: review-sheets, review-arrive;
+    animation-duration: 0s, 300ms;
+    animation-delay: 0s, 60ms;
+  }
 }
 ::view-transition-old(review-queue),
 ::view-transition-old(review-action),
