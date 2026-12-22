@@ -6,7 +6,8 @@
 
 | GET 路径 | 用途 |
 | --- | --- |
-| `/books/{book}` | 作品信息和写作规则 `rules_markdown` |
+| `/settings` | 全局设置，读取 `global_rules_markdown` 获取作者的全局写作规则 |
+| `/books/{book}` | 作品信息，读取 `rules_markdown` 获取作品专属写作规则 |
 | `/books/{book}/volumes`、`/books/{book}/folders` | 分卷和资料分类 |
 | `/books/{book}/chapters`、`/chapters/{id}` | 章节目录和正文；目录可按 `volume_id` 筛选 |
 | `/books/{book}/entries`、`/entries/{id}` | 资料目录和正文；目录可按 `kind`、`visibility` 筛选 |
