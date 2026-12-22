@@ -25,35 +25,42 @@ function RevisionPreview({
   revision,
   currentTitle,
   currentContent,
+  titleChanged,
+  bodyChanged,
 }: {
   revision: Revision;
   currentTitle: string;
   currentContent: string;
+  titleChanged: boolean;
+  bodyChanged: boolean;
 }) {
   return (
     <div className="revision-diff-box">
       <div className="revision-diff-meta">
-        <strong>{revision.title || "无标题"}</strong>
+        <strong aria-label="历史标题">{revision.title || "无标题"}</strong>
         <span className="muted">
           {new Date(revision.created_at).toLocaleString("zh-CN")} ·{" "}
           {[...revision.content].filter((c) => !/\s/.test(c)).length} 字
         </span>
       </div>
-      {revision.title !== currentTitle && (
-        <p className="revision-diff-description">
-          历史标题：<strong aria-label="历史标题">{revision.title || "无标题"}</strong>
-          ；当前标题：<strong aria-label="当前标题">{currentTitle || "无标题"}</strong>
-        </p>
-      )}
-      <p className="muted revision-diff-description">
-        相对此历史版本，当前正文的新增以绿色标出，删除以红色标出。
-      </p>
-      <ContentDiff
-        key={revision.id}
-        before={revision.content}
-        after={currentContent}
-        mode="unified"
-      />
+      <div className="revision-diff-content">
+        {titleChanged && (
+          <p className="muted">
+            当前标题：<strong aria-label="当前标题">{currentTitle || "无标题"}</strong>
+          </p>
+        )}
+        {bodyChanged ? (
+          <ContentDiff before={revision.content} after={currentContent} />
+        ) : (
+          <>
+            <p className="muted">
+              {titleChanged ? "仅标题有变化" : "与当前版本相同"}
+              {revision.content ? "" : "，正文为空"}。
+            </p>
+            {revision.content && <pre className="revision-diff-pre">{revision.content}</pre>}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -118,8 +125,12 @@ export function RevisionDialog({
   );
   const selected = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0] ?? null;
 
+  const titleChanged = selected !== null && selected.title !== currentTitle;
+  const bodyChanged = selected !== null && selected.content !== currentContent;
+  const canRestore = titleChanged || bodyChanged;
+
   async function restore() {
-    if (!selected) return;
+    if (!selected || !canRestore || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -185,7 +196,9 @@ export function RevisionDialog({
                   <Badge>{sourceLabels[item.source]}</Badge>
                   <span>{new Date(item.created_at).toLocaleString("zh-CN")}</span>
                 </div>
-                <strong className="revision-item-title">{item.title || "无标题"}</strong>
+                <strong className="revision-item-title" title={item.title}>
+                  {item.title || "无标题"}
+                </strong>
               </button>
             ))}
           </div>
@@ -193,9 +206,12 @@ export function RevisionDialog({
             {selected && (
               <>
                 <RevisionPreview
+                  key={selected.id}
                   revision={selected}
                   currentTitle={currentTitle}
                   currentContent={currentContent}
+                  titleChanged={titleChanged}
+                  bodyChanged={bodyChanged}
                 />
                 <p className="muted">
                   仅恢复标题和正文，分卷、分类与排序等保持不变。恢复前的稿件会保留在历史中。
@@ -204,7 +220,11 @@ export function RevisionDialog({
                   <Button disabled={busy} onClick={() => onOpenChange(false)}>
                     关闭
                   </Button>
-                  <Button variant="primary" disabled={busy} onClick={() => void restore()}>
+                  <Button
+                    variant="primary"
+                    disabled={busy || !canRestore}
+                    onClick={() => void restore()}
+                  >
                     <RotateCcw size={14} />
                     {busy ? "恢复中…" : "恢复到此版本"}
                   </Button>

@@ -1054,6 +1054,12 @@ def restore_revision(
             raise LookupError("文档已被永久删除，无法恢复历史版本。")
         if existing.book_id != revision.book_id:
             raise ValueError("这个历史版本属于其他作品。")
+        if (
+            existing.deleted_at is None
+            and existing.title == revision.title
+            and existing.content == revision.content
+        ):
+            return existing, revision, False
         _preserve_current_document(conn, existing)
         restored = (
             update_chapter(

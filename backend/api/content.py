@@ -889,7 +889,8 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             item, saved, from_trash = changes.restore_revision(
                 runtime.conn, body.revision_id, target_type=target_type, target_id=target_id
             )
-        changed(item.book_id, "trash" if from_trash else target_type.value, item.id)
+        if saved.id != original.id:
+            changed(item.book_id, "trash" if from_trash else target_type.value, item.id)
         return RestoreResult(target=item, revision=saved)
 
     @router.post("/chapters/{chapter_id}/restore")
