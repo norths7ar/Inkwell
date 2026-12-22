@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -137,16 +138,19 @@ namespace Inkwell.Desktop
             base.WndProc(ref message);
         }
 
+        async Task InitializeWebViewAsync()
+        {
+            var environment = await CoreWebView2Environment.CreateAsync(null, backend.ProfileDirectory);
+            if (IsDisposed) return;
+            await view.EnsureCoreWebView2Async(environment);
+        }
+
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
             try
             {
-                await backend.StartAsync(startup.Token);
-                if (IsDisposed) return;
-                var environment = await CoreWebView2Environment.CreateAsync(null, backend.ProfileDirectory);
-                if (IsDisposed) return;
-                await view.EnsureCoreWebView2Async(environment);
+                await Task.WhenAll(backend.StartAsync(startup.Token), InitializeWebViewAsync());
                 if (IsDisposed) return;
 
                 var core = view.CoreWebView2;
