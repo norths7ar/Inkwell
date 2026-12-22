@@ -238,8 +238,8 @@
     caret-color: var(--ink);
   }
   .proof-text .cm-line {
-    padding: 0;
-    margin-bottom: 0.52em;
+    /* CodeMirror measures line boxes without margins when locating the caret. */
+    padding: 0.26em 0;
     white-space: pre-wrap;
     display: block;
   }
