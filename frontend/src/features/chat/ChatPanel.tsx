@@ -84,6 +84,7 @@ type ChatPanelProps = {
   onSettings?: () => void;
   expanded?: boolean;
   visible?: boolean;
+  interactive?: boolean;
   onExpand?: () => void;
   onCollapse?: () => void;
 };
@@ -101,6 +102,7 @@ function BookChat({
   onSettings,
   expanded = false,
   visible = true,
+  interactive = true,
   onExpand,
   onCollapse,
 }: ChatPanelProps) {
@@ -1007,6 +1009,7 @@ function BookChat({
           session={selected}
           heading={expanded ? topic : undefined}
           visible={visible}
+          interactive={interactive}
           initialRuns={runsBySession[selected.id]}
           postedRun={postedRuns[selected.id]}
           onRunsChange={updateRuns}

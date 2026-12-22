@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -951,10 +960,13 @@ function SteeringBubble({ item, onRestore }: { item: Steer; onRestore: (item: St
   );
 }
 
+const historyBatch = 4;
+
 export function SessionHistory({
   session,
   heading,
   visible,
+  interactive,
   initialRuns,
   postedRun,
   onRunsChange,
@@ -972,6 +984,7 @@ export function SessionHistory({
   session: Session;
   heading?: string;
   visible: boolean;
+  interactive: boolean;
   initialRuns?: Run[];
   postedRun?: Run;
   onRunsChange: (id: string, runs: Run[]) => void;
@@ -1021,6 +1034,23 @@ export function SessionHistory({
   const jumpingToBottom = useRef(false);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
 
+  // Open the cover onto the latest messages. Lay out earlier Markdown in
+  // small batches after arrival, keeping it mounted on return to the shelf.
+  const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
+  const [limit, setLimit] = useState(interactive ? Infinity : historyBatch);
+  const restorePosition = useRef<() => void>(undefined);
+  useEffect(() => {
+    if (!interactive || loading || limit === Infinity) return;
+    const frame = requestAnimationFrame(() => {
+      setLimit(limit + historyBatch >= turns.length ? Infinity : limit + historyBatch);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [interactive, limit, loading, turns.length]);
+
+  useLayoutEffect(() => {
+    restorePosition.current?.();
+  }, [limit]);
+
   useEffect(() => {
     const element = historyElement.current;
     if (!element) return;
@@ -1059,14 +1089,14 @@ export function SessionHistory({
       setAwayFromBottom(!followOutput.current);
       anchor = undefined;
       restored = undefined;
-      if (followOutput.current || top === 0) return;
+      if (followOutput.current) return;
       for (const item of element.children) {
         if (!(item instanceof HTMLElement) || item.offsetTop + item.offsetHeight <= top) continue;
         anchor = { item, fraction: (top - item.offsetTop) / Math.max(1, item.offsetHeight) };
         break;
       }
     };
-    const resize = new ResizeObserver(() => {
+    const restore = () => {
       width = element.clientWidth;
       if (jumpingToBottom.current) return;
       if (followOutput.current) element.scrollTop = element.scrollHeight;
@@ -1074,7 +1104,9 @@ export function SessionHistory({
         element.scrollTop = anchor.item.offsetTop + anchor.fraction * anchor.item.offsetHeight;
       }
       restored = element.scrollTop;
-    });
+    };
+    restorePosition.current = restore;
+    const resize = new ResizeObserver(restore);
     element.addEventListener("scroll", rememberPosition);
     resize.observe(element);
     element.addEventListener("scrollend", finishJump);
@@ -1082,6 +1114,7 @@ export function SessionHistory({
     element.addEventListener("pointerdown", interruptJump);
     element.addEventListener("keydown", interruptJump);
     return () => {
+      restorePosition.current = undefined;
       resize.disconnect();
       element.removeEventListener("scroll", rememberPosition);
       element.removeEventListener("scrollend", finishJump);
@@ -1091,7 +1124,7 @@ export function SessionHistory({
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = historyElement.current;
     if (visible && element && followOutput.current) element.scrollTop = element.scrollHeight;
   }, [visible, messages, live, pending, notice, steers, bridges]);
@@ -1324,7 +1357,6 @@ export function SessionHistory({
       /* Malformed question falls back to generic prompt. */
     }
   }
-  const turns = useMemo(() => groupMessagesIntoTurns(messages), [messages]);
   const recordedIds = useMemo(() => new Set(messages.map((message) => message.id)), [messages]);
   const outgoing = steers.filter((item) => !recordedIds.has(item.id));
   const hasLiveStream = Boolean(
@@ -1410,7 +1442,7 @@ export function SessionHistory({
             !hasLiveStream &&
             outgoing.length === 0 && <EmptyState title="暂无消息" />
           )}
-          {turns.map((turn) => (
+          {turns.slice(-limit).map((turn) => (
             <div key={turn.id} className="chat-history-item">
               <TurnView turn={turn} locked={locked} onRollback={setRollback} onFork={handleFork} />
               <PendingLinks

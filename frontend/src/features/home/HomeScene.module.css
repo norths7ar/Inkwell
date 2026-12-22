@@ -224,15 +224,12 @@
     transform var(--duration) var(--home-settle),
     width var(--duration) var(--home-settle),
     height var(--duration) var(--home-settle),
-    opacity 220ms,
-    visibility 220ms;
+    opacity 220ms;
   -webkit-tap-highlight-color: transparent;
 }
 
 .scene[data-resizing] .book-object {
-  transition-property: opacity, visibility;
-  transition-duration: 220ms;
-  transition-timing-function: ease;
+  transition: opacity 220ms;
 }
 
 .book-object:focus-visible {
@@ -387,7 +384,6 @@
 
 .book-object.is-muted {
   opacity: 0;
-  visibility: hidden;
   pointer-events: none;
 }
 

@@ -1899,6 +1899,7 @@ export function Workspace({
             <>
               {layout.mode === "discussion" && notice}
               <ChatPanel
+                interactive={interactive}
                 visible={layout.chatVisible || !!shortcut?.sessionId}
                 key={bookId}
                 requestedSession={shortcut?.sessionId}

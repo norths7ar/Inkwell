@@ -144,8 +144,8 @@ export function surfaceTransition({
   animate(book, [
     { opacity: 1, offset: 0 },
     { opacity: 1, offset: 0.48 },
-    { opacity: 0, offset: 0.88 },
-    { opacity: 0, offset: 1 },
+    { opacity: 0, visibility: "hidden", offset: 0.88 },
+    { opacity: 0, visibility: "hidden", offset: 1 },
   ]);
   const physical = q("book-physical");
   if (physical)
@@ -200,14 +200,18 @@ export function surfaceTransition({
     ]);
   for (const other of books)
     if (other !== book)
-      animate(other, [{ opacity: 1 }, { opacity: 0, offset: 0.3 }, { opacity: 0 }]);
+      animate(other, [
+        { opacity: getComputedStyle(other).opacity },
+        { opacity: 0, visibility: "hidden", offset: 0.3 },
+        { opacity: 0, visibility: "hidden" },
+      ]);
   for (const name of ["brand-area", "settings-icon", "book-story", "desk-footer"]) {
     const element = home.querySelector<HTMLElement>(`.${homeStyles[name]}`);
     if (element)
       animate(element, [
         { opacity: getComputedStyle(element).opacity },
-        { opacity: 0, offset: 0.22 },
-        { opacity: 0 },
+        { opacity: 0, visibility: "hidden", offset: 0.22 },
+        { opacity: 0, visibility: "hidden" },
       ]);
   }
   for (const name of [
@@ -227,8 +231,8 @@ export function surfaceTransition({
       ]);
   }
   animate(paper, [
-    { opacity: 0 },
-    { opacity: 0, offset: 0.48 },
+    { opacity: 0, visibility: "hidden" },
+    { opacity: 0, visibility: "hidden", offset: 0.48 },
     { opacity: 1, offset: 0.86 },
     { opacity: 1 },
   ]);
@@ -257,8 +261,8 @@ export function surfaceTransition({
   )) {
     const from = element.matches(".reference-sheet") ? "-20px 12px" : "0 12px";
     animate(element, [
-      { opacity: 0, translate: from, offset: 0 },
-      { opacity: 0, translate: from, offset: 0.55, easing: "ease" },
+      { opacity: 0, visibility: "hidden", translate: from, offset: 0 },
+      { opacity: 0, visibility: "hidden", translate: from, offset: 0.55, easing: "ease" },
       { opacity: 1, translate: "0 0", offset: 1 },
     ]);
   }
