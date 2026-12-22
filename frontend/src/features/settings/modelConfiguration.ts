@@ -276,6 +276,7 @@ export function useModelConfiguration({
   const connectionGeneration = useRef(0);
   const changedConnection = useRef(new Map<string, number>());
   const [error, setError] = useState("");
+  const [showValidation, setShowValidation] = useState(false);
   const [saved, setSaved] = useState(false);
   const savedProviders = baseline?.providers ?? [];
   const savedModels = baseline?.models ?? [];
@@ -346,6 +347,10 @@ export function useModelConfiguration({
     Object.keys(drafts.defaults).length > 0;
   const secretDirty = Object.values(secrets).some(secretsChanged);
   const dirty = ordinaryDirty || secretDirty;
+  if (!dirty && (showValidation || error)) {
+    setShowValidation(false);
+    setError("");
+  }
 
   function getSecrets(provider: Provider) {
     return providerSecrets(provider, secrets[provider.id]);
@@ -635,14 +640,10 @@ export function useModelConfiguration({
     setSecrets({});
     setSaved(false);
     setError("");
+    setShowValidation(false);
   }
 
-  async function save() {
-    if (!dirty || !baseline || savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    setError("");
-    setSaved(false);
+  function prepareChanges() {
     try {
       const enabled = new Set(
         models
@@ -673,8 +674,7 @@ export function useModelConfiguration({
       ) {
         throw new Error("有服务商或模型已在其他地方删除。请放弃本次模型更改后重试。");
       }
-      const next = await request("/model-configuration", configurationSchema, {
-        method: "POST",
+      return {
         body: {
           providers: providers
             .filter(
@@ -696,6 +696,26 @@ export function useModelConfiguration({
           deleted_model_ids: drafts.deletedModels,
           ...drafts.defaults,
         },
+        error: "",
+      };
+    } catch (failure) {
+      return { body: null, error: errorText(failure) };
+    }
+  }
+
+  async function save() {
+    if (!dirty || !baseline || savingRef.current) return;
+    setError("");
+    setSaved(false);
+    const { body } = prepareChanges();
+    setShowValidation(!body);
+    if (!body) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const next = await request("/model-configuration", configurationSchema, {
+        method: "POST",
+        body,
       });
       onSaved(next);
       setDrafts(emptyDrafts);
@@ -716,7 +736,7 @@ export function useModelConfiguration({
     defaultModels,
     dirty,
     saving,
-    error,
+    error: showValidation ? prepareChanges().error : error,
     saved,
     atRisk: secretDirty || (storageFailed && ordinaryDirty),
     getSecrets,

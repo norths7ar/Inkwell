@@ -198,7 +198,7 @@ def supplied[T](body: BaseModel, name: str, value: T) -> T | Unset:
 
 def required[T](value: T | None) -> T:
     if value is None:
-        raise HTTPException(404, "Resource not found")
+        raise HTTPException(404, "找不到这项内容，请刷新后重试。")
     return value
 
 
@@ -295,7 +295,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             volume_id is not None
             and required(content.get_volume(runtime.conn, volume_id)).book_id != book_id
         ):
-            raise HTTPException(409, "Volume belongs to another book")
+            raise HTTPException(409, "请选择当前作品中的分卷。")
 
     def revision(item: Chapter | Entry) -> None:
         changes.record_content_revision(runtime.conn, item)
@@ -317,7 +317,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         except changes.DocumentConflict as exc:
             raise HTTPException(409, "文档已更新，请重新加载后再保存") from exc
         except LookupError as exc:
-            raise HTTPException(404, "Resource not found") from exc
+            raise HTTPException(404, "找不到这项内容，请刷新后重试。") from exc
         if did_change:
             changed(item.book_id, target_type.value, item.id)
         return (
@@ -491,7 +491,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             try:
                 moved = content.move_chapter(runtime.conn, chapter, body.volume_id, body.before_id)
             except ValueError as exc:
-                raise HTTPException(409, "Chapter is no longer in the target volume") from exc
+                raise HTTPException(409, "章节所属分卷已变更，请刷新后重试。") from exc
         if moved:
             changed(chapter.book_id, "chapter", chapter_id)
         return Response(status_code=204)
@@ -621,7 +621,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
     async def add_entry_folder(book_id: str, body: EntryFolderInput) -> views.FolderDetail:
         required(content.get_book(runtime.conn, book_id))
         if not body.title.strip():
-            raise HTTPException(422, "Folder title cannot be blank")
+            raise HTTPException(422, "请填写文件夹名称。")
         try:
             item = content.create_entry_folder(
                 runtime.conn,
@@ -632,14 +632,14 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                 sort_order=body.supplied_order,
             )
         except sqlite3.IntegrityError as exc:
-            raise HTTPException(409, "Folder with this name already exists") from exc
+            raise HTTPException(409, "已有同名文件夹，请换一个名称。") from exc
         changed(book_id, "folder", item.id)
         return views.FolderDetail.read(item)
 
     @router.patch("/folders/{folder_id}")
     async def edit_entry_folder(folder_id: str, body: FolderPatch) -> views.FolderDetail:
         if "title" in body.model_fields_set and not body.title.strip():
-            raise HTTPException(422, "Folder title cannot be blank")
+            raise HTTPException(422, "请填写文件夹名称。")
         try:
             with ensure_transaction(runtime.conn, immediate=True):
                 body.check_revision(required(content.get_entry_folder(runtime.conn, folder_id)))
@@ -651,7 +651,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                     sort_order=body.supplied_order,
                 )
         except sqlite3.IntegrityError as exc:
-            raise HTTPException(409, "Folder with this name already exists") from exc
+            raise HTTPException(409, "已有同名文件夹，请换一个名称。") from exc
         changed(item.book_id, "folder", item.id)
         return views.FolderDetail.read(item)
 
@@ -688,7 +688,7 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
             with review_errors(), ensure_transaction(runtime.conn, immediate=True):
                 proposal = required(changes.get_pending_change(runtime.conn, body.target_id))
                 if proposal.book_id != book_id:
-                    raise HTTPException(404, "Suggestion not found")
+                    raise HTTPException(404, "找不到这条建议。")
                 reopened = changes.reopen_pending_change(
                     runtime.conn, body.target_id, expected_revision=body.expected_revision
                 )
@@ -700,14 +700,14 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
                     content.get_chapter(runtime.conn, body.target_id, include_deleted=True)
                 )
                 if existing.book_id != book_id or existing.deleted_at is None:
-                    raise HTTPException(404, "Deleted chapter not found")
+                    raise HTTPException(404, "回收站里已没有这一章。")
                 restored: Chapter | Entry = content.restore_chapter(runtime.conn, body.target_id)
             else:
                 existing_entry = required(
                     content.get_entry(runtime.conn, body.target_id, include_deleted=True)
                 )
                 if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
-                    raise HTTPException(404, "Deleted entry not found")
+                    raise HTTPException(404, "回收站里已没有这个条目。")
                 restored = content.restore_entry(runtime.conn, body.target_id)
             changes.resolve_document_suggestion(runtime.conn, restored)
         changed(book_id, "trash", body.target_id)
@@ -719,20 +719,20 @@ def create_router(runtime: ApiRuntime) -> APIRouter:
         with ensure_transaction(runtime.conn, immediate=True):
             if target_type == "suggestion":
                 if not changes.purge_rejected_changes(runtime.conn, book_id, change_id=target_id):
-                    raise HTTPException(404, "Rejected suggestion not found")
+                    raise HTTPException(404, "回收站里已没有这条建议。")
             elif target_type == TargetType.CHAPTER:
                 existing = required(
                     content.get_chapter(runtime.conn, target_id, include_deleted=True)
                 )
                 if existing.book_id != book_id or existing.deleted_at is None:
-                    raise HTTPException(404, "Deleted chapter not found")
+                    raise HTTPException(404, "回收站里已没有这一章。")
                 content.delete_chapter(runtime.conn, target_id, permanent=True)
             else:
                 existing_entry = required(
                     content.get_entry(runtime.conn, target_id, include_deleted=True)
                 )
                 if existing_entry.book_id != book_id or existing_entry.deleted_at is None:
-                    raise HTTPException(404, "Deleted entry not found")
+                    raise HTTPException(404, "回收站里已没有这个条目。")
                 content.delete_entry(runtime.conn, target_id, permanent=True)
         changed(book_id, "trash", target_id)
         return Response(status_code=204)

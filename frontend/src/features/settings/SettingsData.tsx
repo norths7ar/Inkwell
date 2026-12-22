@@ -1,3 +1,4 @@
+import { useScopedError } from "../../lib/useScopedError";
 import { useEffect, useState } from "react";
 import { Check, Copy, Download, HardDrive, RefreshCw, Trash2 } from "lucide-react";
 import { Alert, Button, Dialog } from "../../components/ui";
@@ -24,6 +25,8 @@ export function DataServicePanel() {
   const [error, setError] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
   const [deletingBackup, setDeletingBackup] = useState<BackupRecord | null>(null);
+
+  const [deleteError, setDeleteError] = useScopedError(deletingBackup);
 
   async function reload() {
     setLoading(true);
@@ -60,13 +63,14 @@ export function DataServicePanel() {
   async function confirmDeleteBackup() {
     if (!deletingBackup) return;
     setBusy(true);
-    setError("");
+    setDeleteError("");
+    setMessage("");
     try {
       await remove(`/backups/${encodeURIComponent(deletingBackup.name)}`);
       setDeletingBackup(null);
       await reload();
     } catch (failure) {
-      setError(errorText(failure));
+      setDeleteError(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -228,7 +232,7 @@ export function DataServicePanel() {
         title="删除备份"
         description={`确定删除服务端备份「${deletingBackup?.name ?? ""}」吗？删除后无法恢复。`}
       >
-        <Alert>{error}</Alert>
+        <Alert>{deleteError}</Alert>
         <div className="dialog-actions">
           <Button disabled={busy} onClick={() => setDeletingBackup(null)}>
             取消

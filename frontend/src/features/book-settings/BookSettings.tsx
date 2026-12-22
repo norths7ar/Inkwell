@@ -38,8 +38,10 @@ export function BookSettings({
     setPreviewImage,
     updateDraft,
     pickCover,
+    coverError,
+    clearCoverError,
     saveDraft,
-  } = useBookSettingsDraft(book, draftStore, setError);
+  } = useBookSettingsDraft(book, draftStore);
   async function save() {
     if (busy || invalidTitle) return;
     setBusy(true);
@@ -57,6 +59,7 @@ export function BookSettings({
   function close() {
     if (busy) return;
     setError("");
+    clearCoverError();
     onClose();
   }
 
@@ -126,7 +129,7 @@ export function BookSettings({
                     variant="ghost"
                     disabled={busy}
                     onClick={() => {
-                      setError("");
+                      clearCoverError();
                       updateDraft({ ...draft, cover: undefined });
                     }}
                   >
@@ -162,6 +165,7 @@ export function BookSettings({
           />
         </section>
 
+        <Alert>{coverError}</Alert>
         <Alert>{error}</Alert>
         <div className="dialog-actions book-settings-actions">
           {dirty && (

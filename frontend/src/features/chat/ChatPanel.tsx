@@ -1,4 +1,5 @@
-import { flushCreativeDocuments } from "../../lib/documentSaving";
+import { useScopedError } from "../../lib/useScopedError";
+import { EditorSaveError, flushCreativeDocuments } from "../../lib/documentSaving";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDownToLine,
@@ -145,7 +146,6 @@ function BookChat({
   const [compacting, setCompacting] = useState(false);
   const [models, setModels] = useState<ChatModel[]>([]);
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
-  const [error, setError] = useState("");
   const [editing, setEditing] = useState<"rename" | "delete" | "clear_all" | null>(null);
   const [editingId, setEditingId] = useState("");
   const [title, setTitle] = useState("");
@@ -284,6 +284,10 @@ function BookChat({
   const topicKey = selected?.id ?? "";
   const editingSession = sessions.find((session) => session.id === editingId);
   const draftKey = selected ? chatDraftKey("s", selected.id) : bookDraftKey;
+  const [error, setError] = useScopedError(draftKey);
+  const [dialogError, setDialogError] = useScopedError(
+    editing && JSON.stringify([editing, editingId, title]),
+  );
   const { draft, problem: draftProblem } = useChatDraft(draftKey);
   const selectedActivity = selected ? activity[selected.id] : undefined;
   const selectedRuns = selected ? runsBySession[selected.id] : undefined;
@@ -376,6 +380,7 @@ function BookChat({
     loaded,
     shortcutPending,
     getReferenceVisibility,
+    setError,
   ]);
 
   function openNewBlankChat() {
@@ -392,7 +397,6 @@ function BookChat({
   const selectExistingSession = useCallback((id: string) => {
     actionGeneration.current += 1;
     setRestoration(null);
-    setError("");
     setDrafting(false);
     setSessionId(id);
   }, []);
@@ -458,7 +462,7 @@ function BookChat({
       return;
     }
     setBusy(true);
-    setError("");
+    setDialogError("");
     try {
       if (editing === "clear_all") {
         await remove(`/books/${bookId}/sessions`);
@@ -483,7 +487,7 @@ function BookChat({
         await refresh();
       }
     } catch (reason) {
-      if (mounted.current) setError(errorText(reason));
+      if (mounted.current) setDialogError(errorText(reason));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -644,7 +648,8 @@ function BookChat({
           items.filter((item) => item.id !== steerId || item.status !== "sending"),
         );
       }
-      showSendError(destination, stage + "失败：" + errorText(reason));
+      if (!(reason instanceof EditorSaveError))
+        showSendError(destination, stage + "失败：" + errorText(reason));
     } finally {
       changeSending(draftKey, false);
       if (destination !== draftKey) changeSending(destination, false);
@@ -1124,7 +1129,7 @@ function BookChat({
             autoFocus
           />
         )}
-        <Alert>{error}</Alert>
+        <Alert>{dialogError}</Alert>
         <div className="dialog-actions">
           <Button disabled={busy} onClick={() => setEditing(null)}>
             取消

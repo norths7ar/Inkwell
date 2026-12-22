@@ -1,3 +1,4 @@
+import { useScopedError } from "../lib/useScopedError";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -54,9 +55,13 @@ function InkwellApp() {
   const [bookDraftStore] = useState(createBookSettingsDraftStore);
   const [deletion, setDeletion] = useState<Book | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
   const [deletionError, setDeletionError] = useState("");
-  const [importError, setImportError] = useState("");
+  const [actionError, setActionError] = useScopedError(
+    route === "shelf" && !settingsOpen && !settingsBookId && !creatingBook && !deletion
+      ? "shelf"
+      : null,
+  );
   const [importing, setImporting] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -107,10 +112,10 @@ function InkwellApp() {
           if (!current) return;
           setBooks(items);
           setLoaded(true);
-          setError("");
+          setListError("");
         })
         .catch((failure: unknown) => {
-          if (current) setError(errorText(failure));
+          if (current) setListError(errorText(failure));
         });
     }, 60);
     return () => {
@@ -136,7 +141,10 @@ function InkwellApp() {
     setRoute("shelf");
     refreshBooks();
   }, [refreshBooks]);
-  const reportTransitionError = useCallback((failure: unknown) => setError(errorText(failure)), []);
+  const reportTransitionError = useCallback(
+    (failure: unknown) => setActionError(errorText(failure)),
+    [setActionError],
+  );
   const prepareWorkspace = useCallback(
     (id: string, destination: Destination, signal: AbortSignal) => {
       const book = books.find((item) => item.id === id);
@@ -217,14 +225,14 @@ function InkwellApp() {
   async function importBook(file: File) {
     if (importInFlight.current) return;
     importInFlight.current = true;
-    setImportError("");
+    setActionError("");
     setImporting(true);
     try {
       const imported = await upload("/books/import", bookSchema, file, "POST", "application/zip");
       refreshBooks();
       openBook(imported);
     } catch (failure: unknown) {
-      setImportError(errorText(failure));
+      setActionError(errorText(failure));
     } finally {
       importInFlight.current = false;
       setImporting(false);
@@ -302,11 +310,12 @@ function InkwellApp() {
                             <Pencil size={14} /> 作品设置
                           </MenuItem>
                           <MenuItem
-                            onSelect={() =>
+                            onSelect={() => {
+                              setActionError("");
                               void downloadBook(book.id, "zip").catch((reason) =>
-                                setError(errorText(reason)),
-                              )
-                            }
+                                setActionError(errorText(reason)),
+                              );
+                            }}
                           >
                             <Download size={14} />
                             导出作品包
@@ -324,7 +333,8 @@ function InkwellApp() {
           />
           <div className="home-scene-notices">
             {importing && <p role="status">正在导入作品…</p>}
-            <Alert>{importError || error}</Alert>
+            <Alert>{listError}</Alert>
+            <Alert>{actionError}</Alert>
           </div>
         </div>
         <div

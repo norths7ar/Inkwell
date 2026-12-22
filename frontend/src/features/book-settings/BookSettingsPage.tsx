@@ -26,6 +26,7 @@ export function BookSettingsPage({
 }) {
   const [busy, setBusy] = useState<"save" | ExportFormat | null>(null);
   const [error, setError] = useState("");
+  const [exportError, setExportError] = useState("");
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -48,8 +49,10 @@ export function BookSettingsPage({
     setPreviewImage,
     updateDraft,
     pickCover,
+    coverError,
+    clearCoverError,
     saveDraft,
-  } = useBookSettingsDraft(book, draftStore, setError);
+  } = useBookSettingsDraft(book, draftStore);
   async function save() {
     if (busy || invalidTitle || !dirty) return;
     setBusy("save");
@@ -67,11 +70,11 @@ export function BookSettingsPage({
   async function exportBook(format: ExportFormat) {
     if (busy) return;
     setBusy(format);
-    setError("");
+    setExportError("");
     try {
       await downloadBook(book.id, format);
     } catch (failure) {
-      setError(errorText(failure));
+      setExportError(errorText(failure));
     } finally {
       setBusy(null);
     }
@@ -133,7 +136,7 @@ export function BookSettingsPage({
                         variant="ghost"
                         disabled={busy !== null}
                         onClick={() => {
-                          setError("");
+                          clearCoverError();
                           updateDraft({
                             ...draft,
                             cover: book.cover_path ? null : undefined,
@@ -152,6 +155,7 @@ export function BookSettingsPage({
                 <header className="book-settings-page-header">
                   <h1 id={pageHeading}>作品设置</h1>
                 </header>
+                <Alert>{coverError}</Alert>
                 <Alert>{error}</Alert>
                 <Input
                   label="作品名称"
@@ -211,6 +215,7 @@ export function BookSettingsPage({
               <p className="muted">
                 作品包包含正式正文、设定、封面和作品设置，可导入墨匣。不含讨论、建议、历史版本和回收站。
               </p>
+              <Alert>{exportError}</Alert>
               <div className="book-settings-page-export-actions">
                 {EXPORT_FORMATS.map(({ value, label }) => (
                   <Button

@@ -28,11 +28,8 @@ export function bookCoverUrl(book: Book | null) {
     : undefined;
 }
 
-export function useBookSettingsDraft(
-  book: Book | null,
-  draftStore: BookSettingsDraftStore,
-  setError: (error: string) => void,
-) {
+export function useBookSettingsDraft(book: Book | null, draftStore: BookSettingsDraftStore) {
+  const [coverError, setError] = useState("");
   const draftKey = book?.id ?? "new";
   const [draft, setDraft] = useState(() => draftStore.read(draftKey));
   const coverInput = useRef<HTMLInputElement>(null);
@@ -58,6 +55,7 @@ export function useBookSettingsDraft(
   );
 
   function updateDraft(next: BookSettingsDraft) {
+    if (next.cover !== draft.cover || !Object.keys(next).length) setError("");
     setDraft(next);
     draftStore.write(draftKey, next);
   }
@@ -117,6 +115,8 @@ export function useBookSettingsDraft(
     setPreviewImage,
     updateDraft,
     pickCover,
+    coverError,
+    clearCoverError: () => setError(""),
     saveDraft,
   };
 }
