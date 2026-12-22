@@ -1,10 +1,4 @@
 @layer components {
-  .button-secondary.button-tone-success {
-    @apply bg-ui-success text-ui-inverse hover:bg-ui-success-hover;
-  }
-  .button-secondary.button-tone-danger {
-    @apply border-ui-danger-line bg-ui-danger-soft/70 text-ui-danger-ink hover:bg-ui-danger-soft;
-  }
   .pending-legend-row {
     @apply mb-3 flex items-center justify-between gap-4;
   }

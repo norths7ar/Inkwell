@@ -89,19 +89,6 @@
   line-height: 1.6;
 }
 
-.data-about .settings-sec-head > .button-primary {
-  min-height: 30px;
-  padding: 4px 8px;
-  color: var(--accent);
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-
-.data-about .settings-sec-head > .button-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-}
-
 .data-about .flat-row-title,
 .data-about .kv-code {
   overflow-wrap: anywhere;

@@ -26,7 +26,6 @@ import {
   FolderInput,
   FolderPlus,
   Pencil,
-  Plus,
   RotateCcw,
   Trash2,
 } from "lucide-react";
@@ -109,7 +108,12 @@ import {
   WorkspaceLayout,
   useWorkspaceLayout,
 } from "../../layouts/workspace/WorkspaceLayout";
-import { DocumentDirectory, formatRelativeTime, type DirectoryMenu } from "./DocumentDirectory";
+import {
+  DocumentDirectory,
+  NewDocumentButton,
+  formatRelativeTime,
+  type DirectoryMenu,
+} from "./DocumentDirectory";
 import "./documents.css";
 
 export type { AppRoute } from "../../lib/workspaceSession";
@@ -279,6 +283,7 @@ export function Workspace({
   const [reveal, setReveal] = useState(0);
   const manuscriptRoute = selected ? targetRouteFor(selected) : editing ? route : "chapters";
   const category = browsing ?? manuscriptRoute;
+  const newDocumentKind = isEntryRoute(category) ? entryForRoute(category).kind : "chapter";
   const section = route === "trash" ? route : category;
   const reviewing = route === "pending" && !settingsPage;
   const layout = useWorkspaceLayout({
@@ -1797,18 +1802,14 @@ export function Workspace({
                   <>
                     <EmptyState title={loaded ? "从索引选择文档" : "正在载入"}>
                       {loaded && (
-                        <Button
+                        <NewDocumentButton
+                          kind={newDocumentKind}
                           onClick={() =>
-                            isEntryRoute(category)
-                              ? createEntryDirect(entryForRoute(category).kind, "")
-                              : createChapterDirect(null)
+                            newDocumentKind === "chapter"
+                              ? createChapterDirect()
+                              : createEntryDirect(newDocumentKind)
                           }
-                        >
-                          <Plus size={14} />
-                          {isEntryRoute(category)
-                            ? `新建${entryForRoute(category).itemLabel}`
-                            : "新建章节"}
-                        </Button>
+                        />
                       )}
                     </EmptyState>
                   </>
@@ -2134,6 +2135,7 @@ export function Workspace({
               取消
             </Button>
             <Button
+              variant="primary"
               tone={
                 deletion?.kind === "volume" || deletion?.kind === "folder" ? "danger" : undefined
               }
@@ -2142,6 +2144,7 @@ export function Workspace({
                 if (deletion) void deleteItem(deletion);
               }}
             >
+              <Trash2 size={15} strokeWidth={1.65} />
               {deletion?.kind === "chapter" || deletion?.kind === "entry" ? "移入回收站" : "删除"}
             </Button>
           </div>

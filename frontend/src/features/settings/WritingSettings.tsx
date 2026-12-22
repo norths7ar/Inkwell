@@ -233,6 +233,7 @@ function PromptEditor({
           <Button onClick={() => setConfirmation(null)}>取消</Button>
           <Button
             variant="primary"
+            tone={discarding ? "danger" : "neutral"}
             onClick={() => {
               writing.changePrompt(item, discarding ? item.markdown : null);
               setConfirmation(null);
@@ -308,6 +309,7 @@ export function AiWritingSettings({
             <Button onClick={() => setDiscardRules(false)}>取消</Button>
             <Button
               variant="primary"
+              tone="danger"
               onClick={() => {
                 onDiscardRules();
                 setDiscardRules(false);

@@ -106,7 +106,12 @@ export function DataServicePanel() {
             将全部作品、对话与封面打包，备份保存在运行墨匣的设备上。恢复前请停止墨匣服务，解压备份覆盖下方数据目录后重启。
           </p>
         </div>
-        <Button variant="primary" disabled={busy} onClick={() => void createBackup()}>
+        <Button
+          variant="primary"
+          size="compact"
+          disabled={busy}
+          onClick={() => void createBackup()}
+        >
           <HardDrive size={14} />
           {busy ? "备份中…" : "创建备份"}
         </Button>

@@ -159,57 +159,37 @@
     }
   }
   .button {
-    @apply inline-flex items-center justify-center gap-2 border border-transparent px-3 py-2 text-sm font-medium disabled:opacity-40;
-    min-height: 34px;
-    border-radius: 8px;
+    @apply inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium disabled:opacity-40;
+    min-height: 38px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-2);
     transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      box-shadow 160ms ease,
       color 140ms ease,
       transform 120ms ease;
   }
   .button:active:not(:disabled) {
     transform: translateY(0.5px);
   }
-  .button-primary {
-    background: var(--accent);
-    color: var(--accent-fg);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 24%, transparent);
-  }
-  .button-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-  }
   .button-secondary {
-    border-color: color-mix(in srgb, var(--shadow-color) 13%, transparent);
-    background: var(--bg-surface);
     color: var(--ink);
   }
-  .button-secondary:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--shadow-color) 26%, transparent);
-    background: var(--bg-hover);
-  }
-  .button-ghost {
+  .dialog .button-secondary.button-tone-neutral {
     color: var(--ink-2);
   }
-  .button-ghost:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--ink);
+  .button-primary {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .button:hover:not(:disabled) {
+    color: var(--accent-hover);
   }
   .button-link {
     min-height: 0;
-    border-radius: 0;
     font-weight: inherit;
-    display: inline-flex;
-    align-items: center;
     gap: 5px;
-    border: 0;
     padding: 2px 0;
-    background: transparent;
-    color: var(--ink-2);
     font-size: 13px;
-    cursor: pointer;
-    transition: color 140ms ease;
   }
   .button-link:hover:not(:disabled) {
     color: var(--accent);
@@ -256,13 +236,19 @@
     color: var(--accent);
   }
   .button-tone-danger {
-    color: var(--danger);
+    color: #984332;
   }
   .button-tone-danger:hover:not(:disabled) {
-    color: var(--danger-hover);
+    color: #78291e;
+  }
+  .dialog .button-tone-danger:not(.button-link) {
+    font-weight: 600;
   }
   .button-tone-success {
-    color: var(--success);
+    color: var(--success-ink);
+  }
+  .button-tone-success:hover:not(:disabled) {
+    color: var(--success-hover);
   }
   .field {
     @apply flex min-w-0 flex-col gap-2 text-sm text-ui-ink-2;
@@ -457,7 +443,7 @@
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .dialog-actions {
-    @apply flex shrink-0 justify-end gap-2;
+    @apply flex shrink-0 flex-wrap items-center justify-end gap-2;
   }
   .dialog .row.end {
     @apply flex-wrap;

@@ -47,20 +47,16 @@
   .editor-save-icon {
     opacity: 0.45;
     transition:
-      background-color 160ms ease,
       color 160ms ease,
-      opacity 160ms ease,
-      box-shadow 160ms ease;
+      opacity 160ms ease;
   }
+  .editor-save-icon:hover:not(:disabled),
   .editor-save-icon.is-dirty {
     opacity: 1;
-    background: var(--accent);
-    color: var(--accent-fg);
-    box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--accent) 48%, transparent);
+    color: var(--accent);
   }
-  .editor-save-icon.is-dirty:hover:not(:disabled) {
-    background: var(--accent-hover);
-    color: var(--accent-fg);
+  .editor-save-icon.is-dirty svg {
+    stroke-width: 2.4;
   }
   .editor-pending-pill {
     display: inline-flex;

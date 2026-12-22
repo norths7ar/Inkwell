@@ -51,6 +51,23 @@
   .document-content > .empty-state {
     flex: 1;
   }
+  .new-document-action {
+    font: 550 clamp(15px, 0.83vw, 18px) var(--home-serif);
+    letter-spacing: 0.06em;
+  }
+  .new-document-action > svg {
+    width: 1em;
+    height: 1em;
+    stroke-width: 1.65;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .new-document-action > svg {
+      transition: transform 180ms ease-out;
+    }
+    .new-document-action:hover:not(:disabled) > svg {
+      transform: scale(1.16);
+    }
+  }
 
   .document-content {
     position: relative;
@@ -176,11 +193,6 @@
     font-size: 27px;
     font-weight: 500;
   }
-  .editor-save-icon.is-dirty {
-    background: var(--accent-soft);
-    color: var(--accent);
-    box-shadow: none;
-  }
   .markdown-input .cm-scroller {
     overscroll-behavior: contain;
   }
@@ -218,14 +230,6 @@
   .trash-content .editor-actions {
     flex-wrap: wrap;
     gap: 6px;
-  }
-  .trash-content .editor-actions > .button {
-    border-color: var(--line);
-    background: #fffdf7;
-    box-shadow: none;
-  }
-  .trash-content .editor-actions > .button:hover {
-    background: var(--bg-hover);
   }
   .browser-item.trash-row {
     padding-inline-start: 12px;

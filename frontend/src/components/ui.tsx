@@ -13,6 +13,8 @@ import * as SelectPrimitive from "@radix-ui/react-select";
 import * as MenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
 
+type ButtonSize = "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
+
 export function Button({
   variant = "secondary",
   size = "default",
@@ -21,7 +23,7 @@ export function Button({
   ...props
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "link";
-  size?: "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
+  size?: ButtonSize;
   tone?: "neutral" | "accent" | "danger" | "success";
 }) {
   return (
@@ -251,7 +253,7 @@ export function Menu({
   icon?: ReactNode;
   align?: "start" | "center" | "end";
   triggerClassName?: string;
-  size?: "default" | "compact" | "icon" | "small-icon" | "toolbar-icon";
+  size?: ButtonSize;
 }) {
   return (
     <MenuPrimitive.Root>

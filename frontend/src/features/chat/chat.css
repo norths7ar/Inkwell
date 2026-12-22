@@ -340,7 +340,8 @@ button.chat-topic:not(:disabled) {
   position: absolute;
   right: 18px;
   bottom: 12px;
-  box-shadow: var(--shadow-float);
+  /* Keep the arrow legible when it overlaps a message. */
+  background: radial-gradient(var(--discussion-surface) 45%, transparent 72%);
 }
 
 .chat-panel-expanded .chat-back-to-bottom {
@@ -807,8 +808,20 @@ button.process-tool-trigger:not(:disabled):hover {
 
 .chat-compose-message .chat-send {
   margin-top: 4px;
-  border-radius: 50%;
   flex-shrink: 0;
+}
+.chat-send svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2.25;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-send svg {
+    transition: transform 160ms ease-out;
+  }
+  .chat-send:hover:not(:disabled) svg {
+    transform: translateY(-2px);
+  }
 }
 
 .composer-footer,

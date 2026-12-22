@@ -23,6 +23,7 @@ import type { DocumentSelection } from "../../lib/workspaceSession";
 import { documentTarget, type DocumentTransfer } from "./documentTransfer";
 
 import {
+  documents,
   entryForRoute,
   entryVisibilityLabels,
   isEntryRoute,
@@ -110,6 +111,21 @@ type DirectoryProps = {
   ) => ReactNode;
   renderVolumeMenuItems: (item: Volume, index: number, length: number) => ReactNode;
 };
+
+export function NewDocumentButton({
+  kind,
+  onClick,
+}: {
+  kind: "chapter" | EntryKind;
+  onClick: () => void;
+}) {
+  return (
+    <Button className="new-document-action" tone="accent" onClick={onClick}>
+      <Plus />
+      新建{documents[kind].itemLabel}
+    </Button>
+  );
+}
 
 export function DocumentDirectory({
   transfer,
@@ -495,10 +511,7 @@ export function DocumentDirectory({
 
         {loaded && kindEntries.length === 0 && kindFolders.length === 0 && (
           <EmptyState title={cfg.emptyTitle}>
-            <Button onClick={() => createEntryDirect(kind, "")}>
-              <Plus size={14} />
-              新建{cfg.itemLabel}
-            </Button>
+            <NewDocumentButton kind={kind} onClick={() => createEntryDirect(kind)} />
           </EmptyState>
         )}
       </>
@@ -661,10 +674,7 @@ export function DocumentDirectory({
       })()}
       {loaded && data.chapters.length === 0 && data.volumes.length === 0 && (
         <EmptyState title="暂无章节">
-          <Button onClick={() => createChapterDirect(null)}>
-            <Plus size={14} />
-            新建章节
-          </Button>
+          <NewDocumentButton kind="chapter" onClick={() => createChapterDirect()} />
         </EmptyState>
       )}
     </>
