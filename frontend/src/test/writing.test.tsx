@@ -60,6 +60,32 @@ it("手动保存后重开作品，恢复初稿并保留改写版", async () => {
   );
 });
 
+it("标题留空仍可保存、换章，移入回收站再还原能读到最后写下的文字", async () => {
+  const { bookId, id, write, read, post } = await openChapter();
+  const user = userEvent.setup();
+  const title = screen.getByRole("textbox", { name: "标题" });
+  await user.clear(title);
+  write("改写的开头");
+  fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+  await waitFor(async () =>
+    expect(await read()).toMatchObject({ title: "初稿", content: "改写的开头" }),
+  );
+  expect(title).toHaveValue("初稿");
+
+  fireEvent.change(title, { target: { value: "　 " } });
+  write("换章前刚补的最后一句");
+  await user.click(screen.getByRole("button", { name: "新建章节或分卷" }));
+  await user.click(await screen.findByRole("menuitem", { name: "新建章节" }));
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "标题" })).toHaveValue("新章节"));
+  await user.click(screen.getByRole("button", { name: "初稿的操作" }));
+  await user.click(await screen.findByRole("menuitem", { name: "删除" }));
+  await user.click(await screen.findByRole("button", { name: "移入回收站" }));
+  await waitFor(async () => expect((await fetch("/api/chapters/" + id)).status).toBe(404));
+  await post(`/books/${bookId}/trash/restore`, { target_type: "chapter", target_id: id });
+  expect(await read()).toMatchObject({ title: "初稿", content: "换章前刚补的最后一句" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 async function reviewAfterWriting() {
   const { bookId, id, read, write, post, app, api } = await openChapter();
   const inbox = `/books/${bookId}/pending-changes`;

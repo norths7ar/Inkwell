@@ -73,7 +73,7 @@ class VolumeInput(OrderedInput):
 
 
 class ChapterInput(OrderedInput):
-    title: str = Field(default=NEW_CHAPTER_TITLE, min_length=1)
+    title: str = Field(default=NEW_CHAPTER_TITLE, min_length=1, pattern=r"\S")
     content: str = ""
     summary: str = ""
     volume_id: str | None = None
@@ -102,7 +102,9 @@ class ChapterMoveInput(ConditionalUpdate):
 
 class EntryInput(OrderedInput):
     kind: EntryKind = EntryKind.NOTE
-    title: str = Field(default_factory=lambda data: NEW_ENTRY_TITLES[data["kind"]], min_length=1)
+    title: str = Field(
+        default_factory=lambda data: NEW_ENTRY_TITLES[data["kind"]], min_length=1, pattern=r"\S"
+    )
     category: str = ""
     content: str = ""
     visibility: EntryVisibility = EntryVisibility.LOCAL
@@ -115,7 +117,7 @@ class DocumentBaseline(Input):
 
 
 class DocumentSaveInput(DocumentBaseline):
-    title: str = Field(min_length=1)
+    title: str = Field(min_length=1, pattern=r"\S")
     base: DocumentBaseline
     mode: Literal["auto", "manual"]
 

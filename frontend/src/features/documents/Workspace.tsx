@@ -42,9 +42,11 @@ import {
   MenuSeparator,
   MenuSub,
 } from "../../components/ui";
+import { useScopedError } from "../../lib/useScopedError";
 import { ApiError, errorText, remove, request } from "../../lib/api";
 import {
   documentPath,
+  EditorSaveError,
   flushCreativeDocuments,
   saveCreativeDocument,
   type DocumentSaveMode,
@@ -183,7 +185,6 @@ export function Workspace({
   const book = activeBook ?? targetBook;
   const bookId = book?.id ?? null;
 
-  const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [autoFocusTarget, setAutoFocusTarget] = useState<Selection | null>(null);
@@ -328,6 +329,28 @@ export function Workspace({
   } | null>(null);
   const [trashConfirm, setTrashConfirm] = useState<TrashTarget | "empty" | null>(null);
 
+  const dialog = groupForm ?? renameForm ?? folderPrompt ?? deletion ?? trashConfirm;
+  const [dialogError, setDialogError] = useScopedError(
+    groupForm ? JSON.stringify([groupForm.target, groupForm.id, groupForm.title]) : dialog,
+  );
+  const [error, setError] = useScopedError(
+    dialog
+      ? null
+      : [bookId, route, section, layout.mode, selected?.id, selectedTrash?.id].join(":"),
+  );
+  const reportFailure = useCallback(
+    (failure: unknown) => {
+      if (failure instanceof EditorSaveError) {
+        setDeletion(null);
+        setRenameForm(null);
+        return;
+      }
+      if (dialog) setDialogError(errorText(failure));
+      else setError(errorText(failure));
+    },
+    [dialog, setDialogError, setError],
+  );
+
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [dirMenu, setDirMenu] = useState<DirectoryMenu | null>(null);
   const editor = useRef<EditorHandle>(null);
@@ -455,7 +478,7 @@ export function Workspace({
               approvedHistory.current = true;
               window.history.go(delta);
             })
-            .catch((failure: unknown) => setError(errorText(failure)));
+            .catch(reportFailure);
         };
         window.history.go(-delta);
         return;
@@ -493,9 +516,7 @@ export function Workspace({
         // A history traversal must not create another entry.
         lastWorkspaceUrl.current = null;
       };
-      void flushCurrentEditor()
-        .then(apply)
-        .catch((failure: unknown) => setError(errorText(failure)));
+      void flushCurrentEditor().then(apply).catch(reportFailure);
     }
     window.addEventListener("popstate", restoreHistoryLocation);
     return () => window.removeEventListener("popstate", restoreHistoryLocation);
@@ -510,6 +531,7 @@ export function Workspace({
     locateDocument,
     selected,
     flushCurrentEditor,
+    reportFailure,
     beforeNavigate,
     lastWorkspaceUrl,
   ]);
@@ -552,7 +574,7 @@ export function Workspace({
         setSearchTarget(null);
         action();
       })
-      .catch((failure: unknown) => setError(errorText(failure)))
+      .catch(reportFailure)
       .finally(() => {
         navigationBusy.current = false;
       });
@@ -682,12 +704,13 @@ export function Workspace({
   async function mutate(action: () => Promise<unknown>) {
     setBusy(true);
     setError("");
+    setDialogError("");
     try {
       await action();
       refresh();
       return true;
     } catch (failure) {
-      setError(errorText(failure));
+      reportFailure(failure);
       return false;
     } finally {
       setBusy(false);
@@ -996,7 +1019,7 @@ export function Workspace({
       setSelected(null);
     }
     onShortcutHandled?.();
-  }, [shortcut, onShortcutHandled, loaded, data.chapters, data.entries, locateDocument]);
+  }, [shortcut, onShortcutHandled, loaded, data.chapters, data.entries, locateDocument, setError]);
   const chapter =
     selected?.kind === "chapter"
       ? data.chapters.find((item) => item.id === selected.id)
@@ -1481,7 +1504,7 @@ export function Workspace({
             books={books}
             edit={() => navigate(() => onEditBook(book))}
             open={(next) => navigate(() => onOpenBook(next))}
-            onError={(e) => setError(errorText(e))}
+            onError={reportFailure}
           />
         </DeskHeader>
       )}
@@ -1703,6 +1726,7 @@ export function Workspace({
                         selected.kind === "chapter" ? "章节" : entryKindLabel(entry?.kind ?? "note")
                       }
                       onSave={save}
+                      onConflict={refresh}
                       onHistory={() => navigate(() => setHistoryOpen(true))}
                       pendingCount={currentDocPending.length}
                       onOpenPending={() => {
@@ -2010,7 +2034,7 @@ export function Workspace({
                 : "新建文件夹"
           }
         >
-          <Alert>{error}</Alert>
+          <Alert>{groupForm && dialogError}</Alert>
           {groupForm && (
             <div className="stack">
               <Input
@@ -2050,7 +2074,7 @@ export function Workspace({
           }}
           title={renameForm?.target === "chapter" ? "重命名章节" : "重命名条目"}
         >
-          <Alert>{error}</Alert>
+          <Alert>{renameForm && dialogError}</Alert>
           {renameForm && (
             <div className="stack">
               <Input
@@ -2082,7 +2106,7 @@ export function Workspace({
           }}
           title="新建文件夹并移动"
         >
-          <Alert>{error}</Alert>
+          <Alert>{folderPrompt && dialogError}</Alert>
           {folderPrompt && (
             <div className="stack">
               <Input
@@ -2129,7 +2153,7 @@ export function Workspace({
                 : `将「${deletion?.title ?? ""}」移入回收站？可以在回收站中恢复。`
           }
         >
-          <Alert>{error}</Alert>
+          <Alert>{deletion && dialogError}</Alert>
           <div className="dialog-actions">
             <Button disabled={busy} onClick={() => setDeletion(null)}>
               取消
@@ -2162,7 +2186,7 @@ export function Workspace({
               : `确定永久删除「${trashConfirm?.title ?? ""}」吗？此操作无法撤销。`
           }
         >
-          <Alert>{error}</Alert>
+          <Alert>{trashConfirm && dialogError}</Alert>
           <div className="dialog-actions">
             <Button disabled={busy} onClick={() => setTrashConfirm(null)}>
               取消

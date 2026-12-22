@@ -392,7 +392,8 @@
     @apply border-ui-danger-line bg-ui-danger-soft text-ui-danger-ink;
   }
   .alert {
-    @apply my-2 rounded-md border border-ui-danger-line bg-ui-danger-soft px-4 py-3 text-sm leading-relaxed text-ui-danger-ink;
+    @apply my-2 text-sm leading-relaxed;
+    color: var(--error-text);
     overflow-wrap: anywhere;
   }
   .notice,

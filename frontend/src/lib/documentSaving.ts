@@ -54,6 +54,9 @@ export function saveWasRejected(error: unknown) {
   );
 }
 
+// A mounted editor owns this failure. Callers abort the action without reporting it again.
+export class EditorSaveError extends Error {}
+
 const editors = new Map<string, () => Promise<void>>();
 
 export function registerCreativeEditor(key: string, flush: () => Promise<void>) {
@@ -73,7 +76,9 @@ export async function flushCreativeDocuments(bookId?: string, documentKeys?: rea
     } else {
       const draft = readDocumentDraft(key);
       if (draft?.success && isDirtyDocumentDraft(draft.data)) {
-        throw new Error(`《${draft.data.title}》有未恢复的本地草稿，请先打开并保存后再操作。`);
+        throw new Error(
+          `《${draft.data.title.trim() || draft.data.base.title.trim() || "未命名文档"}》有未恢复的本地草稿，请先打开并保存后再操作。`,
+        );
       }
     }
   }

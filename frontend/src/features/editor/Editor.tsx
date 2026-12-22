@@ -16,6 +16,7 @@ import {
   type DocumentValue,
 } from "../../lib/documentDrafts";
 import {
+  EditorSaveError,
   registerCreativeEditor,
   saveWasRejected,
   type DocumentSaveMode,
@@ -52,7 +53,7 @@ import { EditorView } from "@codemirror/view";
 import { MarkdownInput, quoteSelection } from "../../components/MarkdownInput";
 import { toggleMarkdownFormat } from "../../lib/markdownPreview";
 import { DEFAULT_EDITOR_VIEW_STATE, type EditorViewState } from "../../lib/workspaceSession";
-import { errorText } from "../../lib/api";
+import { ApiError, errorText } from "../../lib/api";
 import { saveEditorPrefs, useEditorModeShortcut, useEditorPrefs } from "../../lib/editorPrefs";
 import { useEditorFontStatus } from "../../lib/editorFonts";
 import {
@@ -77,9 +78,17 @@ type EditorDocument = {
   pending: SaveAttempt | null;
 };
 
-function dirtyDocument({ form, baseline, pending }: EditorDocument) {
+function documentForSave({ form, baseline }: Pick<EditorDocument, "form" | "baseline">) {
+  if (form.title.trim()) return form;
+  return { ...form, title: baseline.title.trim() ? baseline.title : "未命名文档" };
+}
+
+function dirtyDocument(snapshot: EditorDocument) {
+  const { baseline, pending } = snapshot;
+  // Merely opening a legacy document with a blank title must not rename it.
+  if (pending && !equalDocument(pending.value, baseline)) return true;
   return (
-    !equalDocument(form, baseline) || (pending !== null && !equalDocument(pending.value, baseline))
+    !equalDocument(snapshot.form, baseline) && !equalDocument(documentForSave(snapshot), baseline)
   );
 }
 
@@ -90,18 +99,23 @@ function restoredDocumentDraft(key: string) {
 
 function initializeDocument(value: DocumentValue, draft: DocumentDraft | null): EditorDocument {
   const { title, content } = draft ?? value;
-  const form = { title, content };
+  const baseline = draft?.base ?? { title, content };
+  const form = draft ? documentForSave({ form: { title, content }, baseline }) : { title, content };
   return {
     form,
-    baseline: draft?.base ?? form,
+    baseline,
     pending: draft?.pending
-      ? { value: draft.pending.value ?? form, mode: draft.pending.mode }
+      ? {
+          value: documentForSave({ form: draft.pending.value ?? form, baseline }),
+          mode: draft.pending.mode,
+        }
       : null,
   };
 }
 
 import { InkWash } from "./InkWash";
 const AUTOSAVE_INTERVAL = 60_000;
+const CONFLICT = "文档已更新，请复制改动后重新载入。";
 const LOCAL_DRAFT_ERROR = "无法暂存本地草稿，请先保存到作品后再离开。";
 
 export function Editor({
@@ -109,6 +123,7 @@ export function Editor({
   value,
   kind,
   onSave,
+  onConflict,
   onHistory,
   onQuoteSelection,
   pendingCount = 0,
@@ -128,6 +143,7 @@ export function Editor({
   value: DocumentValue;
   kind: string;
   onSave: (value: DocumentValue, baseline: DocumentValue, mode: DocumentSaveMode) => Promise<void>;
+  onConflict?: () => void;
   onHistory?: () => void;
   onQuoteSelection?: (payload: {
     selectedText: string;
@@ -154,10 +170,12 @@ export function Editor({
   const acceptedValue = useRef(value);
   const saveCallback = useRef(onSave);
   const lastSave = useRef<Promise<boolean> | null>(null);
-  const saveError = useRef<unknown>(null);
-  const restoredDraft = Boolean(initial);
+  const [saveFailure, setSaveFailure] = useState<string>("");
+  const [localFailure, setLocalFailure] = useState(false);
+  const [reloadError, setReloadError] = useState("");
+  const [restoredDraft, setRestoredDraft] = useState(Boolean(initial));
   const [savedLocal, setSavedLocal] = useState(Boolean(initial));
-  const [error, setError] = useState("");
+  const [clipboardError, setClipboardError] = useState("");
   const [searchError, setSearchError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
@@ -176,6 +194,10 @@ export function Editor({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const dirty = dirtyDocument(editorDocument);
   const updateDocument = useCallback((next: EditorDocument) => {
+    if (!dirtyDocument(next)) {
+      setSaveFailure("");
+      setRestoredDraft(false);
+    }
     current.current = next;
     setEditorDocument(next);
   }, []);
@@ -185,6 +207,7 @@ export function Editor({
       updateDocument({ ...snapshot, form: { ...snapshot.form, ...change } });
       setSavedLocal(false);
       setSearchError(false);
+      setClipboardError("");
     },
     [updateDocument],
   );
@@ -208,7 +231,8 @@ export function Editor({
   const stash = useCallback(
     (showError = true) => {
       const snapshot = current.current;
-      const { form, baseline, pending } = snapshot;
+      const { baseline, pending } = snapshot;
+      const form = documentForSave(snapshot);
       const draft: DocumentDraft | null = dirtyDocument(snapshot)
         ? { ...form, base: baseline }
         : null;
@@ -221,13 +245,13 @@ export function Editor({
         writeDocumentDraft(documentKey, draft);
         if (showError) {
           setSavedLocal(Boolean(draft));
-          setError((previous) => (previous === LOCAL_DRAFT_ERROR ? "" : previous));
+          setLocalFailure(false);
         }
         return true;
       } catch {
         if (showError) {
           setSavedLocal(false);
-          setError(LOCAL_DRAFT_ERROR);
+          setLocalFailure(true);
         }
         return false;
       }
@@ -243,6 +267,7 @@ export function Editor({
     if (snapshot.pending || dirtyDocument(snapshot) || equalDocument(value, acceptedValue.current))
       return;
     acceptedValue.current = value;
+    if (equalDocument(value, snapshot.baseline)) return;
     const next = { title: value.title, content: value.content };
     updateDocument({ form: next, baseline: next, pending: null });
   }, [editorDocument, updateDocument, value]);
@@ -265,6 +290,12 @@ export function Editor({
       window.removeEventListener("pagehide", pageHide);
     };
   }, [dirty, stash]);
+  // An automatic write must never replace the title under the author's cursor.
+  const finishTitle = useCallback(() => {
+    const snapshot = current.current;
+    const form = documentForSave(snapshot);
+    if (form !== snapshot.form) updateDocument({ ...snapshot, form });
+  }, [updateDocument]);
   const save = useCallback(
     (mode: DocumentSaveMode = "manual") => {
       const result = (lastSave.current ?? Promise.resolve()).then(async () => {
@@ -286,17 +317,21 @@ export function Editor({
         };
 
         setBusy(true);
-        setError("");
         try {
           if (retry) await write(retry);
-          const { form, baseline } = current.current;
+          if (mode === "manual") finishTitle();
+          const { baseline } = current.current;
+          const form = documentForSave(current.current);
           if (!equalDocument(form, baseline) || (mode === "manual" && retry?.mode !== "manual")) {
             await write({ value: form, mode });
           }
+          setSaveFailure("");
           return true;
         } catch (error) {
-          saveError.current = error;
-          setError(errorText(error));
+          if (error instanceof ApiError && error.status === 409) {
+            setSaveFailure(CONFLICT);
+            onConflict?.();
+          } else setSaveFailure(errorText(error));
           return false;
         } finally {
           setBusy(false);
@@ -308,13 +343,15 @@ export function Editor({
       });
       return result;
     },
-    [stash, updateDocument],
+    [finishTitle, onConflict, stash, updateDocument],
   );
   const flush = useCallback(async () => {
     while (lastSave.current || dirtyDocument(current.current)) {
-      if (!(await (lastSave.current ?? save("auto")))) throw saveError.current;
+      if (!(await (lastSave.current ?? save("auto"))))
+        throw new EditorSaveError("请先处理当前文档的保存问题。");
     }
-  }, [save]);
+    if (!equalDocument(current.current.form, current.current.baseline)) finishTitle();
+  }, [save, finishTitle]);
   useLayoutEffect(() => {
     const unregister = registerCreativeEditor(documentKey, flush);
     return () => {
@@ -396,8 +433,9 @@ export function Editor({
     if (!view) return;
     const { from, to } = view.state.selection.main;
     if (to <= from) return;
+    setClipboardError("");
     void navigator.clipboard.writeText(view.state.sliceDoc(from, to)).catch(() => {
-      setError("无法写入剪贴板，请使用 Ctrl+C 复制。");
+      setClipboardError("无法写入剪贴板，请使用 Ctrl+C 复制。");
     });
   }, []);
 
@@ -406,6 +444,7 @@ export function Editor({
     if (!view) return;
     const { from, to } = view.state.selection.main;
     if (to <= from) return;
+    setClipboardError("");
     const originalDoc = view.state.doc;
     const text = view.state.sliceDoc(from, to);
     void navigator.clipboard
@@ -416,13 +455,14 @@ export function Editor({
         view.focus();
       })
       .catch(() => {
-        setError("无法写入剪贴板，请使用 Ctrl+X 剪切。");
+        setClipboardError("无法写入剪贴板，请使用 Ctrl+X 剪切。");
       });
   }, []);
 
   const pasteFromClipboard = useCallback(() => {
     const view = bodyEditor.current;
     if (!view) return;
+    setClipboardError("");
     void navigator.clipboard
       .readText()
       .then((text) => {
@@ -435,7 +475,7 @@ export function Editor({
         view.focus();
       })
       .catch(() => {
-        setError("无法读取剪贴板，请使用 Ctrl+V 粘贴。");
+        setClipboardError("无法读取剪贴板，请使用 Ctrl+V 粘贴。");
       });
   }, []);
 
@@ -451,6 +491,9 @@ export function Editor({
     if (view) toggleMarkdownFormat(view, prefix, suffix);
   }, []);
   const changedElsewhere = dirty && !busy && !equalDocument(value, baseline);
+  const problem = changedElsewhere
+    ? CONFLICT
+    : saveFailure || (localFailure ? LOCAL_DRAFT_ERROR : clipboardError);
   return (
     <section className="editor-panel">
       <div className="panel-toolbar">
@@ -469,10 +512,21 @@ export function Editor({
           )}
         </div>
         <div className="editor-actions">
-          <span className="editor-word-count">
-            {[...form.content].filter((char) => !/\s/.test(char)).length.toLocaleString()} 字 ·{" "}
-            {dirty ? (savedLocal ? "已暂存" : "未保存") : "已保存"}
-          </span>
+          {problem ? (
+            <span className="editor-problem" role="alert">
+              {problem}
+            </span>
+          ) : (
+            <span className="editor-word-count">
+              {[...form.content].filter((char) => !/\s/.test(char)).length.toLocaleString()} 字 ·{" "}
+              {dirty ? (savedLocal ? "已暂存" : "未保存") : "已保存"}
+              {fontStatus === "failed" && (
+                <span role="status" title="所选字体加载失败，请刷新后重试。">
+                  · 暂用替代字体
+                </span>
+              )}
+            </span>
+          )}
           {pendingCount > 0 && onOpenPending && (
             <button
               type="button"
@@ -529,7 +583,10 @@ export function Editor({
             aria-label="重新载入"
             title="放弃草稿并重新载入"
             disabled={busy || !dirty}
-            onClick={() => setReloadOpen(true)}
+            onClick={() => {
+              setReloadError("");
+              setReloadOpen(true);
+            }}
           >
             <RotateCcw size={15} />
           </Button>
@@ -559,17 +616,8 @@ export function Editor({
           )}
         </div>
       </div>
-      <Alert>{error}</Alert>
       <Alert>{active && searchError ? "无法定位这处正文匹配，请重新搜索。" : ""}</Alert>
-      <Alert>
-        {fontStatus === "failed" ? "所选字体加载失败，当前暂用替代字体。请刷新后重试。" : ""}
-      </Alert>
       {restoredDraft && dirty && <div className="draft-restored">已恢复本地草稿</div>}
-      {changedElsewhere && (
-        <div className="notice">
-          内容已在别处更新，当前未保存的修改已暂存。如需覆盖，请先复制保留后再重新载入。
-        </div>
-      )}
       <div className="editor-page">
         <InkWash portrait={kind === "人物"} />
         <div className="manuscript-label">{kind}</div>
@@ -674,6 +722,7 @@ export function Editor({
         title="重新载入正文"
         description="这会放弃当前未保存的修改，恢复到上次保存的版本。"
       >
+        <Alert>{reloadError}</Alert>
         <div className="row end">
           <Button onClick={() => setReloadOpen(false)}>继续编辑</Button>
           <Button
@@ -686,11 +735,12 @@ export function Editor({
                 acceptedValue.current = value;
                 const next = { title: value.title, content: value.content };
                 updateDocument({ form: next, baseline: next, pending: null });
-                setError("");
+                setClipboardError("");
+                setLocalFailure(false);
                 setSavedLocal(false);
                 setReloadOpen(false);
               } catch {
-                setError("无法清除本地草稿，请检查浏览器存储权限。");
+                setReloadError("无法清除本地草稿，请检查浏览器存储权限。");
               }
             }}
           >

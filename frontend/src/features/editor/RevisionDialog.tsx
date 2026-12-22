@@ -4,7 +4,7 @@ import { RotateCcw } from "lucide-react";
 import { ContentDiff } from "../../components/ContentDiff";
 import { Alert, Badge, Button, Dialog, EmptyState } from "../../components/ui";
 import { errorText, request } from "../../lib/api";
-import { flushCreativeDocuments } from "../../lib/documentSaving";
+import { EditorSaveError, flushCreativeDocuments } from "../../lib/documentSaving";
 import {
   restoreResultSchema,
   revisionSchema,
@@ -132,7 +132,8 @@ export function RevisionDialog({
       onRestored(result.target);
       onOpenChange(false);
     } catch (failure) {
-      setError(errorText(failure));
+      if (failure instanceof EditorSaveError) onOpenChange(false);
+      else setError(errorText(failure));
     } finally {
       setBusy(false);
     }
@@ -175,7 +176,10 @@ export function RevisionDialog({
                 role="option"
                 aria-selected={selected?.id === item.id}
                 className={`revision-item ${selected?.id === item.id ? "is-selected" : ""}`}
-                onClick={() => setSelectedId(item.id)}
+                onClick={() => {
+                  setSelectedId(item.id);
+                  setError("");
+                }}
               >
                 <div className="revision-item-top">
                   <Badge>{sourceLabels[item.source]}</Badge>

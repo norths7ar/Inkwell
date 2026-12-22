@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Search } from "lucide-react";
 import { Alert, Button } from "../../components/ui";
 import { errorText, request } from "../../lib/api";
-import { flushCreativeDocuments } from "../../lib/documentSaving";
+import { EditorSaveError, flushCreativeDocuments } from "../../lib/documentSaving";
 import { searchPageSchema, type SearchHit } from "../../lib/schema";
 import type { SearchNavigation } from "../../lib/searchNavigation";
 
@@ -56,6 +56,11 @@ export function BookSearch({
   const [loadingMore, setLoadingMore] = useState(false);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
+  function reportFailure(failure: unknown) {
+    if (failure instanceof EditorSaveError) onOpenChange(false);
+    else setError(errorText(failure));
+  }
+  const reportSearchFailure = useEffectEvent(reportFailure);
   const [active, setActive] = useState(0);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
@@ -125,7 +130,7 @@ export function BookSearch({
           );
         })
         .catch((failure: unknown) => {
-          if (!abort.signal.aborted && generation.current === version) setError(errorText(failure));
+          if (!abort.signal.aborted && generation.current === version) reportSearchFailure(failure);
         });
     }, 240);
     return () => {
@@ -181,7 +186,7 @@ export function BookSearch({
       navigated.current = true;
       onOpenChange(false);
     } catch (failure) {
-      setError(errorText(failure));
+      reportFailure(failure);
     } finally {
       navigation.current = false;
       setOpening(false);
