@@ -5,6 +5,7 @@ import re
 import sqlite3
 import stat
 import zipfile
+from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -14,6 +15,8 @@ from backend.storage.migrations import ensure_transaction
 from backend.storage.models import (
     Book,
     Chapter,
+    Entry,
+    EntryFolder,
     EntryKind,
     EntryVisibility,
     Visibility,
@@ -30,6 +33,7 @@ _KINDS = {
     EntryKind.OUTLINE: "提纲",
     EntryKind.NOTE: "笔记",
 }
+_KIND_ORDER = {kind: index for index, kind in enumerate(_KINDS)}
 _COVER_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 
@@ -92,7 +96,7 @@ class Manifest(BaseModel):
 
 def safe_name(title: str) -> str:
     """Portable filename component; manifest retains the unmodified title."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).strip(" .")[:70] or "未命名"
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title).lstrip(" .")[:70].rstrip(" .") or "未命名"
     reserved = {
         "CON",
         "PRN",
@@ -102,6 +106,36 @@ def safe_name(title: str) -> str:
         *[f"LPT{i}" for i in range(1, 10)],
     }
     return f"_{name}" if name.split(".", 1)[0].upper() in reserved else name
+
+
+def _entry_paths(entries: list[Entry], folders: list[EntryFolder]) -> dict[str, str]:
+    """Allocate names in creation order so reordering never swaps two documents' paths."""
+    used: set[str] = set()
+
+    def allocate(parent: str, item: Entry | EntryFolder, extension: str = "") -> str:
+        stem = f"{parent}/{safe_name(item.title)}"
+        path = stem + extension
+        length = 8
+        while path.casefold() in used:
+            suffix = item.id[:length] if length <= len(item.id) else f"{item.id}-{length}"
+            path = f"{stem}~{suffix}{extension}"
+            length += 4
+        used.add(path.casefold())
+        return path
+
+    def creation_order(item: Entry | EntryFolder) -> tuple[str, str]:
+        return item.created_at, item.id
+
+    roots = {kind: f"设定/{name}" for kind, name in _KINDS.items()}
+    directories = {
+        (folder.kind, folder.title): allocate(roots[folder.kind], folder)
+        for folder in sorted(folders, key=creation_order)
+    }
+    paths: dict[str, str] = {}
+    for entry in sorted(entries, key=creation_order):
+        parent = directories[entry.kind, entry.category] if entry.category else roots[entry.kind]
+        paths[entry.id] = allocate(parent, entry, ".md")
+    return paths
 
 
 def ordered_chapters(conn: sqlite3.Connection, book_id: str) -> list[Chapter]:
@@ -134,6 +168,20 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
         volume.id: f"{index:04d}-{safe_name(volume.title)}"
         for index, volume in enumerate(volumes, 1)
     }
+    folders = content.list_entry_folders(conn, book.id)
+    folders.sort(key=lambda f: (_KIND_ORDER[f.kind], f.sort_order, f.created_at, f.id))
+    folder_order = {(f.kind, f.title): i for i, f in enumerate(folders)}
+    entries = content.list_entries(conn, book.id)
+    entries.sort(
+        key=lambda e: (
+            _KIND_ORDER[e.kind],
+            folder_order.get((e.kind, e.category), -1),
+            e.sort_order,
+            e.created_at,
+            e.id,
+        )
+    )
+    paths = _entry_paths(entries, folders)
     manifest = Manifest(
         book=ArchiveBook(
             id=book.id,
@@ -165,14 +213,16 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
                 created_at=folder.created_at,
                 updated_at=folder.updated_at,
             )
-            for folder in content.list_entry_folders(conn, book.id)
+            for folder in folders
         ],
     )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for index, chapter in enumerate(ordered_chapters(conn, book.id), 1):
+        chapter_numbers: Counter[str] = Counter()
+        for chapter in ordered_chapters(conn, book.id):
             folder = volume_names.get(chapter.volume_id or "", "未分卷")
-            path = f"正文/{folder}/{index:04d}-{safe_name(chapter.title)}.md"
+            chapter_numbers[folder] += 1
+            path = f"正文/{folder}/{chapter_numbers[folder]:04d}-{safe_name(chapter.title)}.md"
             archive.writestr(path, chapter.content.encode("utf-8"))
             manifest.chapters.append(
                 ArchiveChapter(
@@ -186,9 +236,8 @@ def export_zip(conn: sqlite3.Connection, book: Book, covers_dir: Path) -> bytes:
                     updated_at=chapter.updated_at,
                 )
             )
-        for index, entry in enumerate(content.list_entries(conn, book.id), 1):
-            category = f"/{safe_name(entry.category)}" if entry.category else ""
-            path = f"设定/{_KINDS[entry.kind]}{category}/{index:04d}-{safe_name(entry.title)}.md"
+        for entry in entries:
+            path = paths[entry.id]
             archive.writestr(path, entry.content.encode("utf-8"))
             manifest.entries.append(
                 ArchiveEntry(

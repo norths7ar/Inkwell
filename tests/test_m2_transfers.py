@@ -47,10 +47,11 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
                         "sort_order": 5,
                     },
                 )
-            for kind, visibility in [
-                ("character", "local"),
-                ("world", "global"),
-                ("note", "local"),
+            for kind, visibility, body in [
+                ("character", "local", "人物甲"),
+                ("character", "local", "人物乙"),
+                ("world", "global", "world内容"),
+                ("note", "local", "note内容"),
             ]:
                 await client.post(
                     f"/api/books/{book_id}/entries",
@@ -59,7 +60,7 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
                         "kind": kind,
                         "visibility": visibility,
                         "category": "资料/夹\\旧" if kind == "note" else "资料夹",
-                        "content": f"{kind}内容",
+                        "content": body,
                         "sort_order": 7,
                         "meta_json": '{"tags":["重要"],"custom":"preserved"}',
                     },
@@ -121,7 +122,12 @@ def test_book_archive_round_trip_preserves_structure_visibility_and_cover() -> N
             entries = TypeAdapter(list[Entry]).validate_json(
                 (await client.get(f"/api/books/{copied.id}/entries?view=full")).content
             )
-            assert len(entries) == 3
+            assert len(entries) == 4
+            assert {
+                item.content
+                for item in entries
+                if item.kind.value == "character" and item.title == "同名条目"
+            } == {"人物甲", "人物乙"}
             assert {item.kind.value: item.visibility.value for item in entries} == {
                 "character": "local",
                 "world": "global",
